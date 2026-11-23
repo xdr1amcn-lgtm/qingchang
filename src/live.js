@@ -22,6 +22,7 @@
     }
   };
   let unsubscribe = null;
+  let unsubscribeConsent = null;
   let audioLoop = null;
   let mouthTimer = null;
   let mouthOpen = false;
@@ -144,6 +145,7 @@
                 <button class="mic-refresh calibrate-button" type="button" data-calibrate-speaker>第1步：录入主播（约15秒）</button>
                 <button class="mic-refresh calibrate-button" type="button" data-verify-speaker>第2步：验证主播（约6秒）</button>
                 <small class="calibrate-tip">先开启自动识别，让主播单独连续说话；校准时保持与直播相同的采集卡声音来源。</small>
+                <small class="calibrate-tip">声纹属于敏感个人信息，需先在轻场主窗口“设置 → 隐私与关于”单独同意；撤回同意会停止识别并删除当前数据目录的声纹文件，拒绝不影响基础记账。</small>
                 <div class="calibration-result" role="status" data-calibration-status>尚未就绪：正在读取声纹状态…</div>
                 <button class="mic-refresh calibrate-button" type="button" data-reconnect-audio>重新连接声音</button>
               </div>
@@ -750,6 +752,15 @@
   async function calibrateCurrentSpeaker(verifyOnly = false) {
     const loop = audioLoop;
     if (!loop || loop.mode !== 'mixed' || loop.calibrating) return;
+    const consent = await window.liveDesk.getVoiceConsent().catch(() => ({ granted: false }));
+    if (!consent?.granted) {
+      const status = root.querySelector('[data-calibration-status]');
+      if (status) {
+        status.dataset.state = 'error';
+        status.textContent = '声纹处理尚未单独同意：请回到轻场主窗口 → 设置 → 隐私与关于 → 声纹处理，阅读说明并单独同意后再录入。';
+      }
+      return;
+    }
     loop.calibrating = true;
     loop.generation += 1;
     const steps = verifyOnly ? 2 : 5;
@@ -810,6 +821,16 @@
       setAudioState({ enabled: false, message: '请先选择采集卡音频设备' });
       return;
     }
+    const consent = await window.liveDesk.getVoiceConsent().catch(() => ({ granted: false }));
+    if (!consent?.granted) {
+      setAudioState({ enabled: false, message: '声纹处理尚未单独同意：请先在轻场主窗口阅读说明并同意，拒绝不影响基础记账' });
+      const status = root.querySelector('[data-calibration-status]');
+      if (status) {
+        status.dataset.state = 'error';
+        status.textContent = '声纹处理尚未单独同意：请回到轻场主窗口 → 设置 → 隐私与关于 → 声纹处理，阅读说明并单独同意。';
+      }
+      return;
+    }
     let stream;
     let context;
     try {
@@ -860,8 +881,29 @@
     }
   }
 
+  async function ensureMicrophoneNotice() {
+    try { if (localStorage.getItem('qingchang-mic-notice-v1') === '1') return true; } catch (_error) {}
+    const accepted = await window.QingchangDialogs.confirm({
+      title: '读取麦克风或采集卡声音？',
+      message: '轻场只会用这段声音做本机试音、音量检测和声音活动判断。音频默认不保存；只有你主动导出试音时才会生成文件。',
+      points: [
+        '停止识别或撤回后，基础记账仍可继续使用。',
+        '声音读取由 Windows 和浏览器媒体权限控制。'
+      ],
+      confirmLabel: '开始读取',
+      cancelLabel: '暂不读取'
+    });
+    if (!accepted) {
+      setAudioState({ enabled: false, message: '未开启麦克风：你取消了本次声音读取说明' });
+      return false;
+    }
+    try { localStorage.setItem('qingchang-mic-notice-v1', '1'); } catch (_error) {}
+    return true;
+  }
+
   async function startAudioDetection() {
     if (audioLoop) return;
+    if (!await ensureMicrophoneNotice()) return;
     if (recognitionMode === 'mixed') {
       await startMixedAudioDetection();
       return;
@@ -1042,8 +1084,22 @@
       currentState = state;
       applyState();
     });
+    unsubscribeConsent = window.liveDesk.onConsentChanged?.((state) => {
+      if (state?.granted === false) {
+        stopAudioDetection('声纹处理同意已撤回');
+        const status = root.querySelector('[data-calibration-status]');
+        if (status) {
+          status.dataset.state = 'error';
+          status.textContent = '声纹处理同意已撤回：已停止识别；主工作台已删除当前数据目录中的声纹文件。拒绝不影响基础记账。';
+        }
+      } else {
+        const status = root.querySelector('[data-calibration-status]');
+        if (status) status.textContent = '声纹处理已单独同意：请开启自动识别并完成主播录入和验证。';
+      }
+    });
     window.addEventListener('beforeunload', () => {
       unsubscribe?.();
+      unsubscribeConsent?.();
       stopAudioDetection();
       if (mouthTimer) clearTimeout(mouthTimer);
     });

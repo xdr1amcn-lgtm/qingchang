@@ -6,7 +6,7 @@ if (!fs.existsSync(compiler)) {
   console.error('未找到 Inno Setup 编译器。请安装 Inno Setup 6，或设置 INNO_SETUP_COMPILER 指向 ISCC.exe。');
   process.exit(1);
 }
-const result = spawnSync(compiler, ['installer.iss'], { stdio: 'inherit', windowsHide: true });
+const result = spawnSync(compiler, ['installer-quick.iss'], { stdio: 'inherit', windowsHide: true });
 if (result.error) {
   console.error(result.error.message);
   process.exit(1);

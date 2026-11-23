@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+  <title>关闭轻场</title>
+  <style>
+    *{box-sizing:border-box}
+    [hidden]{display:none!important}
+    html,body{background:#fff}
+    body{margin:0;color:#202b3d;font:14px "Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;overflow:hidden}
+    main{padding:18px 20px 16px;display:flex;flex-direction:column;background:#fff;outline:none}
+    .dialog-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;margin-bottom:6px}
+    h1{font-size:18px;font-weight:600;line-height:1.35;letter-spacing:-.2px;margin:0;color:#202b3d}
+    .close-x{width:30px;height:30px;flex:none;border:0;border-radius:7px;background:transparent;color:#8190a4;font:24px/1 "Microsoft YaHei UI","Microsoft YaHei",sans-serif;cursor:pointer}
+    .close-x:hover{background:#f2f5f9;color:#425a78}
+    .lead{font-size:13px;line-height:1.55;color:#64748b;margin:0 0 16px}
+    .remember{display:flex;align-items:center;gap:8px;margin:0;font-size:13px;line-height:1.6;color:#334963;cursor:pointer;width:max-content;max-width:100%}
+    .remember input{width:16px;height:16px;margin:0;accent-color:#245ceb;flex:none}
+    .note{margin:10px 0 0;font-size:12px;line-height:1.55;color:#8b611a}
+    .impact{margin:8px 0 0;font-size:12px;line-height:1.55;color:#64748b}
+    .actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:18px}
+    button{width:100%;height:34px;padding:0 14px;border-radius:7px;font:inherit;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap}
+    button:focus-visible,input:focus-visible{outline:3px solid #245ceb;outline-offset:2px}
+    .outline{border:1px solid #d8e0eb;background:#fff;color:#526279}
+    .outline:hover{background:#f7f9fd;border-color:#bccde8}
+    .danger{border:1px solid #c94c50;background:#c94c50;color:#fff}
+    .danger:hover{background:#b83d42;border-color:#b83d42}
+    .primary{border:1px solid #245ceb;background:#245ceb;color:#fff}
+    .primary:hover{background:#194ed1;border-color:#194ed1}
+    button:disabled{opacity:.45;cursor:not-allowed}
+    button:disabled:hover{background:#245ceb;border-color:#245ceb}
+  </style>
+</head>
+<body>
+  <main tabindex="-1" aria-labelledby="close-title">
+    <div class="dialog-head"><h1 id="close-title">关闭轻场？</h1><button type="button" class="close-x" aria-label="返回轻场" title="返回轻场">×</button></div>
+    <p class="lead">后台运行只会隐藏窗口。已启用的快捷键、直播计时和正在进行的录屏会继续工作。</p>
+    <label class="remember" id="remember-row">
+      <input type="checkbox" id="remember-background">
+      <span>以后关闭时直接后台运行</span>
+    </label>
+    <p class="impact">退出软件会停止快捷键和计时；正在录制的录像会先保存。返回轻场不会改变当前任务。</p>
+    <p class="note" id="tray-note" hidden>系统托盘不可用，不能放到后台。你可以返回轻场，或退出软件。</p>
+    <div class="actions">
+      <button type="button" class="outline" data-action="cancel">返回轻场</button>
+      <button type="button" class="danger" data-action="quit">退出软件</button>
+      <button type="button" class="primary" data-action="tray">后台运行</button>
+    </div>
+  </main>
+  <script>
+    (() => {
+      const trayAvailable = new URLSearchParams(location.search).get('tray') === '1';
+      const rememberRow = document.querySelector('#remember-row');
+      const remember = document.querySelector('#remember-background');
+      const trayButton = document.querySelector('[data-action="tray"]');
+      const cancelButton = document.querySelector('[data-action="cancel"]');
+      const note = document.querySelector('#tray-note');
+      const dialog = document.querySelector('main');
+      const closeButton = document.querySelector('.close-x');
+      if (!trayAvailable) {
+        rememberRow.hidden = true;
+        trayButton.disabled = true;
+        note.hidden = false;
+      }
+      let sent = false;
+      const send = action => {
+        if (sent) return;
+        sent = true;
+        window.closeDialog.choose(action, action === 'tray' && remember.checked === true);
+      };
+      cancelButton.addEventListener('click', () => window.close());
+      document.querySelector('[data-action="quit"]').addEventListener('click', () => send('quit'));
+      closeButton.addEventListener('click', () => window.close());
+      trayButton.addEventListener('click', () => send('tray'));
+      document.addEventListener('keydown', event => {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          window.close();
+        }
+      });
+      requestAnimationFrame(() => cancelButton.focus({preventScroll:true}));
+    })();
+  </script>
+</body>
+</html>

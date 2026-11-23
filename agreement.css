@@ -1,0 +1,47 @@
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:#eef3fa;color:#203049;font:14px/1.65 "Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;overflow:hidden}
+button{font:inherit}
+.agreement-shell{display:grid;grid-template-columns:minmax(360px,430px) minmax(0,1fr);height:100vh;background:#fff}
+.agreement-intro{padding:28px 30px 22px;background:linear-gradient(160deg,#f7faff 0%,#eef4ff 62%,#e8f0ff 100%);border-right:1px solid #dce6f4;display:flex;flex-direction:column;min-height:0;overflow:auto}
+.agreement-brand{display:flex;align-items:center;gap:10px;margin-bottom:18px}
+.agreement-brand strong{font-size:22px;letter-spacing:.08em;color:#1f4fc9}
+.agreement-brand span{font-size:11px;font-weight:600;color:#4d6b96;background:#fff;border:1px solid #cedcf0;border-radius:999px;padding:3px 9px}
+.agreement-brand span.update{color:#8a5a12;background:#fff7e7;border-color:#efd7ab}
+h1{font-size:29px;line-height:1.2;margin:0 0 10px;letter-spacing:-.5px;color:#17243a}
+.agreement-lead{margin:0 0 16px;color:#51657f;font-size:13.5px;line-height:1.8}
+.agreement-points{margin:0 0 16px;padding:0;list-style:none;display:grid;gap:8px}
+.agreement-points li{position:relative;padding-left:18px;color:#40546e;font-size:12.5px;line-height:1.65}
+.agreement-points li::before{content:"";position:absolute;left:2px;top:8px;width:6px;height:6px;border-radius:50%;background:#3b6fe8}
+.agreement-provider{display:grid;gap:2px;padding:12px 14px;border:1px solid #cfddf1;border-radius:10px;background:#fff;margin-bottom:16px}
+.agreement-provider b{font-size:13px;color:#1f3453}
+.agreement-provider span{font-size:12.5px;color:#34527a}
+.agreement-provider small{font-size:11.5px;color:#70829a}
+.agreement-checks{display:grid;gap:10px;margin-bottom:10px}
+.agreement-checks label{display:flex;align-items:flex-start;gap:9px;padding:10px 12px;border:1px solid #d8e2f0;border-radius:9px;background:#fff;cursor:pointer;transition:border-color .15s ease,box-shadow .15s ease}
+.agreement-checks label:hover{border-color:#b9cce9}
+.agreement-checks label:has(input:checked){border-color:#3569e8;box-shadow:0 0 0 2px #e5edff;background:#fbfdff}
+.agreement-checks input{width:17px;height:17px;margin:1px 0 0;accent-color:#245ceb;flex:none}
+.agreement-checks span{font-size:12.5px;line-height:1.6;color:#2d4260}
+.agreement-hint{margin:0 0 12px;font-size:11.5px;line-height:1.55;color:#73859e;min-height:18px}
+.agreement-hint.error{color:#b03a3a}
+.agreement-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:auto}
+.agreement-actions button{height:37px;padding:0 13px;border:1px solid #ccd9ea;border-radius:8px;background:#fff;color:#4e6480;font-weight:600;font-size:12.5px;cursor:pointer}
+.agreement-actions button:hover{background:#f6f9ff;border-color:#adc4e4}
+.agreement-actions button.primary{background:#245ceb;border-color:#245ceb;color:#fff;margin-left:auto}
+.agreement-actions button.primary:hover{background:#194ed1}
+.agreement-actions button.primary:disabled{opacity:.45;cursor:not-allowed;background:#7f9bea;border-color:#7f9bea}
+.agreement-actions button.danger{color:#a63535;border-color:#e5c4c4}
+.agreement-actions button.danger:hover{background:#fff7f7;border-color:#d7a8a8}
+.agreement-footnote{margin:12px 0 0;font-size:11px;line-height:1.6;color:#7b8ca3}
+.agreement-document{display:flex;flex-direction:column;min-width:0;min-height:0;padding:22px 24px 14px;background:#fff}
+.agreement-doc-head{display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid #e4ebf5;padding-bottom:10px;flex-wrap:wrap}
+.agreement-tabs{display:flex;gap:4px}
+.agreement-tabs button{height:32px;padding:0 13px;border:1px solid transparent;border-radius:7px;background:transparent;color:#6a7c93;font-size:12.5px;font-weight:600;cursor:pointer}
+.agreement-tabs button:hover{background:#f4f7fc;color:#35537b}
+.agreement-tabs button.active{background:#edf3ff;border-color:#d5e2fa;color:#2455c4}
+.agreement-doc-meta{display:flex;align-items:center;gap:10px;color:#8293a9;font-size:11.5px}
+.agreement-update{margin-top:12px;padding:10px 12px;border:1px solid #efd7ab;border-radius:8px;background:#fff8e9;color:#805411;font-size:12.5px;line-height:1.65}
+.agreement-text{flex:1;min-height:0;margin:12px 0 0;padding:18px 20px;border:1px solid #e1e8f2;border-radius:10px;background:#fbfcfe;color:#2c3e56;font:12.5px/1.85 "Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;white-space:pre-wrap;overflow:auto;outline:none}
+.agreement-text:focus-visible{border-color:#9fb8df;box-shadow:0 0 0 3px #e6eeff}
+@media (max-width:900px){.agreement-shell{grid-template-columns:1fr;height:auto;min-height:100vh}body{overflow:auto}.agreement-intro{border-right:0;border-bottom:1px solid #dce6f4}.agreement-document{min-height:520px}}

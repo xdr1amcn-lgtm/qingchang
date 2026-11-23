@@ -5,11 +5,13 @@
  const filled=v=>String(v??'').trim()!=='';
  const nonnegative=v=>filled(v)&&Number.isFinite(Number(v))&&Number(v)>=0;
  const rental=o=>o?.billingMode!=='none';
- function segment(values={},segmentId){return {id:segmentId,accountName:'',startBalance:'',endBalance:'',coinPerYuan:'',suitStart:'',suitEnd:'',suitPrice:'',suitUnused:true,ammoStart:'',ammoEnd:'',ammoPrice:'',ammoUnused:true,beforeShot:'',afterShot:'',checkpoints:[],...values};}
+ function segment(values={},segmentId){return {id:segmentId,accountName:'',startBalance:'',endBalance:'',startTotal:'',endTotal:'',coinPerYuan:'',suitStart:'',suitEnd:'',suitPrice:'',suitPriceUnit:'',suitUnused:true,ammoStart:'',ammoEnd:'',ammoPrice:'',ammoPriceUnit:'',ammoUnused:true,itemCashTreatment:'',beforeShot:'',afterShot:'',checkpoints:[],...values};}
  function create(input,{orderId,segmentId,at,start=true}){
-  const account=segment({accountName:String(input.accountName||'').trim(),startBalance:String(input.startBalance||'').trim(),coinPerYuan:input.coinPerYuan??'',beforeShot:input.beforeShot||''},segmentId);
-  for(const prefix of ['suit','ammo']){account[prefix+'Unused']=input[prefix+'Unused']!==false;for(const suffix of ['Start','Price'])account[prefix+suffix]=input[prefix+suffix]??'';}
+  const account=segment({accountName:String(input.accountName||'').trim(),startBalance:String(input.startBalance||'').trim(),startTotal:String(input.startTotal||'').trim(),coinPerYuan:input.coinPerYuan??'',beforeShot:input.beforeShot||'',itemCashTreatment:input.itemCashTreatment??''},segmentId);
+  for(const prefix of ['suit','ammo']){account[prefix+'Unused']=input[prefix+'Unused']!==false;for(const suffix of ['Start','End','Price','PriceUnit'])account[prefix+suffix]=input[prefix+suffix]??'';if(Object.hasOwn(input,prefix+'CashTreatment'))account[prefix+'CashTreatment']=input[prefix+'CashTreatment']??'';}
   const order={id:orderId,name:String(input.name||'').trim()||'新订单',status:'未开始',billingMode:input.billingMode==='none'?'none':'rental',income:input.income??'',expenses:0,segments:[account],activeSegmentId:account.id,createdAt:at,sample:false};
+  if(Object.hasOwn(input,'billingBasis'))order.billingBasis=['asset','cash-items'].includes(input.billingBasis)?input.billingBasis:'';
+  if(Object.hasOwn(input,'actualRentalFee'))order.actualRentalFee=input.actualRentalFee??'';
   if(filled(order.income)&&!nonnegative(order.income))throw Error('约定收入应为 0 或正数，也可以留到结算时填写');
   if(start){const issue=P.startIssue(order);if(issue)throw Error(issue);order.status='进行中';order.startedAt=at;}
   return order;
@@ -26,10 +28,11 @@
  }
  function amounts(order){
   const issues=S.issues(order),recordIssues=issues.filter(x=>!['income','expenses'].includes(x.field));
-  const rentalReady=!rental(order)||recordIssues.length===0,expensesReady=nonnegative(order.expenses??0),incomeReady=nonnegative(order.income);
-  const rentalCost=rental(order)?(order.segments||[]).reduce((sum,s)=>sum+D.segmentCost(s).total,0):0;
+  const rentalCostInfo=rental(order)?D.orderRentalCost(order):{cost:0,estimate:0,overridden:false};
+  const rentalReady=!rental(order)||rentalCostInfo.overridden||recordIssues.length===0,expensesReady=nonnegative(order.expenses??0),incomeReady=nonnegative(order.income);
+  const rentalCost=rentalCostInfo.cost;
   const total=rentalCost+(expensesReady?Number(order.expenses??0):0),costReady=rentalReady&&expensesReady;
-  return {issues,recordIssues,rentalReady,expensesReady,incomeReady,costReady,netReady:costReady&&incomeReady,rentalCost,total,net:Number(order.income)-total};
+  return {issues,recordIssues,rentalReady,expensesReady,incomeReady,costReady,netReady:costReady&&incomeReady,rentalCost,rentalEstimate:rentalCostInfo.estimate,rentalOverridden:rentalCostInfo.overridden,total,net:Number(order.income)-total};
  }
  function advance(order,at){
   if(terminal(order))return order;

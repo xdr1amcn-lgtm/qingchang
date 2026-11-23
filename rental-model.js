@@ -170,7 +170,7 @@
   next.rentalSource=text(lease.source);
   next.rentalRemark=text(lease.remark);
   next.rentalRentedAt=lease.rentedAt||'';
-  for(const key of ['startBalance','endBalance','coinPerYuan','suitStart','suitEnd','suitPrice','suitUnused','ammoStart','ammoEnd','ammoPrice','ammoUnused','beforeShot','afterShot']){
+  for(const key of ['startBalance','endBalance','startTotal','endTotal','coinPerYuan','suitStart','suitEnd','suitPrice','suitPriceUnit','suitUnused','suitCashTreatment','ammoStart','ammoEnd','ammoPrice','ammoPriceUnit','ammoUnused','ammoCashTreatment','itemCashTreatment','beforeShot','afterShot']){
    if(Object.hasOwn(values,key))next[key]=values[key];
   }
   next.useStartedAt=values.useStartedAt||next.useStartedAt||'';

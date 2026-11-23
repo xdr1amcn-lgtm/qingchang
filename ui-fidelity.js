@@ -26,7 +26,7 @@ function enhanceUI(currentPage, currentState) {
 
   if (currentPage === 'streamer-home') {
     const quickTools = [...root.querySelectorAll('.card')].find(el => el.querySelector('h2')?.textContent === '开播快捷工具');
-    quickTools?.querySelector('.card-head')?.insertAdjacentHTML('beforeend', '<button class="btn sm" data-nav="settings">设置快捷键</button>');
+    quickTools?.querySelector('.card-head')?.insertAdjacentHTML('beforeend', '<button class="btn sm" data-nav="settings" data-settings-tab="shortcuts">设置快捷键</button>');
   }
 
   if (currentPage === 'titles') {

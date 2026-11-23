@@ -4,11 +4,21 @@
   const rows=order?.segments||[];
   if(Object.hasOwn(order||{},'activeSegmentId'))return rows.find(x=>x.id===order.activeSegmentId)||null;
   if(rows.length===1)return rows[0];
-  if(rows.length>1&&rows.slice(0,-1).every(x=>String(x.endBalance??'').trim()!==''))return rows.at(-1);
+  const asset=Object.hasOwn(order||{},'billingBasis')&&order.billingBasis==='asset';
+  const closed=s=>String((asset?s.endTotal:s.endBalance)??'').trim()!=='';
+  if(rows.length>1&&rows.slice(0,-1).every(closed))return rows.at(-1);
   return null;
  }
  function migrate(state){let changed=false;for(const order of state.orders||[])if(!Object.hasOwn(order,'activeSegmentId')){const current=currentSegment(order);if(current){order.activeSegmentId=current.id;changed=true;}}return changed;}
- function startIssue(order){const s=currentSegment(order);if(!s)return '请先添加或选择当前账号';if(!String(s.accountName||'').trim())return '请填写当前账号备注';if(order.billingMode==='none')return '';if(!/^\d+(?:\.\d+)?(?:M|K|万|亿)?$/i.test(String(s.startBalance??'').trim()))return '请填写当前账号有效的开始余额';if(!(Number(s.coinPerYuan)>0&&Number.isFinite(Number(s.coinPerYuan))))return '请填写当前账号租号比例';return '';}
+ function startIssue(order){
+  const s=currentSegment(order);if(!s)return '请先添加或选择当前账号';if(!String(s.accountName||'').trim())return '请填写当前账号备注';if(order.billingMode==='none')return '';
+  const basis=Object.hasOwn(order,'billingBasis')?(['asset','cash-items'].includes(order.billingBasis)?order.billingBasis:''):'legacy';
+  if(basis==='')return '请选择本单计费依据：总资产差额，或现金余额＋装备/子弹';
+  const field=basis==='asset'?'startTotal':'startBalance';
+  if(!/^\d+(?:\.\d+)?(?:M|K|万|亿)?$/i.test(String(s[field]??'').trim()))return basis==='asset'?'请填写当前账号有效的开始总资产':'请填写当前账号有效的开始余额';
+  if(!(Number(s.coinPerYuan)>0&&Number.isFinite(Number(s.coinPerYuan))))return '请填写当前账号租号比例';
+  return '';
+ }
  function summary(value,now=Date.now(),mode='douyin'){
   const a=value?.alerts||{},warnings=[...(a.active||[])].sort((x,y)=>(x.group==='live'?0:1)-(y.group==='live'?0:1));
   const fresh=(at,max)=>Number.isFinite(at)&&at<=now&&now-at<=max;

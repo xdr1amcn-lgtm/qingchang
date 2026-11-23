@@ -20,7 +20,7 @@ window.QingchangPerformancePage=(()=>{
    if(act==='performance-finish')update(await api.finishPerformanceCapture());
    if(act==='performance-cancel')update(await api.cancelPerformanceCapture());
    if(act==='performance-retry')update(await api.retryPerformanceSave());
-   if(act==='performance-delete'&&confirm('删除这份本地性能采样？'))update(await api.removePerformanceReport(target.dataset.id));
+   if(act==='performance-delete'){const accepted=await window.QingchangDialogs.confirm({title:'删除这份本地采样？',message:'只会删除这一个优化前后对比采样，不会改动游戏或直播设置。',confirmLabel:'删除采样',cancelLabel:'取消',danger:true});if(accepted)update(await api.removePerformanceReport(target.dataset.id));}
    if(act==='performance-html'||act==='performance-json'){const result=await api.exportPerformanceReport(beforeId,afterId,act==='performance-html'?'html':'json');if(!result.canceled)toast('优化对比报告已导出到本机');}
   }catch(e){error=e.message;toast(error,true);}finally{busy=false;repaint();}}
   function render(){const {before,after}=select(),disabled=busy||value.running?'disabled':'',reports=value.reports||[],comparison=before&&after?M.compare(before,after):null;

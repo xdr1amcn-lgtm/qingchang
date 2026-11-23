@@ -41,6 +41,99 @@ HidSharp 上游[源码](https://github.com/IntergatedCircuits/HidSharp/blob/main
 
 运行依赖 `sherpa-onnx-node` 与 `sherpa-onnx-win-x64` 均为 1.13.8，包元数据标注 Apache-2.0，随附 [sherpa-onnx 许可证](licenses/sherpa-onnx-APACHE-2.0.txt)。Windows 原生包中包含 ONNX Runtime DLL，随附其 [MIT 许可证](licenses/onnxruntime-MIT.txt)。以上是已识别的主要项目，不能代替对原生二进制所有嵌入依赖及其声明的完整核对。
 
+## 0.15.2 新增组件
+
+### wcap
+
+- 项目：<https://github.com/mmozeiko/wcap>
+- 固定提交：`aa25ccb806d7a6e1c0bfdcca863aabcd8e9badfa`
+- 许可：public domain / Unlicense
+- 轻场交付文件：`vendor/recording/wcap-capture.exe`
+
+轻场只修改内部隐藏窗口类名，避免与其他 wcap 实例冲突。上游源码和许可在
+`vendor/recording/wcap-src/`；固定版本、二进制校验值和改造说明见
+`vendor/recording/SOURCE.md`。
+
+### FFmpeg 5.1.6-21 and libopenh264
+
+- 运行时：`vendor/recording/ffmpeg/ffmpeg.exe`
+- FFmpeg 版本：`5.1.6-21-gc0067757ab`
+- FFmpeg SHA-256：`77B8D8F14C55F1624C333F4BEF75C0E7ED9D509514872AB30ECFD355F2262804`
+- FFmpeg 许可：GNU Lesser General Public License v2.1 or later
+- FFmpeg 许可正文：`vendor/recording/ffmpeg/LICENSE_ffmpeg.md`
+- OpenH264 许可：BSD，并包含 Cisco AVC/H.264 patent portfolio notice
+- OpenH264 许可正文：`vendor/recording/ffmpeg/LICENSE_libopenh264`
+
+轻场只在停止录制后调用 FFmpeg，把 wcap 生成的视频流直接复制并合并系统声音和
+麦克风。用户不需要另外安装 OBS。
+
+### 轻场 WASAPI helper
+
+`vendor/recording/audio/recording-audio.cs` 是轻场本项目编写的本地音频采集
+helper，使用 Windows WASAPI 分别保存系统播放声音与麦克风。构建产物为
+`recording-audio.exe`，SHA-256：
+
+`4EB6229C8607069AE59CED205FA57311381E9F3274190D8ABD47664B3968AF90`
+
+helper 只监听轻场通过标准输入发送的 `start` / `stop`，不连接网络。
+
+### @audio/denoise-detect 0.7.1
+
+轻场使用 `@audio/denoise-detect` 的 `classify()` 在本机分析试音。固定版本为
+`0.7.1`，tarball integrity：
+
+`sha512-iiy2B6FawI13NPWWeqScVHT7VOLpxv0w4TY9P4aBpPzm+GzETH8w2zcBHey48J7OUsxqV1j9+JMvvn9FAcj3Ow==`
+
+- 上游仓库：<https://github.com/audiojs/denoise>
+- 包目录：<https://github.com/audiojs/denoise/tree/main/packages/denoise-detect>
+- 许可：MIT
+
+npm 发布包未附独立 `LICENSE` 文件；包元数据、README 与上游项目均声明 MIT。
+README 的版权行是 `MIT © audiojs`。npm 元数据记录的 `gitHead` 目前无法在上游
+仓库取得对应提交，因此这里说明的是实际安装的 npm `0.7.1` 发布包，而不是当前
+上游 `main` 分支。
+
+轻场直接使用的分析包及其现时锁定依赖均声明 MIT。
+
+| Package | Version |
+| --- | ---: |
+| `@audio/denoise-detect` | 0.7.1 |
+| `@audio/denoise-dehum` | 0.7.1 |
+| `@audio/denoise-omlsa` | 0.6.0 |
+| `@audio/denoise-dewind` | 0.4.0 |
+| `@audio/denoise-wiener` | 0.4.0 |
+| `@audio/denoise-declick` | 0.4.0 |
+| `@audio/denoise-dereverb` | 0.6.0 |
+| `@audio/biquad` | 1.3.0 |
+| `@audio/dynamics-compressor` | 0.2.1 |
+| `@audio/dynamics-deesser` | 0.4.1 |
+| `@audio/dynamics-envelope` | 0.1.4 |
+| `@audio/lpc` | 1.2.0 |
+| `@audio/noise-estimate` | 2.3.0 |
+| `@audio/stft` | 2.1.0 |
+
+#### MIT License
+
+Copyright (c) audiojs
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 ## 仍待处理
 
 - `assets/直播伴侣背景-确定版.png` 的办公室背景来源于三角洲官方游戏场景；`media/safe-scene.png` 包含同一背景。开发者于 2026-11-15 表示已就背景图的使用问题询问并确认没有问题。具体授权条款、范围及书面文件未提供，游戏素材不因项目源代码的 GPL 许可证而改变权利归属。

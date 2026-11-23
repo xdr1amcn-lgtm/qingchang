@@ -3,13 +3,56 @@
  const positive=v=>filled(v)&&Number.isFinite(Number(v))&&Number(v)>0;
  const nonnegative=v=>filled(v)&&Number.isFinite(Number(v))&&Number(v)>=0;
  const balance=v=>/^\d+(?:\.\d+)?(?:M|K|万|亿)?$/i.test(String(v??'').trim().replace(/[,，\s]/g,''))&&Number.isFinite(Number(String(v).replace(/[,，\sMK万亿]/gi,'')));
+ const coinValue=v=>{const raw=String(v??'').trim().toUpperCase().replace(/[,_，\s]/g,''),m=raw.match(/^(-?\d+(?:\.\d+)?)([MK万亿]?)$/);if(!m)return null;const factor={M:1e6,K:1e3,'万':1e4,'亿':1e8}[m[2]]||1;const n=Number(m[1])*factor;return Number.isFinite(n)?Math.max(0,n):null;};
+ const itemTreatment=(segment,prefix)=>Object.hasOwn(segment||{},prefix+'CashTreatment')?(['separate','included','manual'].includes(segment[prefix+'CashTreatment'])?segment[prefix+'CashTreatment']:''):(['separate','included'].includes(segment?.itemCashTreatment)?segment.itemCashTreatment:'');
+ const basisOf=order=>!Object.hasOwn(order,'billingBasis')?'legacy':(['asset','cash-items'].includes(order.billingBasis)?order.billingBasis:'');
  function issues(order){
   const errors=[];const add=(segment,field,message)=>errors.push({segmentId:segment?.id,field,message});
   if(!nonnegative(order.income))add(null,'income','请填写有效的订单收入；没有收入请填 0');
   if(!nonnegative(order.expenses??0))add(null,'expenses','其他支出应为 0 或正数');
-  if(order.billingMode!=='none'&&!order.segments?.length)add(null,'segments','请添加租用账号并核对消耗');
-  for(const [i,s] of (order.billingMode==='none'?[]:order.segments||[]).entries()){
+  if(order.billingMode==='none')return errors;
+  if(!order.segments?.length)add(null,'segments','请添加租用账号并核对消耗');
+  const basis=basisOf(order);
+  if(basis==='')add(null,'billingBasis','请选择本单计费依据：总资产差额，或现金余额＋装备/子弹');
+  const actualFilled=filled(order.actualRentalFee);
+  const actualValid=actualFilled&&nonnegative(order.actualRentalFee);
+  if(actualFilled&&!actualValid)add(null,'actualRentalFee','实际租号费应为 0 或正数；留空表示使用估算');
+  if(actualValid)return errors;
+  if(basis==='')return errors;
+  for(const [i,s] of (order.segments||[]).entries()){
    const name=s.accountName||`账号 ${i+1}`;
+   if(basis==='asset'){
+    if(!balance(s.startTotal))add(s,'startTotal',`${name}：请填写有效的开始总资产，例如 116M`);
+    if(!balance(s.endTotal))add(s,'endTotal',`${name}：请填写有效的结束总资产；没有剩余请填 0`);
+    if(!positive(s.coinPerYuan))add(s,'coinPerYuan',`${name}：请填写总资产折算比例，例如 45 表示 1 元兑换 45 万哈夫币`);
+    const startCoins=coinValue(s.startTotal),endCoins=coinValue(s.endTotal);
+    if(startCoins!=null&&endCoins!=null&&endCoins>startCoins)add(null,'actualRentalFee',`${name}：总资产增加，不能按 0 费用完成结算；请核对交易、转入转出和估值变化，并填写实际租号费；确实没有费用请填 0`);
+    continue;
+   }
+   if(basis==='cash-items'){
+    if(!balance(s.startBalance))add(s,'startBalance',`${name}：请填写有效的开始现金余额，例如 116M`);
+    if(!balance(s.endBalance))add(s,'endBalance',`${name}：请填写有效的结束现金余额；余额为零请填 0`);
+    if(!positive(s.coinPerYuan))add(s,'coinPerYuan',`${name}：请填写租号比例，例如 45 表示 1 元兑换 45 万哈夫币`);
+    for(const [prefix,label] of [['suit','六套'],['ammo','AWM 子弹']]){
+     if(s[prefix+'Unused']===true)continue;
+     const start=s[prefix+'Start'],end=s[prefix+'End'];
+     const validCounts=nonnegative(start)&&Number.isInteger(Number(start))&&nonnegative(end)&&Number.isInteger(Number(end));
+     const zero=validCounts&&Number(start)===Number(end);
+     if(!validCounts){
+      add(s,prefix+'Start',`${name}：请填写${label}开始数量`);
+      add(s,prefix+'End',`${name}：请填写${label}结束数量；没有剩余请填 0`);
+     }
+     if(zero)continue;
+     const treatment=itemTreatment(s,prefix);
+     if(!['separate','included','manual'].includes(treatment))add(s,prefix+'CashTreatment',`${name}：请确认${label}是否已包含在现金扣款中，避免重复计费`);
+     if(treatment==='manual')add(s,prefix+'CashTreatment',`${name}：${label}存在部分包含或无法拆分，请人工核对并填写实际租号费；不要猜测分类金额`);
+     if(treatment==='separate'){
+      if(!nonnegative(s[prefix+'Price']))add(s,prefix+'Price',`${name}：请填写${label}单价`);
+      if(!['game','cny'].includes(s[prefix+'PriceUnit']))add(s,prefix+'PriceUnit',`${name}：请选择${label}单价单位（哈夫币或人民币）`);
+     }
+    }
+    continue;
+   }
    if(!balance(s.startBalance))add(s,'startBalance',`${name}：请填写有效的开始余额，例如 116M`);
    if(!balance(s.endBalance))add(s,'endBalance',`${name}：请填写有效的结束余额；余额为零请填 0`);
    if(!positive(s.coinPerYuan))add(s,'coinPerYuan',`${name}：请填写租号比例，例如 45 表示 1 元兑换 45 万`);

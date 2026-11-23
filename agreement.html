@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>欢迎使用轻场 · 阅读并同意协议</title>
+  <link rel="icon" type="image/png" href="./assets/qingchang-icon.png">
+  <link rel="stylesheet" href="./agreement.css">
+</head>
+<body>
+  <div class="agreement-shell">
+    <aside class="agreement-intro">
+      <div class="agreement-brand"><strong>轻场</strong><span id="mode-label">首次启动</span></div>
+      <h1>欢迎使用轻场</h1>
+      <p class="agreement-lead">轻场帮你整理记账、截图和开播准备。开始前，请阅读《用户协议》和《隐私政策》。</p>
+      <ul class="agreement-points">
+        <li>账目和截图主要保存在本机，请定期备份重要记录。</li>
+        <li>截图识别和费用估算可能有误，确认前请核对。</li>
+        <li>截图、麦克风、声音特征录入、网络测试和系统设置等功能按需开启；部分功能会连接第三方服务。</li>
+        <li>试用版本可能存在兼容性问题，建议先用非关键数据试用。</li>
+      </ul>
+      <div class="agreement-provider">
+        <b>个人开发者：凡梦大王</b>
+        <span>反馈微信：XDr1amCN</span>
+        <small>添加时请备注“轻场反馈”</small>
+      </div>
+      <div class="agreement-checks" id="agreement-checks">
+        <label><input id="agree-user" type="checkbox"><span>我已阅读并同意《用户协议》。</span></label>
+        <label><input id="agree-privacy" type="checkbox"><span>我已阅读《隐私政策》，同意其中为所选基础功能所必需、且以同意为依据的信息处理。</span></label>
+      </div>
+      <p class="agreement-hint" id="agreement-hint" role="status">两个勾选框均不预选；点击协议全文不等于同意。</p>
+      <div class="agreement-actions">
+        <button type="button" class="danger" id="reject">退出软件</button>
+        <button type="button" class="primary" id="accept" disabled>同意并开始</button>
+      </div>
+      <p class="agreement-footnote">未同意前不会启动监测、声音录入、截图、网络测速、托盘和后台任务。拒绝会直接退出，不转入后台。</p>
+    </aside>
+    <main class="agreement-document">
+      <header class="agreement-doc-head">
+        <div class="agreement-tabs" role="tablist" aria-label="协议全文">
+          <button type="button" class="active" data-doc="user" role="tab" aria-selected="true">用户协议</button>
+          <button type="button" data-doc="privacy" role="tab" aria-selected="false">隐私政策</button>
+        </div>
+        <div class="agreement-doc-meta">
+          <span id="doc-version">文本版本：2026-11-16</span>
+        </div>
+      </header>
+      <div class="agreement-update" id="update-banner" hidden></div>
+      <pre class="agreement-text" id="agreement-text" tabindex="0"></pre>
+    </main>
+  </div>
+  <script src="./agreement.js"></script>
+</body>
+</html>

@@ -10,6 +10,7 @@ let selectedDesktopSourceId = null;
 let speakerWorker = null;
 let nextRequestId = 1;
 let initialized = false;
+let voiceprintAllowed = () => false;
 const pending = new Map();
 const liveState = { speaker: 'idle', speakers: { streamer: false, hamster: false }, intensity: 1, outputOpen: false, audio: { enabled: false, micLevel: 0, desktopLevel: 0, micVoice: false, desktopVoice: false, micEcho: false, message: '未开启自动识别' } };
 
@@ -63,19 +64,43 @@ function speakerTask(message, transfer = [], timeout = 8000) {
 }
 function validControl(event) { return controlWindow && event.sender === controlWindow.webContents; }
 
+function requireVoiceprintConsent() {
+  if (!voiceprintAllowed()) throw new Error('声纹属于敏感个人信息，请先在轻场主窗口“设置 → 隐私与关于”中阅读说明并单独同意声纹处理');
+}
+
 function initialize(options={}) {
   if (initialized) return; initialized = true; audioCapture();
+  voiceprintAllowed = typeof options.isVoiceprintAllowed === 'function' ? options.isVoiceprintAllowed : () => false;
   ipcMain.handle('live:return-workspace',()=>{controlWindow?.hide();options.onReturn?.();return {ok:true};});
   ipcMain.handle('live:state', () => liveState);
   ipcMain.handle('live:desktop-sources', async () => (await desktopCapturer.getSources({ types:['screen','window'],thumbnailSize:{width:1,height:1},fetchWindowIcons:false })).map(x=>({id:x.id,name:x.name,kind:x.id.startsWith('screen:')?'screen':'window'})));
   ipcMain.handle('live:set-desktop-source', (_event, id) => { selectedDesktopSourceId=typeof id==='string'?id:null;return {ok:true}; });
   ipcMain.handle('live:speaker-status', (event, key='') => { if(!validControl(event))throw new Error('Invalid audio source');return speakerTask({type:'status',sourceKey:String(key).slice(0,512)}); });
-  ipcMain.handle('live:classify-speaker', (event, audio, key='') => { if(!validControl(event))throw new Error('Invalid audio source');const samples=audio instanceof Float32Array?audio:new Float32Array(audio);if(samples.length<32000||samples.length>64000)throw new Error('Invalid audio window');return speakerTask({samples,sourceKey:String(key).slice(0,512)},[samples.buffer]); });
-  ipcMain.handle('live:calibrate-speaker', (event, windows, key='') => { if(!validControl(event)||!Array.isArray(windows)||windows.length!==5)throw new Error('Invalid calibration input');const samples=windows.map(x=>x instanceof Float32Array?x:new Float32Array(x));if(samples.some(x=>x.length!==48000))throw new Error('Invalid calibration input');return speakerTask({type:'calibrate',windows:samples,sourceKey:String(key).slice(0,512)},samples.map(x=>x.buffer),15000); });
-  ipcMain.handle('live:verify-speaker', (event, windows, key='') => { if(!validControl(event)||!Array.isArray(windows)||windows.length!==2)throw new Error('Invalid verification input');const samples=windows.map(x=>x instanceof Float32Array?x:new Float32Array(x));if(samples.some(x=>x.length!==48000))throw new Error('Invalid verification input');return speakerTask({type:'verify',windows:samples,sourceKey:String(key).slice(0,512)},samples.map(x=>x.buffer),15000); });
+  ipcMain.handle('live:voice-consent', event => { if(!validControl(event))throw new Error('Invalid audio source');return { granted: voiceprintAllowed() === true }; });
+  ipcMain.handle('live:classify-speaker', (event, audio, key='') => { if(!validControl(event))throw new Error('Invalid audio source');requireVoiceprintConsent();const samples=audio instanceof Float32Array?audio:new Float32Array(audio);if(samples.length<32000||samples.length>64000)throw new Error('Invalid audio window');return speakerTask({samples,sourceKey:String(key).slice(0,512)},[samples.buffer]); });
+  ipcMain.handle('live:calibrate-speaker', (event, windows, key='') => { if(!validControl(event)||!Array.isArray(windows)||windows.length!==5)throw new Error('Invalid calibration input');requireVoiceprintConsent();const samples=windows.map(x=>x instanceof Float32Array?x:new Float32Array(x));if(samples.some(x=>x.length!==48000))throw new Error('Invalid calibration input');return speakerTask({type:'calibrate',windows:samples,sourceKey:String(key).slice(0,512)},samples.map(x=>x.buffer),15000); });
+  ipcMain.handle('live:verify-speaker', (event, windows, key='') => { if(!validControl(event)||!Array.isArray(windows)||windows.length!==2)throw new Error('Invalid verification input');requireVoiceprintConsent();const samples=windows.map(x=>x instanceof Float32Array?x:new Float32Array(x));if(samples.some(x=>x.length!==48000))throw new Error('Invalid verification input');return speakerTask({type:'verify',windows:samples,sourceKey:String(key).slice(0,512)},samples.map(x=>x.buffer),15000); });
   ipcMain.on('live:set-state', (_event, patch) => { if(!patch||typeof patch!=='object')return;if(['idle','streamer','hamster','both'].includes(patch.speaker))liveState.speaker=patch.speaker;if(patch.speakers&&typeof patch.speakers==='object')liveState.speakers={...liveState.speakers,...(typeof patch.speakers.streamer==='boolean'?{streamer:patch.speakers.streamer}:{}),...(typeof patch.speakers.hamster==='boolean'?{hamster:patch.speakers.hamster}:{})};if(Number.isFinite(patch.intensity))liveState.intensity=Math.min(1.35,Math.max(.55,patch.intensity));if(patch.audio&&typeof patch.audio==='object')liveState.audio={...liveState.audio,...patch.audio};broadcast(); });
   ipcMain.handle('live:open-output', () => openOutput());
   ipcMain.handle('live:close-output', () => closeOutput());
 }
 
-module.exports = { initialize, openControl, openOutput, closeOutput };
+function notifyVoiceConsentChanged(granted) {
+  for (const w of [controlWindow, outputWindow]) {
+    if (w && !w.isDestroyed()) w.webContents.send('live:consent-changed', { granted: granted === true });
+  }
+}
+
+function stopSpeakerWorker() {
+  if (!speakerWorker) return;
+  const worker = speakerWorker;
+  speakerWorker = null;
+  for (const task of pending.values()) {
+    clearTimeout(task.timer);
+    task.reject(new Error('声纹处理已撤回，识别已停止'));
+  }
+  pending.clear();
+  worker.terminate().catch(() => {});
+}
+
+module.exports = { initialize, openControl, openOutput, closeOutput, notifyVoiceConsentChanged, stopSpeakerWorker };

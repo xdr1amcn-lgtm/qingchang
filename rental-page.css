@@ -7,6 +7,10 @@
 .rental-swap-search{margin-bottom:6px}
 .rental-save-check{display:flex;align-items:center;gap:7px;margin-top:11px;font-size:12px;color:#63748b}
 .rental-save-check[hidden]{display:none!important}
+.rental-form-grid{align-items:start}
+.rental-form-grid .field{min-height:0}
+.rental-form-grid .field>label{min-height:18px;display:flex;align-items:center}
+.rental-form-note{margin:10px 0 0;font-size:12px;line-height:1.7;color:#63748b}
 [data-swap-save-wrap][hidden]{display:none!important}
 [data-rental-order-new][hidden],[data-rental-order-existing][hidden],[data-rental-item][hidden]{display:none!important}
 .rental-workspace-grid{min-height:420px}

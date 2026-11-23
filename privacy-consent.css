@@ -1,0 +1,19 @@
+.privacy-dialog-back{position:fixed;inset:0;z-index:1200;display:grid;place-items:center;padding:24px;background:rgba(15,23,42,.44);backdrop-filter:blur(2px)}
+.privacy-dialog{width:min(580px,100%);max-height:min(780px,calc(100vh - 48px));display:flex;flex-direction:column;background:#fff;border-radius:14px;box-shadow:0 24px 70px rgba(15,23,42,.24);padding:22px 24px 18px;outline:none;color:#263a55}
+.privacy-dialog header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:10px}
+.privacy-dialog h2{font-size:19px;line-height:1.45;margin:0;letter-spacing:-.2px;color:#17243a}
+.privacy-dialog-close{height:29px;padding:0 9px;border:1px solid #dbe3ef;border-radius:7px;background:#fff;color:#60738e;font:inherit;font-size:11.5px;font-weight:600;cursor:pointer;flex:none}
+.privacy-dialog-close:hover{background:#f6f9fd;border-color:#bfcfe6}
+.privacy-dialog-body{overflow:auto;padding-right:4px}
+.privacy-dialog-lead{margin:0 0 12px;color:#4f637d;font-size:13px;line-height:1.8}
+.privacy-dialog-body ul{margin:0;padding:0;list-style:none;display:grid;gap:8px}
+.privacy-dialog-body li{position:relative;padding-left:17px;color:#3d526d;font-size:12.5px;line-height:1.75}
+.privacy-dialog-body li::before{content:"";position:absolute;left:2px;top:9px;width:5px;height:5px;border-radius:50%;background:#3b6fe8}
+.privacy-dialog-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:18px;padding-top:14px;border-top:1px solid #e7edf5}
+.privacy-dialog-foot .btn{min-width:86px}
+.btn.danger{color:#a63535;border-color:#e4c2c2;background:#fff}
+.btn.danger:hover{background:#fff7f7;border-color:#d59f9f}
+.legal-dialog{width:min(920px,100%);height:min(800px,calc(100vh - 48px));max-height:none}
+.privacy-dialog-meta{margin:0 0 10px;color:#7a8ba1;font-size:11.5px}
+.privacy-legal-text{flex:1;min-height:0;margin:0;padding:16px 18px;border:1px solid #e1e8f2;border-radius:9px;background:#fbfcfe;color:#2c3e56;font:12.5px/1.8 "Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;white-space:pre-wrap;overflow:auto}
+@media (max-width:640px){.privacy-dialog-back{padding:12px}.privacy-dialog{padding:18px 16px 14px}.privacy-dialog-foot{flex-wrap:wrap}}

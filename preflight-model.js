@@ -15,17 +15,17 @@
  function networkSummary(samples){const ok=samples.filter(x=>x.ok&&Number.isFinite(x.rttMs)),values=ok.map(x=>x.rttMs),jitter=[];for(let i=1;i<samples.length;i++)if(samples[i].ok&&samples[i-1].ok&&Number.isFinite(samples[i].rttMs)&&Number.isFinite(samples[i-1].rttMs))jitter.push(Math.abs(samples[i].rttMs-samples[i-1].rttMs));const mean=a=>a.length?a.reduce((n,x)=>n+x,0)/a.length:null;return {sent:samples.length,received:ok.length,failed:samples.length-ok.length,lossPercent:samples.length?(samples.length-ok.length)*100/samples.length:null,min:values.length?Math.min(...values):null,avg:mean(values),max:values.length?Math.max(...values):null,jitter:mean(jitter),approximate:ok.some(x=>x.lessThan)};}
  function uploadAssessment(value,at,now=Date.now()){
   const speed=Number(value),fresh=Number.isFinite(at)&&at>0&&now>=at&&now-at<=15*60*1000;
-  if(!Number.isFinite(speed)||speed<=0||!fresh)return {level:'pending',code:'upload-missing',title:'请先测速上传速度',detail:'上传测速结果缺失或已超过 15 分钟，请重新测速后判断。'};
-  if(speed<30)return {level:'warn',code:'below-minimum',title:'上传未达到最低门槛',detail:`本次上行约 ${speed.toFixed(1)} Mbps，低于轻场设定的 30 Mbps 门槛。请暂停网盘、下载器等占用，优先使用网线，再重新测速。`};
-  if(speed<50)return {level:'warn',code:'upload-margin',title:'上传达到最低门槛，建议提升至 50 Mbps',detail:`本次上行约 ${speed.toFixed(1)} Mbps，已达到 30 Mbps 最低门槛，但未达到 50 Mbps 建议值。请减少其他设备的网络占用，并观察实际推流是否稳定。`};
-  return {level:'green',code:'upload-ready',title:'上传速度适合开播',detail:`本次上行约 ${speed.toFixed(1)} Mbps，达到轻场建议的 50 Mbps。还需结合网络波动检测和实际推流表现判断。`};
+  if(!Number.isFinite(speed)||speed<=0||!fresh)return {level:'pending',code:'upload-missing',title:'还没测上传速度',detail:'开始检测后会读取这台电脑的上传速度；超过 15 分钟的结果要重新测。'};
+  if(speed<30)return {level:'warn',code:'below-minimum',title:'上传速度不够，先别开播',detail:`这次上传约 ${speed.toFixed(1)} Mbps，低于轻场建议的 30 Mbps。先暂停网盘上传和其他占网速的任务，优先接网线，再测一次。`};
+  if(speed<50)return {level:'warn',code:'upload-margin',title:'上传够用，但余量不多',detail:`这次上传约 ${speed.toFixed(1)} Mbps，达到最低要求，但还没到轻场更建议的 50 Mbps。先减少同时上传，再开播观察。`};
+  return {level:'green',code:'upload-ready',title:'上传速度够开播',detail:`这次上传约 ${speed.toFixed(1)} Mbps，达到轻场建议的 50 Mbps。还要结合连接波动和实际推流表现判断。`};
  }
  function networkVerdict(samples,completed,upload,at,now=Date.now()){
   const speed=uploadAssessment(upload,at,now),s=networkSummary(samples);
   if(speed.level==='pending'||Number(upload)<30)return speed;
-  if(!completed)return {level:'pending',code:'probe-incomplete',title:'请完成网络波动检测',detail:`${speed.detail} ${samples.length?'当前探测尚未完成，不能给出完整结论。':'再点击“开始检测”，检查连接是否稳定。'}`};
-  if(!s.received||s.lossPercent>0||s.jitter>20)return {level:'warn',code:'probe-warning',title:'建议排查网络后再开播',detail:'本次出现探测无回应或明显波动。请改用网线、暂停其他上传，并更换探测目标复测；公共目标也可能限制探测，需结合直播伴侣实际表现确认。'};
-  return {level:speed.level,code:speed.level==='green'?'ready':'upload-margin',title:Number(upload)>=50?'本次检测达到轻场开播建议':'达到最低门槛，建议提升上传余量',detail:`${speed.detail} 本次到所选目标的连接较平稳；公共目标正常不等于直播平台线路一定正常。`};
+  if(!completed)return {level:'pending',code:'probe-incomplete',title:'网络波动还没测完',detail:`${speed.detail} ${samples.length?'这次检测还没结束，暂时不能判断连接是否稳定。':'点“开始检测”检查连接是否稳定。'}`};
+  if(!s.received||s.lossPercent>0||s.jitter>20)return {level:'warn',code:'probe-warning',title:'网络不稳，先处理再开播',detail:'这次检测有无回应或明显波动。先改用网线、暂停其他上传，再换一个探测目标复测；公共探测点也可能限制 Ping，要结合实际推流看。'};
+  return {level:speed.level,code:speed.level==='green'?'ready':'upload-margin',title:Number(upload)>=50?'这次网络检查通过':'上传够用，但余量不多',detail:`${speed.detail} 这次到所选探测点的连接比较平稳；公共探测点正常，不代表直播平台线路一定正常。`};
  }
  function networkAssessment(check,upload,at,now=Date.now()){
   const fresh=check&&Number.isFinite(check.at)&&check.at>0&&now>=check.at&&now-check.at<=15*60000;

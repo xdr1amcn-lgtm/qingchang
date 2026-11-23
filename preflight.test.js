@@ -9,8 +9,8 @@ test('probe failure stays unavailable and does not expose process output',async(
 const now=10000000;
 test('upload thresholds honor 30 and 50 Mbps, reject missing or stale readings',()=>{
  for(const speed of [0,NaN,Infinity])assert.equal(M.uploadAssessment(speed,now,now).level,'pending');
- assert.equal(M.uploadAssessment(29.99,now,now).title,'上传未达到最低门槛');
- assert.match(M.uploadAssessment(30,now,now).title,/达到最低门槛/);
+ assert.equal(M.uploadAssessment(29.99,now,now).title,'上传速度不够，先别开播');
+ assert.match(M.uploadAssessment(30,now,now).title,/余量不多/);
  assert.equal(M.uploadAssessment(49.99,now,now).level,'warn');
  assert.equal(M.uploadAssessment(50,now,now).level,'green');
  assert.equal(M.uploadAssessment(60,now-900001,now).level,'pending');

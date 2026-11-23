@@ -9,8 +9,8 @@ window.QingchangFrameRepairPage=(()=>{
    problem='';
    if(act==='repair-scan')return refresh();
    if(act==='repair-pick'){const file=await api.selectNvidiaGame();if(file){loading=true;repaint();value=await api.repairScan(file);}return;}
-   if(act==='repair-run'){if(!confirm('开始修复选中的项目？\n缓存将改名备份并在游戏下次启动时重建。'+(draft.reset?'\n你选择了高级重置：画质与按键设置将恢复默认，原 Saved 会备份。':'')+(draft.runtime?'\n你选择了运行库修复：会联网下载微软安装包，并可能弹出 Windows 权限提示。':'')))return;value=await api.repairRun({...draft});return;}
-   if(act==='repair-restore'){if(confirm('恢复这次修复保存的缓存和配置？新生成的缓存会另外保留；运行库不会降级。'))value=await api.repairRestore(target.dataset.id);return;}
+   if(act==='repair-run'){const accepted=await window.QingchangDialogs.confirm({title:'开始修复选中的项目？',message:'缓存会先改名备份，游戏下次启动时再重建。修复期间请保持游戏退出。',points:[draft.reset?'你选择了高级重置：画质与按键设置会恢复默认，原 Saved 会备份。':'',draft.runtime?'运行库修复会通过微软官方入口下载安装包，校验签名后安装，并可能弹出 Windows 权限提示。':''].filter(Boolean),confirmLabel:'开始修复',cancelLabel:'取消',danger:draft.reset});if(!accepted)return;value=await api.repairRun({...draft});return;}
+   if(act==='repair-restore'){const accepted=await window.QingchangDialogs.confirm({title:'恢复这次修复前的文件？',message:'会恢复这次修复保存的缓存和配置。新生成的缓存会另外保留，运行库不会降级。',confirmLabel:'恢复备份',cancelLabel:'取消',danger:true});if(accepted)value=await api.repairRestore(target.dataset.id);return;}
    if(act==='repair-validate'){const r=await api.repairValidate();toast(r.detail,!r.automatic);return;}
    if(act==='repair-shader-confirm'){value=await api.repairConfirmShader();return;}
    if(act==='repair-continue'){value=await api.repairContinue();return;}

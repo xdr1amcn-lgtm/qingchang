@@ -1,5 +1,7 @@
 node_modules/
 release/
+release-quick/
+release-inno-quick/
 release-inno/
 release-inno-test/
 coverage/
@@ -20,3 +22,8 @@ coverage/
 *.key
 .DS_Store
 Thumbs.db
+/vendor/recording/wcap-capture.exe
+/vendor/recording/audio/recording-audio.exe
+/vendor/recording/capture/recording-capture.exe
+/vendor/recording/ffmpeg/ffmpeg.exe
+/vendor/recording/ffmpeg/libopenh264.dll
