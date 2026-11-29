@@ -1,4 +1,4 @@
-(function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.QingchangWorkflowProgress=api;})(typeof globalThis!=='undefined'?globalThis:this,()=>{
+(function(root,factory){const api=typeof module==='object'&&module.exports?factory(require('./domain.js')):factory(root.qingchangDomain);if(typeof module==='object'&&module.exports)module.exports=api;else root.QingchangWorkflowProgress=api;})(typeof globalThis!=='undefined'?globalThis:this,D=>{
  const kinds=['bitrate','stream-fps','game-fps','live-data','game-data','obs-render','obs-encode','obs-network','cpu-temperature','gpu-temperature','cpu-load','gpu-load','memory-load','vram-load'];
  function currentSegment(order){
   const rows=order?.segments||[];
@@ -12,10 +12,16 @@
  function migrate(state){let changed=false;for(const order of state.orders||[])if(!Object.hasOwn(order,'activeSegmentId')){const current=currentSegment(order);if(current){order.activeSegmentId=current.id;changed=true;}}return changed;}
  function startIssue(order){
   const s=currentSegment(order);if(!s)return '请先添加或选择当前账号';if(!String(s.accountName||'').trim())return '请填写当前账号备注';if(order.billingMode==='none')return '';
+  const actual=String(order.actualRentalFee??'').trim();
+  if(actual!==''&&Number.isFinite(Number(order.actualRentalFee))&&Number(order.actualRentalFee)>=0)return '';
   const basis=Object.hasOwn(order,'billingBasis')?(['asset','cash-items'].includes(order.billingBasis)?order.billingBasis:''):'legacy';
   if(basis==='')return '请选择本单计费依据：总资产差额，或现金余额＋装备/子弹';
   const field=basis==='asset'?'startTotal':'startBalance';
-  if(!/^\d+(?:\.\d+)?(?:M|K|万|亿)?$/i.test(String(s[field]??'').trim()))return basis==='asset'?'请填写当前账号有效的开始总资产':'请填写当前账号有效的开始余额';
+  const parsed=D?.parseAmount(s[field]);
+  if(!parsed?.ok||parsed.value==null){
+   const label=basis==='asset'?'开始总资产':'开始余额';
+   return parsed?.normalized&&!parsed.ok?`当前账号${label}：${parsed.error}`:`请填写当前账号有效的${label}`;
+  }
   if(!(Number(s.coinPerYuan)>0&&Number.isFinite(Number(s.coinPerYuan))))return '请填写当前账号租号比例';
   return '';
  }

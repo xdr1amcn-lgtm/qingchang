@@ -24,6 +24,9 @@ function renderDocument() {
 
 function syncAcceptState() {
   const ready = userCheck.checked && privacyCheck.checked;
+  for (const label of document.querySelectorAll('.agreement-checks label')) {
+    label.classList.toggle('is-selected', !!label.querySelector('input')?.checked);
+  }
   acceptButton.disabled = !ready;
   if (ready) {
     hint.textContent = '将记录本次协议版本和确认时间到当前数据目录。';

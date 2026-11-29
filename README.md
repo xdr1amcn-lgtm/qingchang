@@ -4,7 +4,7 @@
 
 轻场是一款面向三角洲主播和打手的 Windows 本地工作台。它把直播准备、账号安排、订单记录和费用核对等事情放在一个地方，让你少翻记录、少切换工具。
 
-当前版本：**0.15.2 内测版**。轻场承诺永久免费，项目自身源码采用 GPL-3.0-only 许可证。参见 [更新记录](CHANGELOG.md)。
+当前版本：**0.16.1**。轻场承诺永久免费，项目自身源码采用 GPL-3.0-only 许可证。参见 [更新记录](CHANGELOG.md)。
 
 ## 功能介绍
 
@@ -32,7 +32,7 @@
 
 ## 安装与使用
 
-轻场目前支持 **Windows 10 及以上的 64 位系统**。使用已分发的 0.15.2 安装包按提示安装，打开后选择角色即可进入对应工作台。
+轻场目前支持 **Windows 10 及以上的 64 位系统**。使用已分发的 0.16.1 安装包按提示安装，打开后选择角色即可进入对应工作台；已有 0.16.0 用户可在软件内「设置 → 隐私与关于 → 检查更新」直接热更新。
 
 软件还在内测中。使用过程中遇到问题，或对功能有建议，欢迎反馈。
 
@@ -68,15 +68,16 @@ npm test
 
 ## 构建 Windows 安装包
 
-构建安装包需要 Inno Setup 6。录屏运行组件沿用 0.15.2 安装包内的五个文件，源码仓库保存录屏辅助程序源码和第三方许可。先指定已安装的 0.15.2 的 `resources` 目录，准备脚本校验文件后再复制：
+构建安装包需要 Inno Setup 6。录屏运行组件与本地 OCR 资产需先从已安装的轻场程序 `resources` 目录或本地构建工具准备就绪，再运行打包与安装器构建：
 
 ```powershell
 npm ci
-node tools/prepare-recording-assets.cjs "C:\path\to\0.15.2\resources"
+node tools/prepare-recording-assets.cjs "C:\path\to\轻场\resources"
+node vendor/recording/build-wcap-patched.cjs
 npm run dist
 ```
 
-构建过程会先生成 `release-quick/win-unpacked/` 程序目录，再用 `installer-quick.iss` 生成 `release-inno-quick/轻场-0.15.2-安装包.exe`。
+构建过程会先生成 `release/win-unpacked/` 程序目录，再用 `installer.iss` 生成 `release-inno/轻场-0.16.1-安装包.exe`。
 
 如果 Inno Setup 没有安装在默认位置，请在构建前设置编译器路径：
 

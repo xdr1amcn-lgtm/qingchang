@@ -1,10 +1,13 @@
-(function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.QingchangSettlement=api;})(typeof globalThis!=='undefined'?globalThis:this,()=>{
+(function(root,factory){const api=factory(root);if(typeof module==='object'&&module.exports)module.exports=api;else root.QingchangSettlement=api;})(typeof globalThis!=='undefined'?globalThis:this,(root)=>{
+ const domain=typeof module==='object'&&module.exports?require('./domain.js'):root.qingchangDomain;
  const filled=v=>String(v??'').trim()!=='';
  const positive=v=>filled(v)&&Number.isFinite(Number(v))&&Number(v)>0;
  const nonnegative=v=>filled(v)&&Number.isFinite(Number(v))&&Number(v)>=0;
- const balance=v=>/^\d+(?:\.\d+)?(?:M|K|万|亿)?$/i.test(String(v??'').trim().replace(/[,，\s]/g,''))&&Number.isFinite(Number(String(v).replace(/[,，\sMK万亿]/gi,'')));
- const coinValue=v=>{const raw=String(v??'').trim().toUpperCase().replace(/[,_，\s]/g,''),m=raw.match(/^(-?\d+(?:\.\d+)?)([MK万亿]?)$/);if(!m)return null;const factor={M:1e6,K:1e3,'万':1e4,'亿':1e8}[m[2]]||1;const n=Number(m[1])*factor;return Number.isFinite(n)?Math.max(0,n):null;};
- const itemTreatment=(segment,prefix)=>Object.hasOwn(segment||{},prefix+'CashTreatment')?(['separate','included','manual'].includes(segment[prefix+'CashTreatment'])?segment[prefix+'CashTreatment']:''):(['separate','included'].includes(segment?.itemCashTreatment)?segment.itemCashTreatment:'');
+ const parsedAmount=v=>{const result=domain?.parseAmount?domain.parseAmount(v):null;return result?.ok&&result.value!=null?result:null;};
+ const balance=v=>Boolean(parsedAmount(v));
+ const coinValue=v=>parsedAmount(v)?.value??null;
+ const amountError=v=>{const result=domain?.parseAmount?domain.parseAmount(v):null;return result?.normalized&&!result.ok?result.error:'';};
+ const itemTreatment=(segment,prefix)=>segment?.itemCashRule==='asset-only'?'separate':Object.hasOwn(segment||{},prefix+'CashTreatment')?(['separate','included','manual'].includes(segment[prefix+'CashTreatment'])?segment[prefix+'CashTreatment']:''):(['separate','included'].includes(segment?.itemCashTreatment)?segment.itemCashTreatment:'');
  const basisOf=order=>!Object.hasOwn(order,'billingBasis')?'legacy':(['asset','cash-items'].includes(order.billingBasis)?order.billingBasis:'');
  function issues(order){
   const errors=[];const add=(segment,field,message)=>errors.push({segmentId:segment?.id,field,message});
@@ -22,18 +25,20 @@
   for(const [i,s] of (order.segments||[]).entries()){
    const name=s.accountName||`账号 ${i+1}`;
    if(basis==='asset'){
-    if(!balance(s.startTotal))add(s,'startTotal',`${name}：请填写有效的开始总资产，例如 116M`);
-    if(!balance(s.endTotal))add(s,'endTotal',`${name}：请填写有效的结束总资产；没有剩余请填 0`);
+     if(!balance(s.startTotal))add(s,'startTotal',`${name}：${amountError(s.startTotal)||'请填写有效的开始总资产，例如 116M'}`);
+     if(!balance(s.endTotal))add(s,'endTotal',`${name}：${amountError(s.endTotal)||'请填写有效的结束总资产；没有剩余请填 0'}`);
     if(!positive(s.coinPerYuan))add(s,'coinPerYuan',`${name}：请填写总资产折算比例，例如 45 表示 1 元兑换 45 万哈夫币`);
     const startCoins=coinValue(s.startTotal),endCoins=coinValue(s.endTotal);
     if(startCoins!=null&&endCoins!=null&&endCoins>startCoins)add(null,'actualRentalFee',`${name}：总资产增加，不能按 0 费用完成结算；请核对交易、转入转出和估值变化，并填写实际租号费；确实没有费用请填 0`);
     continue;
    }
    if(basis==='cash-items'){
-    if(!balance(s.startBalance))add(s,'startBalance',`${name}：请填写有效的开始现金余额，例如 116M`);
-    if(!balance(s.endBalance))add(s,'endBalance',`${name}：请填写有效的结束现金余额；余额为零请填 0`);
+     if(!balance(s.startBalance))add(s,'startBalance',`${name}：${amountError(s.startBalance)||'请填写有效的开始现金余额，例如 116M'}`);
+     if(!balance(s.endBalance))add(s,'endBalance',`${name}：${amountError(s.endBalance)||'请填写有效的结束现金余额；余额为零请填 0'}`);
     if(!positive(s.coinPerYuan))add(s,'coinPerYuan',`${name}：请填写租号比例，例如 45 表示 1 元兑换 45 万哈夫币`);
-    for(const [prefix,label] of [['suit','六套'],['ammo','AWM 子弹']]){
+     const suitBillingMode=s.suitBillingMode==='split'?'split':'suit';
+     const itemRows=suitBillingMode==='split'?[['helmet','六头'],['armor','六甲'],['ammo','AWM 子弹']]:[['suit','六套'],['ammo','AWM 子弹']];
+     for(const [prefix,label] of itemRows){
      if(s[prefix+'Unused']===true)continue;
      const start=s[prefix+'Start'],end=s[prefix+'End'];
      const validCounts=nonnegative(start)&&Number.isInteger(Number(start))&&nonnegative(end)&&Number.isInteger(Number(end));
@@ -53,8 +58,8 @@
     }
     continue;
    }
-   if(!balance(s.startBalance))add(s,'startBalance',`${name}：请填写有效的开始余额，例如 116M`);
-   if(!balance(s.endBalance))add(s,'endBalance',`${name}：请填写有效的结束余额；余额为零请填 0`);
+   if(!balance(s.startBalance))add(s,'startBalance',`${name}：${amountError(s.startBalance)||'请填写有效的开始余额，例如 116M'}`);
+   if(!balance(s.endBalance))add(s,'endBalance',`${name}：${amountError(s.endBalance)||'请填写有效的结束余额；余额为零请填 0'}`);
    if(!positive(s.coinPerYuan))add(s,'coinPerYuan',`${name}：请填写租号比例，例如 45 表示 1 元兑换 45 万`);
    for(const [prefix,label] of [['suit','六套'],['ammo','AWM 子弹']]){
     if(s[prefix+'Unused']===true)continue;

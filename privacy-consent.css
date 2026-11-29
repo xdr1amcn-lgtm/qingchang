@@ -1,4 +1,4 @@
-.privacy-dialog-back{position:fixed;inset:0;z-index:1200;display:grid;place-items:center;padding:24px;background:rgba(15,23,42,.44);backdrop-filter:blur(2px)}
+.privacy-dialog-back{position:fixed;inset:0;z-index:1200;display:grid;place-items:center;padding:24px;background:rgba(19,34,56,.34)}
 .privacy-dialog{width:min(580px,100%);max-height:min(780px,calc(100vh - 48px));display:flex;flex-direction:column;background:#fff;border-radius:14px;box-shadow:0 24px 70px rgba(15,23,42,.24);padding:22px 24px 18px;outline:none;color:#263a55}
 .privacy-dialog header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:10px}
 .privacy-dialog h2{font-size:19px;line-height:1.45;margin:0;letter-spacing:-.2px;color:#17243a}

@@ -1,11 +1,14 @@
-const { app, BrowserWindow, clipboard, dialog, ipcMain, shell, safeStorage, desktopCapturer, nativeImage, Tray, Menu, Notification, protocol } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, ipcMain, shell, safeStorage, desktopCapturer, nativeImage, Tray, Menu, Notification, protocol, session } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
+const os = require('node:os');
 const crypto = require('node:crypto');
+const { pathToFileURL } = require('node:url');
 const workflowRuntimeId = crypto.randomUUID();
 const { spawn } = require('node:child_process');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
+const execFileAsync = promisify(execFile);
 const liveAssistant = require('./live-integration');
 const optimization = require('./optimization');
 const optimizationTools = require('./optimization-tools');
@@ -18,6 +21,8 @@ const performanceModel=require('./performance-report');
 const preflightModel=require('./preflight-model');
 const soundDiagnosis=require('./sound-diagnosis');
 const streamFilterModel=require('./stream-filter-model');
+const douyinLiveModel=require('./douyin-live-model');
+const {createDouyinLiveCapture}=require('./douyin-live-capture');
 const streamFilterExports=new Set();
 const networkProbe=require('./network-probe');
 const probeNetwork=networkProbe.createProbe();
@@ -36,7 +41,14 @@ const {
 } = require('./backup-crypto');
 const quickLedger = require('./quick-ledger');
 const { createFileStorageService, ensureStorageShape, markAttachmentAvailability } = require('./file-storage-service');
-const { resolveDataDir, legacyDataDir, isQuickTrialVersion } = require('./data-dir');
+const {
+  TRIAL_DIR_NAME,
+  resolveDataDir,
+  legacyDataDir,
+  isQuickTrialVersion,
+  migrateTrialDataIfNeeded
+} = require('./data-dir');
+const { trialLedgerImportStatus, importTrialLedger } = require('./trial-ledger-import');
 const { signatureOf, fileSignature, assertFileUnchanged } = require('./data-store');
 const { loadPreference: loadClosePreference, savePreference: saveClosePreferenceFile } = require('./close-preference');
 const agreementContent = require('./agreement-content');
@@ -45,6 +57,14 @@ const { createQuickTrace } = require('./quick-event-trace');
 const { createRecordingService } = require('./recording-service');
 const shortcutModel = require('./shortcut-model');
 const { createWindowsInput } = require('./windows-input');
+const { createQuickFeedbackService } = require('./quick-feedback-service');
+const { createRapidOcr, expandBox, amountMatches } = require('./ocr-engine');
+const backgroundRuntime = require('./background-runtime');
+const { createTitleFontService } = require('./title-font-service');
+const { resolveFeedUrls, localhostAllowed } = require('./update-config');
+const { createAppUpdater } = require('./app-updater');
+const { createAppLogger } = require('./app-logger');
+const { createDiagnosticLogExportService, isTrustedSender } = require('./diagnostic-log-export');
 const {
   INCOMPLETE_BACKUP_MESSAGE,
   isIncompleteBackupError,
@@ -56,10 +76,60 @@ app.setName('轻场');
 app.setAppUserModelId('com.qingchang.desktop');
 app.commandLine.appendSwitch('enable-usermedia-screen-capturing');
 app.disableHardwareAcceleration();
+if (process.platform === 'win32' && app.isPackaged) {
+  // 轻场正式打包版需以 requireAdministrator 运行以捕获管理员游戏快捷键；
+  // Windows 下 Chromium 沙箱用降权 Token 拉起 requireAdministrator 子进程会触发 error_code=18 (ERROR_ELEVATION_REQUIRED)。
+  app.commandLine.appendSwitch('no-sandbox');
+  app.commandLine.appendSwitch('disable-gpu-sandbox');
+}
 protocol.registerSchemesAsPrivileged([{
   scheme: 'qingchang-shot',
   privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true }
 }]);
+
+const ledgerReaderFlag = '--qingchang-read-ledger';
+const ledgerReaderFlagIndex = process.argv.indexOf(ledgerReaderFlag);
+const ledgerReaderMode = ledgerReaderFlagIndex >= 0;
+if (ledgerReaderMode) {
+  const ledgerPath = process.argv[ledgerReaderFlagIndex + 1];
+  if (!ledgerPath) {
+    process.stderr.write('缺少试用版账本路径\n');
+    app.exit(2);
+  } else {
+    app.setPath('userData', path.dirname(path.resolve(ledgerPath)));
+    app.whenReady().then(() => {
+      try {
+        if (!fs.existsSync(ledgerPath)) throw new Error('试用版账本文件不存在');
+        if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows 本机加密不可用');
+        const raw = fs.readFileSync(ledgerPath);
+        const sealed = JSON.parse(raw.toString('utf8'));
+        if (sealed.format !== 'qingchang-local-v1') throw new Error('试用版账本格式不受支持');
+        const key = Buffer.from(safeStorage.decryptString(Buffer.from(sealed.key, 'base64')), 'base64');
+        const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(sealed.iv, 'base64'));
+        decipher.setAuthTag(Buffer.from(sealed.tag, 'base64'));
+        const clear = Buffer.concat([
+          decipher.update(Buffer.from(sealed.data, 'base64')),
+          decipher.final()
+        ]);
+        const data = JSON.parse(clear.toString('utf8'));
+        const output = `\n__QINGCHANG_TRIAL_LEDGER__${JSON.stringify({ ok: true, data })}\n`;
+        process.stdout.write(output, () => app.exit(0));
+      } catch (error) {
+        const output = `\n__QINGCHANG_TRIAL_LEDGER__${JSON.stringify({
+          ok: false,
+          error: error?.message || '无法读取试用版账本'
+        })}\n`;
+        process.stdout.write(output, () => app.exit(2));
+      }
+    });
+  }
+} else {
+const developmentAppDataDir = !app.isPackaged
+  ? String(process.env.QINGCHANG_APP_DATA_DIR || '').trim()
+  : '';
+const appDataRoot = developmentAppDataDir
+  ? path.resolve(developmentAppDataDir)
+  : app.getPath('appData');
 
 // 0.15 快速记账试用版默认使用独立账本；0.14 继续使用旧目录，避免整份快照互相覆盖。
 const configuredDataDir = process.env.QINGCHANG_DATA_DIR || process.env.QINGCHANG_TRIAL_DATA_DIR;
@@ -67,11 +137,71 @@ const dataDir = resolveDataDir({
   isPackaged: app.isPackaged,
   version: app.getVersion(),
   envDir: configuredDataDir,
-  appData: app.getPath('appData')
+  appData: appDataRoot
 });
+if (app.isPackaged) {
+  try {
+    const migration = migrateTrialDataIfNeeded({
+      targetDir: dataDir,
+      trialDir: path.join(appDataRoot, TRIAL_DIR_NAME)
+    });
+    if (migration.migrated) console.log('已将快速记账试用数据安全迁入正式目录：', migration.markerPath);
+  } catch (error) {
+    console.error('快速记账试用数据自动迁移失败，已保留原目录：', error.message);
+  }
+}
 fs.mkdirSync(dataDir, { recursive: true });
 app.setPath('userData', dataDir);
 const quickTrace = createQuickTrace(() => app.getPath('userData'));
+const quickFeedbackService = createQuickFeedbackService({
+  logPath: path.join(app.getPath('userData'), 'logs', 'quick-feedback.log'),
+  beep: () => shell.beep(),
+  minBeepIntervalMs: 1500
+});
+const appLogger = createAppLogger({
+  directory: path.join(app.getPath('userData'), 'logs'),
+  maxBytes: 2 * 1024 * 1024,
+  maxBackups: 3
+});
+let rendererErrorWindowStartedAt = 0;
+let rendererErrorCount = 0;
+let administratorDetected = null;
+let administratorDetectionPromise = null;
+let lastUpdaterLogPhase = '';
+let updaterFeedSourceCount = 0;
+const diagnosticLogExportService = createDiagnosticLogExportService({
+  userDataDir: app.getPath('userData'),
+  dialog,
+  shell,
+  getMainWindow: () => mainWindow,
+  getEnvSummary: () => diagnosticEnvironmentSummary(),
+  getRecordingDirectories: () => recordingDirectoriesForDiagnostics(),
+  getDesktopPath: () => app.getPath('desktop')
+});
+
+process.on('uncaughtException', error => {
+  appLogger.error('process', 'uncaughtException', error);
+  try { console.error('未捕获的主进程异常：', error); } catch (_) {}
+});
+process.on('unhandledRejection', reason => {
+  appLogger.error('process', 'unhandledRejection', reason instanceof Error ? reason : { reason: String(reason) });
+  try { console.error('未处理的主进程 Promise 拒绝：', reason); } catch (_) {}
+});
+app.on('render-process-gone', (_event, webContents, details) => {
+  appLogger.error('electron', 'render-process-gone', {
+    reason: details?.reason || '',
+    exitCode: details?.exitCode,
+    webContentsId: webContents?.id || 0
+  });
+});
+app.on('child-process-gone', (_event, details) => {
+  appLogger.error('electron', 'child-process-gone', {
+    type: details?.type || '',
+    reason: details?.reason || '',
+    exitCode: details?.exitCode,
+    serviceName: details?.serviceName || ''
+  });
+});
 const DB_NAME = 'qingchang-local.enc';
 const CLOSE_PREFERENCE_NAME = 'close-preference.json';
 const CONSENT_NAME = consentStore.CONSENT_NAME;
@@ -127,14 +257,39 @@ let performanceCapture=null;
 let frameRepair=null;
 let recordingService=null;
 let fileStorageService=null;
+let douyinLiveCapture=null;
+let titleFontService=null;
+let appUpdater=null;
+let updaterStartupTimer=null;
+let updaterFlushPending=null;
+let trialLedgerImportInFlight=false;
+let mainWindowBackground=false;
+let foregroundAudioActive=false;
 const obsTelemetry=require('./obs-telemetry').createClient();
 const reportObsTelemetry=require('./obs-telemetry').createClient({onChange:value=>performanceCapture?.recordLive(value)});
+douyinLiveCapture=createDouyinLiveCapture({
+ app,BrowserWindow,session,
+ getDataDir:()=>app.getPath('userData'),
+ getSettings:()=>appData?.settings?.streamReview,
+ onUpdate:value=>{if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('douyin:capture-status',value);}
+});
 let repairRestartScheduled=false;
 const requireRepair=()=>{if(!frameRepair)throw Error('掉帧修复未初始化，请重新打开轻场');return frameRepair;};
 function requireToolkit() { if(!toolkit)throw new Error(toolkitError || '维护工具尚未初始化');return toolkit; }
 function recordOptimization(label, result) { try { toolkit?.record(label, result.liveApplied !== false, result.detail || '设置已应用并回读校验'); } catch(error) { console.error('优化记录保存失败', error.message); } }
+function getTitleFontService() {
+  if (!titleFontService) titleFontService=createTitleFontService({root:path.join(app.getPath('userData'),'fonts')});
+  return titleFontService;
+}
 
 function databasePath() { return path.join(app.getPath('userData'), DB_NAME); }
+function trialDataDirectory() { return path.join(appDataRoot, TRIAL_DIR_NAME); }
+function trialLedgerImportInfo() {
+  return trialLedgerImportStatus({
+    targetDir: app.getPath('userData'),
+    trialDir: trialDataDirectory()
+  });
+}
 function backupRecoveryDirectory() { return path.join(app.getPath('userData'), 'backup-recovery'); }
 function attachmentKeyPath() { return path.join(app.getPath('userData'), 'attachment-key.enc'); }
 function getAttachmentKey() {
@@ -178,6 +333,134 @@ function runOcrHelper(helperName, imageBase64, { maxLength = 12000000, timeoutMs
     child.stdin.end(imageBase64, 'utf8');
   });
 }
+let rapidOcr = null;
+function getRapidOcr() {
+  if (!rapidOcr) {
+    rapidOcr = createRapidOcr({
+      sourceDirectory: app.isPackaged ? path.join(process.resourcesPath, 'ocr') : path.join(__dirname, 'vendor', 'ocr')
+    });
+  }
+  return rapidOcr;
+}
+
+function preprocessOcrCrop(image, box) {
+  const sourceSize = image.getSize();
+  const cropBox = expandBox(box, sourceSize.width, sourceSize.height);
+  if (!cropBox) return null;
+  const cropped = image.crop(cropBox);
+  const scaled = cropped.resize({
+    width: Math.max(1, cropBox.width * 3),
+    height: Math.max(1, cropBox.height * 3),
+    quality: 'best'
+  });
+  const size = scaled.getSize();
+  const bitmap = Buffer.from(scaled.toBitmap());
+  for (let index = 0; index + 3 < bitmap.length; index += 4) {
+    const blue = bitmap[index];
+    const green = bitmap[index + 1];
+    const red = bitmap[index + 2];
+    const luminance = red * 0.299 + green * 0.587 + blue * 0.114;
+    const value = luminance >= 142 ? 255 : 0;
+    bitmap[index] = value;
+    bitmap[index + 1] = value;
+    bitmap[index + 2] = value;
+    bitmap[index + 3] = 255;
+  }
+  return {
+    box: cropBox,
+    image: nativeImage.createFromBitmap(bitmap, { width: size.width, height: size.height, scaleFactor: 1 })
+  };
+}
+
+function parseAmountOcr(kind, ocr) {
+  return kind === 'cash'
+    ? quickLedger.parseHaufcoinBalance(ocr)
+    : quickLedger.parseTotalAsset(ocr);
+}
+
+function parseAmountCrop(kind, ocr) {
+  if (kind === 'cash') return quickLedger.parseHaufcoinCrop(ocr);
+  const label = {
+    text: '总资产',
+    x: 0,
+    y: 0,
+    width: Math.max(40, Math.min(120, Number(ocr.width) * 0.35)),
+    height: Math.max(16, Math.min(32, Number(ocr.height) * 0.25)),
+    words: []
+  };
+  label.words.push({ text: label.text, x: label.x, y: label.y, width: label.width, height: label.height });
+  return quickLedger.parseTotalAsset({ ...ocr, lines: [label, ...(ocr.lines || [])] });
+}
+
+function chineseOcrLines(ocr) {
+  return (Array.isArray(ocr?.lines) ? ocr.lines : [])
+    .filter(line => /[\u3400-\u9fff]/.test(String(line?.text || '')));
+}
+
+async function recognizeScreenshotAmount(kind, imageBase64) {
+  const bytes = Buffer.from(imageBase64, 'base64');
+  const image = nativeImage.createFromBuffer(bytes);
+  if (image.isEmpty()) return { ok: false, reason: '这张图没读准。请看截图，把正确的数字填进去。' };
+  const size = image.getSize();
+  let rapid = null;
+  let rapidResult = null;
+  let rapidVerification = null;
+  let rapidVerificationResult = null;
+
+  try {
+    rapid = await getRapidOcr().recognize(bytes, size);
+    rapidResult = parseAmountOcr(kind, rapid);
+    if (rapidResult.ok && rapidResult.box) {
+      const crop = preprocessOcrCrop(image, rapidResult.box);
+      if (crop) {
+        const cropInput = await getRapidOcr().recognize(crop.image.toPNG(), crop.image.getSize());
+        rapidVerificationResult = parseAmountCrop(kind, cropInput);
+        if (amountMatches(rapidResult, rapidVerificationResult)) {
+          return {
+            ...rapidResult,
+            source: 'rapidocr',
+            region: 'full+crop',
+            verifiedBy: 'rapidocr',
+            verificationText: rapidVerificationResult.valueText || '',
+            cropBox: crop.box
+          };
+        }
+      }
+    }
+  } catch (_) {
+    rapid = null;
+    rapidResult = null;
+  }
+
+  try {
+    const windowsRaw = await runOcrHelper('ocr-total.ps1', imageBase64);
+    const windows = parseOcrJson(windowsRaw);
+    if (!windows) throw new Error('Windows OCR JSON 无效');
+    if (kind === 'cash') {
+      const result = parseAmountOcr(kind, windows);
+      if (result.ok) return { ...result, source: 'windows-ocr', region: 'full', fallback: true };
+    } else {
+      const labels = chineseOcrLines(rapid);
+      const merged = parseAmountOcr(kind, {
+        width: Number(windows.width) || size.width,
+        height: Number(windows.height) || size.height,
+        lines: [...labels, ...(Array.isArray(windows.lines) ? windows.lines : [])]
+      });
+      if (merged.ok) return { ...merged, source: 'windows-ocr', region: 'full-label-merge', fallback: true };
+    }
+  } catch (_) {}
+
+  const label = kind === 'cash' ? '哈夫币余额' : '总资产';
+  return {
+    ok: false,
+    reason: `这张图里的${label}没读准。请看截图，把正确的数字填进去。`,
+    source: 'fallback-failed',
+    region: 'failed',
+    rapid: cashOcrBrief(rapidResult),
+    rapidVerification: cashOcrBrief(rapidVerificationResult)
+  };
+}
+
 function saveLocal(data, { force = false } = {}) {
   if (!app.isReady()) throw new Error('应用尚未启动完成');
   if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows 本机加密不可用，轻场已阻止保存敏感数据');
@@ -201,29 +484,230 @@ function saveLocal(data, { force = false } = {}) {
   return { ok: true };
 }
 
-function loadLocal() {
-  const file = databasePath();
-  if (!fs.existsSync(file)) {
-    loadedSignature = null;
-    return null;
+function detectAdministrator() {
+  if (administratorDetected !== null) return Promise.resolve(administratorDetected);
+  if (administratorDetectionPromise) return administratorDetectionPromise;
+  if (process.platform !== 'win32') {
+    administratorDetected = false;
+    return Promise.resolve(false);
   }
+  administratorDetectionPromise = execFileAsync('powershell.exe', [
+    '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+    '([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)'
+  ], { windowsHide: true, timeout: 6000, maxBuffer: 16 * 1024 })
+    .then(({ stdout }) => {
+      administratorDetected = String(stdout || '').trim().toLowerCase() === 'true';
+      return administratorDetected;
+    })
+    .catch(() => {
+      administratorDetected = false;
+      return false;
+    })
+    .finally(() => {
+      administratorDetectionPromise = null;
+    });
+  return administratorDetectionPromise;
+}
+
+function recordingDirectoriesForDiagnostics() {
+  const values = [];
+  try {
+    const current = fileStorageService?.folders?.()?.recordings;
+    if (current) values.push(current);
+  } catch (_) {}
+  const configured = appData?.settings?.recording?.folder;
+  if (configured) values.push(configured);
+  return [...new Set(values.filter(Boolean).map(value => path.resolve(String(value))))];
+}
+
+async function diagnosticEnvironmentSummary() {
+  const updater = (() => {
+    try { return appUpdater?.getStatus?.() || {}; } catch (_) { return {}; }
+  })();
+  const monitorAlerts = appData?.settings?.monitor?.alerts || {};
+  return {
+    generatedAt: new Date().toISOString(),
+    softwareVersion: app.getVersion(),
+    platform: process.platform,
+    osVersion: typeof os.version === 'function' ? os.version() : os.release(),
+    windowsRelease: os.release(),
+    architecture: process.arch,
+    administrator: await detectAdministrator(),
+    packaged: app.isPackaged,
+    shortcuts: {
+      bindings: { ...(appData?.settings?.shortcuts || {}) },
+      scopes: { ...(appData?.settings?.shortcutScopes || {}) }
+    },
+    recording: {
+      quality: String(appData?.settings?.recording?.quality || ''),
+      gameSound: appData?.settings?.recording?.gameSound === true,
+      microphone: appData?.settings?.recording?.microphone === true
+    },
+    monitor: {
+      enabled: monitorAlerts.enabled === true,
+      sound: monitorAlerts.sound !== false
+    },
+    shortcutFeedbackSound: appData?.settings?.quick?.shortcutSound !== false,
+    updates: {
+      configured: updater.feedsConfigured === true,
+      sourceCount: updaterFeedSourceCount,
+      phase: String(updater.phase || '')
+    }
+  };
+}
+
+function logStartupSummary() {
+  return diagnosticEnvironmentSummary()
+    .then(summary => appLogger.info('app', 'application-start', summary))
+    .catch(error => appLogger.error('app', 'startup-summary-failed', error));
+}
+
+function sendUpdaterStatus(value) {
+  const phase = String(value?.phase || '');
+  if (phase !== lastUpdaterLogPhase) {
+    lastUpdaterLogPhase = phase;
+    const details = {
+      phase,
+      currentVersion: String(value?.currentVersion || ''),
+      availableVersion: String(value?.availableVersion || ''),
+      message: String(value?.message || ''),
+      feedsConfigured: value?.feedsConfigured === true
+    };
+    if (phase === 'error') appLogger.error('updater', 'update-status', details);
+    else if (phase === 'idle' && /无法连接/.test(details.message)) appLogger.warn('updater', 'update-status', details);
+    else appLogger.info('updater', 'update-status', details);
+  }
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send('updater:status', value);
+  }
+}
+
+function updaterDevelopmentBlockReason() {
+  if (app.isPackaged) return '';
+  try {
+    const file = path.join(app.getPath('userData'), '.updater-test-block-reason');
+    return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+function requestUpdaterFlush(timeoutMs = 12000) {
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) {
+    return Promise.reject(new Error('主窗口不可用，无法保存后更新'));
+  }
+  if (updaterFlushPending) return Promise.reject(new Error('上一次更新保存请求仍在处理中'));
+  const requestId = crypto.randomUUID();
+  return new Promise((resolve, reject) => {
+    const finish = (error, value) => {
+      if (!updaterFlushPending || updaterFlushPending.requestId !== requestId) return;
+      clearTimeout(updaterFlushPending.timer);
+      updaterFlushPending = null;
+      if (error) reject(error);
+      else resolve(value);
+    };
+    const timer = setTimeout(() => finish(new Error('等待数据保存超时，已取消重启更新')), Math.max(1000, Number(timeoutMs) || 12000));
+    updaterFlushPending = { requestId, finish, timer };
+    mainWindow.webContents.send('updater:prepare-install', { requestId, timeoutMs });
+  });
+}
+
+function decryptLocalDataFile(file) {
+  if (!fs.existsSync(file)) return null;
   if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows 本机加密不可用，无法读取本地数据');
   try {
     const raw = fs.readFileSync(file);
     const sealed = JSON.parse(raw.toString('utf8'));
     if (sealed.format !== 'qingchang-local-v1') throw new Error('本地数据库版本不受支持');
-    localKey = Buffer.from(safeStorage.decryptString(Buffer.from(sealed.key, 'base64')), 'base64');
-    const decipher = crypto.createDecipheriv('aes-256-gcm', localKey, Buffer.from(sealed.iv, 'base64'));
+    const key = Buffer.from(safeStorage.decryptString(Buffer.from(sealed.key, 'base64')), 'base64');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(sealed.iv, 'base64'));
     decipher.setAuthTag(Buffer.from(sealed.tag, 'base64'));
     const clear = Buffer.concat([decipher.update(Buffer.from(sealed.data, 'base64')), decipher.final()]);
     const data = JSON.parse(clear.toString('utf8'));
-    loadedSignature = signatureOf(raw);
-    return data;
+    return { data, key, raw };
   }
   catch (error) {
-    loadedSignature = null;
     throw new Error(`无法解密本地数据：${error.message}`);
   }
+}
+
+function loadLocal() {
+  const result = decryptLocalDataFile(databasePath());
+  if (!result) {
+    loadedSignature = null;
+    return null;
+  }
+  localKey = result.key;
+  loadedSignature = signatureOf(result.raw);
+  return result.data;
+}
+
+function readTrialLedgerInProfile(file) {
+  return new Promise((resolve, reject) => {
+    const args = app.isPackaged
+      ? [ledgerReaderFlag, file]
+      : [__filename, ledgerReaderFlag, file];
+    const child = spawn(process.execPath, args, {
+      env: { ...process.env, ELECTRON_DISABLE_SANDBOX: '1' },
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    const marker = '__QINGCHANG_TRIAL_LEDGER__';
+    const maximumBytes = 256 * 1024 * 1024;
+    let stdout = '';
+    let stderr = '';
+    let size = 0;
+    let settled = false;
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolve(value);
+    };
+    const timer = setTimeout(() => {
+      child.kill();
+      finish(new Error('读取 0.15 试用版账本超时'));
+    }, 20000);
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', chunk => {
+      stdout += chunk;
+      size += Buffer.byteLength(chunk);
+      if (size > maximumBytes) {
+        child.kill();
+        finish(new Error('0.15 试用版账本过大，无法安全导入'));
+      }
+    });
+    child.stderr.on('data', chunk => {
+      if (stderr.length < 8192) stderr += chunk;
+    });
+    child.once('error', error => finish(error));
+    child.once('close', code => {
+      if (settled) return;
+      const line = stdout.split(/\r?\n/).find(item => item.startsWith(marker));
+      if (!line) {
+        finish(new Error(`读取 0.15 试用版账本失败${stderr.trim() ? `：${stderr.trim()}` : ''}`));
+        return;
+      }
+      let payload;
+      try {
+        payload = JSON.parse(line.slice(marker.length));
+      } catch {
+        finish(new Error('读取 0.15 试用版账本返回内容无效'));
+        return;
+      }
+      if (payload.ok !== true) {
+        finish(new Error(payload.error || '无法读取 0.15 试用版账本'));
+        return;
+      }
+      if (code !== 0 && !payload.data) {
+        finish(new Error('读取 0.15 试用版账本异常退出'));
+        return;
+      }
+      finish(null, payload.data);
+    });
+  });
 }
 
 function agreementInfoPayload() {
@@ -316,6 +800,7 @@ function startWorkspace() {
   catch (error) { appData = null; loadError = error.message || '读取本地数据库失败'; console.error(error); }
   if(appData&&!loadError){
     appData.settings||={};
+    appData.settings.streamReview=douyinLiveModel.normalizeSettings(appData.settings.streamReview);
     if(shortcutModel.migrateLegacySettings(appData.settings).changed)saveLocal(appData);
   }
   if(appData){
@@ -372,7 +857,21 @@ function startWorkspace() {
       const updated=structuredClone(appData);updated.recordings=list;saveLocal(updated);
     },
     onUpdate:value=>{if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('recording:update',value);},
+    onDiagnostic:event=>{
+      const details={type:event?.type||'',message:event?.message||'',previous:event?.previous||'',phase:event?.phase||'',warning:event?.warning||'',capturedBytes:event?.capturedBytes};
+      if(event?.type==='recording-error'||event?.type==='wcap-stderr')appLogger.error('recording',event?.type||'recording-diagnostic',details);
+      else appLogger.info('recording',event?.type||'recording-diagnostic',details);
+    },
     getSavedShortcut:()=>appData?.settings?.shortcuts?.recordToggle||'',
+    getActiveSessionId:()=>appData?.stream?.active===true?String(appData.stream.id||''):'',
+    getChapters:({startMs,endMs}={})=>{
+      const from=Number(startMs),to=Number(endMs);
+      if(!Number.isFinite(from)||!Number.isFinite(to)||to<=from)return [];
+      return (appData?.clips||[]).filter(clip=>{
+        const at=Date.parse(clip?.at);
+        return Number.isFinite(at)&&at>=from&&at<to;
+      }).map(clip=>({id:String(clip.id||''),at:clip.at,title:String(clip.title||'精彩操作')}));
+    },
     getStorageFolders:()=>fileStorageService.folders(),
     chooseStorageRoot:()=>fileStorageService.chooseRoot(),
     changeStorageRoot:root=>fileStorageService.changeRoot(root)
@@ -381,19 +880,54 @@ function startWorkspace() {
     executable:app.isPackaged?path.join(process.resourcesPath,'presentmon','PresentMon.exe'):path.join(__dirname,'vendor','presentmon','PresentMon.exe'),
     listProcesses:()=>optimizationTools.runNative('game-processes'),
     sampleHardware:createHardwareSampler(optimization.createPerformanceSampler(),app.isPackaged?path.join(process.resourcesPath,'hardware-monitor','QingchangSensors.exe'):path.join(__dirname,'vendor','hardware-monitor','QingchangSensors.exe')),
-    liveSource:{start:source=>{if(source==='obs')reportObsTelemetry.start({...appData?.settings?.setup});else reportObsTelemetry.stop();},stop:()=>reportObsTelemetry.stop(),read:(source,now)=>source==='obs'?reportObsTelemetry.read():{...douyinTelemetry.readSnapshot(app.getPath('appData'),now),source:'douyin'}},getReports:()=>appData?.performanceReports||[],
+    liveSource:{start:source=>{if(source==='obs')reportObsTelemetry.start({...appData?.settings?.setup});else reportObsTelemetry.stop();},stop:()=>reportObsTelemetry.stop(),read:(source,now)=>source==='obs'?reportObsTelemetry.read():{...douyinTelemetry.readSnapshot(appDataRoot,now),source:'douyin'}},getReports:()=>appData?.performanceReports||[],
     saveReports:list=>{if(loadError||!appData)throw new Error('本地数据不可写，请先进入工作台或恢复备份');saveLocal({...appData,performanceReports:list});},
     onChange:value=>{if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('performance:update',value);}
   });
-  screenMonitor=createScreenMonitor({BrowserWindow,screen,globalShortcut:null,onAlert:()=>shell.beep(),
+  screenMonitor=createScreenMonitor({BrowserWindow,screen,globalShortcut:null,onAlert:alert=>{
+    appLogger.warn('monitor','alert-triggered',{kind:alert?.kind||'',title:alert?.title||'',detail:alert?.detail||'',beep:true});
+    shell.beep();
+  },
     executable:app.isPackaged?path.join(process.resourcesPath,'presentmon','PresentMon.exe'):path.join(__dirname,'vendor','presentmon','PresentMon.exe'),
-    sampleHardware:createHardwareSampler(optimization.createPerformanceSampler(),app.isPackaged?path.join(process.resourcesPath,'hardware-monitor','QingchangSensors.exe'):path.join(__dirname,'vendor','hardware-monitor','QingchangSensors.exe')),appDataDirectory:app.getPath('appData'),listProcesses:()=>optimizationTools.runNative('game-processes'),loadConfig:()=>({...appData?.settings?.monitor,liveSource:appData?.settings?.monitor?.liveSource||appData?.settings?.setup?.mode||'douyin'}),
-    liveSource:{start:config=>{if(config.liveSource==='obs')obsTelemetry.start(appData?.settings?.setup);else obsTelemetry.stop();},stop:()=>obsTelemetry.stop(),read:config=>{if(config.liveSource==='obs'){obsTelemetry.start(appData?.settings?.setup);return obsTelemetry.read();}return {...douyinTelemetry.readSnapshot(app.getPath('appData'),Date.now()),source:'douyin'};}},
+    sampleHardware:createHardwareSampler(optimization.createPerformanceSampler(),app.isPackaged?path.join(process.resourcesPath,'hardware-monitor','QingchangSensors.exe'):path.join(__dirname,'vendor','hardware-monitor','QingchangSensors.exe')),appDataDirectory:appDataRoot,listProcesses:()=>optimizationTools.runNative('game-processes'),loadConfig:()=>({...appData?.settings?.monitor,liveSource:appData?.settings?.monitor?.liveSource||appData?.settings?.setup?.mode||'douyin'}),
+    liveSource:{start:config=>{if(config.liveSource==='obs')obsTelemetry.start(appData?.settings?.setup);else obsTelemetry.stop();},stop:()=>obsTelemetry.stop(),read:config=>{if(config.liveSource==='obs'){obsTelemetry.start(appData?.settings?.setup);return obsTelemetry.read();}return {...douyinTelemetry.readSnapshot(appDataRoot,Date.now()),source:'douyin'};}},
     saveConfig:config=>{if(!appData)throw new Error('请先进入工作台后再保存监测设置');const next=structuredClone(appData);next.settings.monitor=config;next.settings.setup||={};next.settings.setup.mode=config.liveSource;saveLocal(next);},
     onChange:value=>{if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('monitor:update',value);}
   });
+  let updaterFeedUrls=[];
+  try {
+    updaterFeedUrls=resolveFeedUrls();
+    updaterFeedSourceCount=updaterFeedUrls.length;
+  } catch (error) {
+    updaterFeedSourceCount=0;
+    appLogger.error('updater','feed-config-invalid',error);
+    console.error('更新源配置无效，本次按未配置处理：', error.message);
+  }
+  appUpdater=createAppUpdater({
+    currentVersion:app.getVersion(),
+    userDataDir:app.getPath('userData'),
+    feedUrls:updaterFeedUrls,
+    allowLocalhost:localhostAllowed(),
+    installExecutablePath:app.getPath('exe'),
+    onStatus:sendUpdaterStatus,
+    getInstallBlockReason:()=>{
+      if(recordingService?.isActive()===true)return '当前正在录屏，请先停止并保存录像后再重启更新';
+      if(frameRepair?.isBusy?.()===true)return '当前正在处理帧修复任务，请等待完成后再重启更新';
+      const developmentBlock=updaterDevelopmentBlockReason();
+      if(developmentBlock)return developmentBlock;
+      return '';
+    },
+    prepareInstall:()=>requestUpdaterFlush(),
+    onLaunched:()=>{
+      explicitQuit=true;
+      pendingCloseRemember=false;
+      closeApproved=true;
+      setTimeout(()=>app.quit(),80);
+    }
+  });
   createTray();
   createWindow();
+  updaterStartupTimer=appUpdater.scheduleSilentCheck(3000);
   setTimeout(async()=>{
     try{
       const result=await fileStorageService?.maybeAutoCleanup?.();
@@ -407,18 +941,46 @@ function startWorkspace() {
   applyHotkeys(appData?.settings?.shortcuts||{},appData?.settings?.shortcutScopes||{}).catch(error=>console.error('快捷键启动失败：',error.message));
 }
 
+function applyMainWindowBackgroundMode(background) {
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
+  mainWindowBackground=background===true;
+  mainWindow.webContents.setBackgroundThrottling(mainWindowBackground);
+  mainWindow.webContents.send('app:visibility-mode',{
+    mode:mainWindowBackground?'background':'foreground',
+    hidden:mainWindowBackground,
+    foregroundAudio:foregroundAudioActive
+  });
+  const monitorVisible=screenMonitor?.status?.().visible===true;
+  const captureRunning=performanceCapture?.status?.(false)?.running===true;
+  const idle=backgroundRuntime.shouldSuspendIdle({
+    hidden:mainWindowBackground,
+    foregroundAudio:foregroundAudioActive,
+    monitorVisible,
+    captureRunning,
+    repairBusy:frameRepair?.isBusy?.()===true
+  });
+  if(idle){
+    Promise.resolve(screenMonitor?.suspendIdleResources?.()).catch(error=>console.error('后台监测资源暂停失败:',error.message));
+    liveAssistant.suspendIdleResources?.();
+  }else{
+    Promise.resolve(screenMonitor?.resumeIdleResources?.()).catch(error=>console.error('监测资源恢复失败:',error.message));
+  }
+}
+
 function showMainWindow() {
   if (!app.isReady()) return;
   if (!mainWindow || mainWindow.isDestroyed()) { createWindow(); return; }
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
+  applyMainWindowBackgroundMode(false);
   tray?.setToolTip('轻场');
 }
 
 function hideMainWindow() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   mainWindow.hide();
+  applyMainWindowBackgroundMode(true);
   tray?.setToolTip('轻场 · 后台运行中');
 }
 
@@ -484,15 +1046,18 @@ function showCloseDialog() {
   closeDialogResolved = false;
   pendingCloseRemember = false;
   try {
+    const recordingActive = recordingService?.isActive() === true;
     closeDialog = new BrowserWindow({
-      width: 352, height: 190, useContentSize: true,
+      width: 420, height: 360, useContentSize: true, frame: false,
       parent: mainWindow, modal: true, show: false, resizable: false,
       minimizable: false, maximizable: false, fullscreenable: false,
       title: '关闭轻场', backgroundColor: '#ffffff',
       webPreferences: { preload: path.join(__dirname, 'close-dialog-preload.js'), contextIsolation: true, nodeIntegration: false }
     });
     closeDialog.setMenuBarVisibility(false);
-    closeDialog.loadFile(path.join(__dirname, 'close-dialog.html'), { query: { tray: tray ? '1' : '0' } });
+    closeDialog.loadFile(path.join(__dirname, 'close-dialog.html'), {
+      query: { tray: tray ? '1' : '0', recording: recordingActive ? '1' : '0' }
+    });
     closeDialog.once('ready-to-show', async () => {
       try {
         const height = await closeDialog.webContents.executeJavaScript(`(async()=>{
@@ -502,7 +1067,7 @@ function showCloseDialog() {
           return Math.ceil(main.getBoundingClientRect().height);
         })()`);
         if (closeDialog && !closeDialog.isDestroyed() && Number.isFinite(height)) {
-          closeDialog.setContentSize(352, Math.max(160, height));
+          closeDialog.setContentSize(420, Math.max(300, height));
         }
       } catch (error) {
         console.error('关闭确认窗口尺寸调整失败：', error.message);
@@ -571,6 +1136,11 @@ function createWindow() {
   });
   mainWindow.setMenuBarVisibility(false);
   mainWindow.loadFile(path.join(__dirname, 'index.html'));
+  mainWindow.webContents.on('did-finish-load',()=>applyMainWindowBackgroundMode(!mainWindow?.isVisible()||mainWindow?.isMinimized()));
+  mainWindow.on('hide',()=>applyMainWindowBackgroundMode(true));
+  mainWindow.on('show',()=>applyMainWindowBackgroundMode(false));
+  mainWindow.on('minimize',()=>applyMainWindowBackgroundMode(true));
+  mainWindow.on('restore',()=>applyMainWindowBackgroundMode(false));
   mainWindow.on('close', event => {
     if (frameRepair?.isBusy()) {
       event.preventDefault();
@@ -587,14 +1157,27 @@ function createWindow() {
     if (effectiveCloseBehavior() === 'tray') { beginClose('tray'); return; }
     showCloseDialog();
   });
-  mainWindow.on('closed', () => { mainWindow = null;if(screenMonitor&&process.platform==='win32')app.quit(); });
+  mainWindow.on('closed', () => {
+    mainWindow = null;if(screenMonitor&&process.platform==='win32')app.quit();
+  });
 }
 
 const shortcutInput=createWindowsInput({
-  scriptPath:app.isPackaged?path.join(process.resourcesPath,'shortcut-native.ps1'):path.join(__dirname,'shortcut-native.ps1')
+  scriptPath:app.isPackaged?path.join(process.resourcesPath,'shortcut-native.ps1'):path.join(__dirname,'shortcut-native.ps1'),
+  logPath:path.join(app.getPath('userData'),'logs','shortcut-native.log')
 });
 const shortcutManager=require('./shortcut-manager').createShortcutManager({
   input:shortcutInput,
+  onHealth:payload=>{
+    const level=payload?.state==='game-no-input'?'warn':'info';
+    appLogger[level]('shortcut',String(payload?.state||'health-event'),{
+      state:payload?.state||'',
+      message:payload?.message||'',
+      at:payload?.at||0
+    });
+    quickTrace.append({event:'shortcut-health',...payload});
+    if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('shortcut:health',payload);
+  },
   saveBindings:async({shortcuts,scopes})=>{
     if(loadError||!appData)throw new Error('本地数据不可写，快捷键未保存');
     const updated=structuredClone(appData);
@@ -627,7 +1210,17 @@ const shortcutManager=require('./shortcut-manager').createShortcutManager({
     quickTrace.probeForeground(requestId);
   }
 });
-function applyHotkeys(settings={},scopes={},force=false){return shortcutManager.apply(settings,scopes,force);}
+function applyHotkeys(settings={},scopes={},force=false){
+  return shortcutManager.apply(settings,scopes,force)
+    .then(result=>{
+      appLogger.info('shortcut','hotkeys-applied',{force:force===true,result});
+      return result;
+    })
+    .catch(error=>{
+      appLogger.error('shortcut','hotkeys-apply-failed',error);
+      throw error;
+    });
+}
 ipcMain.handle('qingchang:shortcuts',()=>applyHotkeys(appData?.settings?.shortcuts||{},appData?.settings?.shortcutScopes||{},true));
 ipcMain.handle('qingchang:shortcut-capture',(event,action)=>{
   if(event.sender!==mainWindow?.webContents)throw new Error('无效的按键录入请求');
@@ -645,14 +1238,43 @@ ipcMain.handle('qingchang:shortcut-unbind',(event,action)=>{
   if(event.sender!==mainWindow?.webContents)throw new Error('无效的快捷键解绑请求');
   return shortcutManager.unbind(String(action||''));
 });
+function senderOk(event){return isTrustedSender(event,mainWindow);}
+ipcMain.handle('qingchang:log-error',(event,input={})=>{
+  if(!senderOk(event))throw new Error('无效的日志上报请求');
+  const timestamp=Date.now();
+  if(!rendererErrorWindowStartedAt||timestamp-rendererErrorWindowStartedAt>=60000){
+    rendererErrorWindowStartedAt=timestamp;
+    rendererErrorCount=0;
+  }
+  rendererErrorCount+=1;
+  if(rendererErrorCount>20)return {ok:true,suppressed:true};
+  const value=input&&typeof input==='object'?input:{};
+  appLogger.error('renderer',String(value.kind||'window-error').slice(0,40),{
+    message:String(value.message||'未知页面错误').slice(0,2000),
+    stack:String(value.stack||'').slice(0,4000),
+    source:String(value.source||'').slice(0,1000),
+    line:Number(value.line)||0,
+    column:Number(value.column)||0
+  });
+  return {ok:true,suppressed:false};
+});
 ipcMain.handle('qingchang:quick-feedback',(event,input={})=>{
-  if(event.sender!==mainWindow?.webContents)throw new Error('无效的快捷键反馈请求');
+  if(!senderOk(event))throw new Error('无效的快捷键反馈请求');
   const title=String(input.title||'轻场快速记账').slice(0,60);
   const body=String(input.body||'').slice(0,200);
-  if(input.beep===true)shell.beep();
+  const feedback=quickFeedbackService.dispatch({title,body,beep:input.beep===true});
+  appLogger.info('feedback','quick-feedback',{title,beepRequested:input.beep===true,beepEmitted:feedback.beepEmitted,beepThrottled:feedback.beepThrottled});
   let notification=false;
   try{if(body&&Notification.isSupported()){new Notification({title,body,silent:true}).show();notification=true;}}catch(_){notification=false;}
-  return {ok:true,notification,beep:input.beep===true};
+  return {ok:true,notification,beep:feedback.beepEmitted,beepThrottled:feedback.beepThrottled};
+});
+ipcMain.handle('qingchang:export-diagnostic-logs',event=>{
+  if(!senderOk(event))throw new Error('无效的排障日志导出请求');
+  return diagnosticLogExportService.exportDiagnosticLogs();
+});
+ipcMain.handle('qingchang:open-logs-folder',event=>{
+  if(!senderOk(event))throw new Error('无效的日志目录请求');
+  return diagnosticLogExportService.openLogsFolder();
 });
 ipcMain.handle('qingchang:quick-trace',(event,record={})=>{
   if(event.sender!==mainWindow?.webContents)throw new Error('无效的快速记账事件记录请求');
@@ -662,7 +1284,36 @@ ipcMain.handle('qingchang:quick-trace',(event,record={})=>{
   quickTrace.append({event:'renderer-stage',stage,requestId,payload:record});
   return {ok:true};
 });
-ipcMain.handle('qingchang:app-info',()=>({version:app.isPackaged?app.getVersion():'0.15.2-dev',runtimeId:workflowRuntimeId,dataPath:app.getPath('userData'),legacyDataPath:legacyDataDir(app.getPath('appData')),dataIsolated:app.isPackaged&&isQuickTrialVersion(app.getVersion()),trial:isQuickTrialVersion(app.isPackaged?app.getVersion():'0.15.2-dev'),closeBehavior:effectiveCloseBehavior(),trayAvailable:!!tray,quickTracePath:quickTrace.tracePath(),platform:process.platform,windows:require('node:os').release()}));
+ipcMain.handle('qingchang:app-info',()=>({version:app.isPackaged?app.getVersion():'0.16.1-dev',runtimeId:workflowRuntimeId,dataPath:app.getPath('userData'),legacyDataPath:legacyDataDir(appDataRoot),trialDataPath:trialDataDirectory(),dataIsolated:app.isPackaged&&isQuickTrialVersion(app.getVersion()),trial:isQuickTrialVersion(app.isPackaged?app.getVersion():'0.16.1-dev'),trialLedgerImport:trialLedgerImportInfo(),closeBehavior:effectiveCloseBehavior(),trayAvailable:!!tray,quickTracePath:quickTrace.tracePath(),platform:process.platform,windows:require('node:os').release()}));
+ipcMain.handle('qingchang:updater-status',event=>{
+  if(event.sender!==mainWindow?.webContents)throw new Error('无效的更新状态请求');
+  return appUpdater?.getStatus?.()||{phase:'unconfigured',currentVersion:app.getVersion(),feedsConfigured:false,message:'更新服务尚未初始化'};
+});
+ipcMain.handle('qingchang:updater-check',async event=>{
+  if(event.sender!==mainWindow?.webContents)throw new Error('无效的更新检查请求');
+  if(!appUpdater)throw new Error('更新服务尚未初始化');
+  return appUpdater.checkForUpdates({silent:false});
+});
+ipcMain.handle('qingchang:updater-download',async event=>{
+  if(event.sender!==mainWindow?.webContents)throw new Error('无效的更新下载请求');
+  if(!appUpdater)throw new Error('更新服务尚未初始化');
+  return appUpdater.downloadUpdate();
+});
+ipcMain.handle('qingchang:updater-cancel',async event=>{
+  if(event.sender!==mainWindow?.webContents)throw new Error('无效的更新取消请求');
+  if(!appUpdater)throw new Error('更新服务尚未初始化');
+  return appUpdater.cancelDownload();
+});
+ipcMain.handle('qingchang:updater-install',async event=>{
+  if(event.sender!==mainWindow?.webContents)throw new Error('无效的更新安装请求');
+  if(!appUpdater)throw new Error('更新服务尚未初始化');
+  return appUpdater.installUpdate();
+});
+ipcMain.on('qingchang:updater-install-ready',(event,requestId,ok,message)=>{
+  if(event.sender!==mainWindow?.webContents||!updaterFlushPending||updaterFlushPending.requestId!==requestId)return;
+  if(ok===true)updaterFlushPending.finish(null,{ok:true});
+  else updaterFlushPending.finish(new Error(String(message||'当前数据尚未保存，已取消更新')));
+});
 ipcMain.handle('qingchang:storage-status',event=>{
   if(event.sender!==mainWindow?.webContents)throw new Error('无效的文件存储请求');
   return fileStorageService.status();
@@ -711,6 +1362,57 @@ ipcMain.handle('qingchang:storage-auto-cleanup',async(event,enabled)=>{
   let cleanup=null;
   if(enabled===true)cleanup=await fileStorageService.maybeAutoCleanup();
   return {...result,cleanup,data:appData};
+});
+ipcMain.handle('qingchang:douyin-capture-start',async(event,input={})=>{
+ if(event.sender!==mainWindow?.webContents)throw new Error('无效的弹幕记录请求');
+ const sessionId=String(input.sessionId||'');
+ const current=appData?.stream?.active===true?appData.stream:null;
+ if(!current||String(current.id||'')!==sessionId)throw new Error('当前没有对应的直播场次');
+ return douyinLiveCapture.start({sessionId,startedAt:current.startedAt});
+});
+ipcMain.handle('qingchang:douyin-capture-stop',async event=>{
+ if(event.sender!==mainWindow?.webContents)throw new Error('无效的弹幕记录请求');
+ return douyinLiveCapture.stop({reason:'下播'});
+});
+ipcMain.handle('qingchang:douyin-capture-status',event=>{
+ if(event.sender!==mainWindow?.webContents)throw new Error('无效的弹幕记录请求');
+ return douyinLiveCapture.status();
+});
+ipcMain.handle('qingchang:stream-review-load',(event,sessionId)=>{
+ if(event.sender!==mainWindow?.webContents)throw new Error('无效的复盘请求');
+ const id=String(sessionId||'');
+ const session=(appData?.streamSessions||[]).find(item=>String(item.id||'')===id);
+ if(!session)throw new Error('没有找到这场直播记录');
+ const capture=douyinLiveCapture.loadReview(id);
+ const sessionStart=Date.parse(session.startedAt||'');
+ const sessionEnd=Date.parse(session.endedAt||'')||(session.active?Date.now():sessionStart);
+ const recordings=(appData?.recordings||[]).map(record=>{
+  const startedAt=Date.parse(record.videoStartedAt||record.createdAt||'');
+  const durationMs=Math.max(0,Number(record.durationMs)||0);
+  const recordSessionId=String(record.sessionId||'');
+  const belongs=recordSessionId
+   ?recordSessionId===id
+   :Number.isFinite(startedAt)&&Number.isFinite(sessionStart)&&(!Number.isFinite(sessionEnd)||startedAt>=sessionStart&&startedAt<=sessionEnd+60000);
+  if(!belongs||!record.path)return null;
+  const exists=fs.existsSync(record.path);
+  return {
+   id:String(record.id||''),fileName:String(record.fileName||''),path:String(record.path),
+   videoStartedAt:record.videoStartedAt||'',createdAt:record.createdAt||'',durationMs,
+   width:Number(record.width)||0,height:Number(record.height)||0,fps:Number(record.fps)||0,
+   fileSize:Number(record.fileSize)||0,hasAudio:record.hasAudio===true,missing:!exists,
+   videoUrl:exists?pathToFileURL(record.path).href:''
+  };
+ }).filter(Boolean).sort((a,b)=>Date.parse(a.videoStartedAt||a.createdAt)-Date.parse(b.videoStartedAt||b.createdAt));
+ return {
+  session,
+  capture:capture.exists?capture:{exists:false,meta:{},chat:[],viewers:[]},
+  clips:(appData?.clips||[]).filter(clip=>String(clip.sessionId||'')===id),
+  recordings
+ };
+});
+ipcMain.handle('qingchang:douyin-capture-diagnostics',event=>{
+ if(event.sender!==mainWindow?.webContents)throw new Error('无效的弹幕记录请求');
+ return douyinLiveCapture.diagnostics();
 });
 ipcMain.handle('qingchang:open-data-dir',async event=>{
   if(event.sender!==mainWindow?.webContents)throw new Error('无效的数据目录请求');
@@ -889,7 +1591,37 @@ ipcMain.handle('qingchang:load', () => {
 ipcMain.handle('qingchang:title-save',async(event,dataUrl)=>{
  if(event.sender!==mainWindow?.webContents||typeof dataUrl!=='string'||dataUrl.length>32*1024*1024||!/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(dataUrl))throw Error('标题图片无效');
  const bytes=Buffer.from(dataUrl.split(',')[1],'base64');if(!bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))throw Error('标题图片格式无效');
+ const testExportPath=!app.isPackaged?process.env.QINGCHANG_TITLE_EXPORT_PATH:null;
+ if(testExportPath){const filePath=path.resolve(testExportPath);if(path.extname(filePath).toLowerCase()!=='.png')throw Error('测试导出路径必须为 PNG');fs.mkdirSync(path.dirname(filePath),{recursive:true});fs.writeFileSync(filePath,bytes);return {canceled:false,file:filePath};}
  const result=await dialog.showSaveDialog(mainWindow,{title:'保存透明标题 PNG',defaultPath:'轻场-直播标题.png',filters:[{name:'PNG 图片',extensions:['png']}]});if(result.canceled)return {canceled:true};fs.writeFileSync(result.filePath,bytes);return {canceled:false,file:result.filePath};
+});
+ipcMain.handle('qingchang:test-show-main',event=>{
+ if(app.isPackaged||!process.env.QINGCHANG_TITLE_EXPORT_PATH)throw new Error('测试接口不可用');
+ if(event.sender!==mainWindow?.webContents)throw new Error('无效的窗口恢复请求');
+ showMainWindow();
+ return true;
+});
+ipcMain.handle('qingchang:title-fonts-list',event=>{
+ if(event.sender!==mainWindow?.webContents)throw new Error('无效的字体状态请求');
+ return getTitleFontService().list();
+});
+ipcMain.handle('qingchang:title-font-read',(event,id)=>{
+ if(event.sender!==mainWindow?.webContents)throw new Error('无效的字体读取请求');
+ if(typeof id!=='string'||! /^[a-z0-9-]{1,64}$/.test(id))throw new Error('字体编号无效');
+ return getTitleFontService().read(id);
+});
+ipcMain.handle('qingchang:title-font-download',(event,id)=>{
+ if(event.sender!==mainWindow?.webContents)throw new Error('无效的字体下载请求');
+ if(typeof id!=='string'||! /^[a-z0-9-]{1,64}$/.test(id))throw new Error('字体编号无效');
+ return getTitleFontService().download(id,{onProgress:value=>{
+  if(mainWindow&&!mainWindow.isDestroyed()&&!mainWindow.webContents.isDestroyed())mainWindow.webContents.send('title-font:progress',value);
+ }});
+});
+ipcMain.handle('qingchang:foreground-audio',(event,active)=>{
+ if(event.sender!==mainWindow?.webContents)throw new Error('无效的前台音频状态请求');
+ foregroundAudioActive=active===true;
+ applyMainWindowBackgroundMode(!mainWindow?.isVisible()||mainWindow?.isMinimized());
+ return {active:foregroundAudioActive};
 });
 ipcMain.handle('qingchang:ocr-balance', async (_event, imageBase64) => {
   if (typeof imageBase64 !== 'string' || imageBase64.length > 3 * 1024 * 1024 || !/^[A-Za-z0-9+/=]+$/.test(imageBase64)) {
@@ -916,24 +1648,19 @@ ipcMain.handle('qingchang:ocr-balance', async (_event, imageBase64) => {
   });
 });
 ipcMain.handle('qingchang:ocr-total', async (_event, imageBase64) => {
-  const raw = await runOcrHelper('ocr-total.ps1', imageBase64);
-  return quickLedger.parseTotalAsset(raw);
+  if (typeof imageBase64 !== 'string' || imageBase64.length > 12 * 1024 * 1024 || !/^[A-Za-z0-9+/=]+$/.test(imageBase64)) {
+    throw new Error('截图识别数据无效');
+  }
+  return recognizeScreenshotAmount('total', imageBase64);
 });
 ipcMain.handle('qingchang:ocr-cash', async (_event, imageBase64) => {
-  const raw = await runOcrHelper('ocr-total.ps1', imageBase64);
-  return quickLedger.parseHaufcoinBalance(raw);
-});
-async function captureGameWindow() {
-  const display = screen.getPrimaryDisplay();
-  const width = Math.max(1920, Math.min(2560, Math.round(display.size.width * display.scaleFactor)));
-  const height = Math.max(1080, Math.min(1600, Math.round(display.size.height * display.scaleFactor)));
-  const sources = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width, height }, fetchWindowIcons: false });
-  const games = sources.filter(source => /DeltaForce|三角洲|DELTA FORCE/i.test(source.name) && !/^轻场/.test(source.name));
-  if (games.length !== 1) {
-    throw new Error(games.length ? '找到多个三角洲窗口，请只保留一个游戏窗口后重试' : '未找到三角洲游戏窗口，请确认游戏已打开并使用窗口 / 无边框模式');
+  if (typeof imageBase64 !== 'string' || imageBase64.length > 12 * 1024 * 1024 || !/^[A-Za-z0-9+/=]+$/.test(imageBase64)) {
+    throw new Error('截图识别数据无效');
   }
-  let image = games[0].thumbnail;
-  if (image.isEmpty()) throw new Error('当前游戏窗口没有返回画面，请回到游戏后重试');
+  return recognizeScreenshotAmount('cash', imageBase64);
+});
+function captureImageResult(image, source) {
+  if (image.isEmpty()) return null;
   if (image.getSize().width > 2560) image = image.resize({ width: 2560, quality: 'best' });
   let dataUrl = image.toDataURL();
   if (dataUrl.length > 12 * 1024 * 1024) {
@@ -942,7 +1669,40 @@ async function captureGameWindow() {
   }
   if (dataUrl.length > 12 * 1024 * 1024) throw new Error('游戏截图过大，无法保存；请降低游戏分辨率后重试');
   const size = image.getSize();
-  return { dataUrl, source: games[0].name, width: size.width, height: size.height, capturedAt: new Date().toISOString() };
+  return { dataUrl, source, width: size.width, height: size.height, capturedAt: new Date().toISOString() };
+}
+const fullscreenCaptureError = '游戏用的是全屏模式，轻场截不到画面。请在游戏设置里把显示模式改成无边框，或者先切回游戏再按快捷键。';
+async function captureGameDisplay() {
+  const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const width = Math.max(1280, Math.round(display.size.width * display.scaleFactor));
+  const height = Math.max(720, Math.round(display.size.height * display.scaleFactor));
+  const sources = await desktopCapturer.getSources({
+    types: ['screen'],
+    thumbnailSize: { width: Math.min(2560, width), height: Math.min(1600, height) },
+    fetchWindowIcons: false
+  });
+  const source = sources.find(item => String(item.display_id) === String(display.id)) || sources[0];
+  if (!source) return null;
+  return captureImageResult(source.thumbnail, source.name || '显示器截图');
+}
+async function captureGameWindow() {
+  const display = screen.getPrimaryDisplay();
+  const width = Math.max(1920, Math.min(2560, Math.round(display.size.width * display.scaleFactor)));
+  const height = Math.max(1080, Math.min(1600, Math.round(display.size.height * display.scaleFactor)));
+  const sources = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width, height }, fetchWindowIcons: false });
+  const games = sources.filter(source => /DeltaForce|三角洲|DELTA FORCE/i.test(source.name) && !/^轻场/.test(source.name));
+  if (games.length > 1) throw new Error('找到多个三角洲窗口，请只保留一个游戏窗口后重试');
+  if (games.length === 1) {
+    const captured = captureImageResult(games[0].thumbnail, games[0].name);
+    if (captured) return captured;
+  }
+  const gameRunning = await optimizationTools.runNative('game-running')
+    .then(result => result?.running === true)
+    .catch(() => false);
+  if (!gameRunning) throw new Error('没有检测到三角洲游戏，请先打开游戏后再截图。');
+  const displayCapture = await captureGameDisplay();
+  if (displayCapture) return displayCapture;
+  throw new Error(fullscreenCaptureError);
 }
 function parseOcrJson(raw) {
   try { return JSON.parse(raw); } catch (_) { return null; }
@@ -1017,7 +1777,7 @@ function quickShotStorageEnvelope(dataUrl, kind = '') {
 function localCashUncertain(local) {
   return Array.isArray(local?.candidates) && local.candidates.length > 1 || /多个|两个|无法确认|缺少|识别成数字/.test(String(local?.reason || ''));
 }
-async function captureQuickWithParser(parse, { requestId = '', kind = '' } = {}) {
+async function captureQuickWithParser({ requestId = '', kind = '' } = {}) {
   let capture;
   try {
     capture = await captureGameWindow();
@@ -1028,10 +1788,9 @@ async function captureQuickWithParser(parse, { requestId = '', kind = '' } = {})
   quickTrace.append({ event: 'capture-saved', requestId, kind, width: capture.width, height: capture.height, source: capture.source });
   let ocr;
   try {
-    const raw = await runOcrHelper('ocr-total.ps1', capture.dataUrl.split(',')[1]);
-    ocr = parse(raw);
-  } catch (error) {
-    ocr = { ok: false, reason: '本机没读出这张图。请看截图，把正确的余额填进去。' };
+    ocr = await recognizeScreenshotAmount('total', capture.dataUrl.split(',')[1]);
+  } catch (_) {
+    ocr = { ok: false, reason: '这张图里的总资产没读准。请看截图，把正确的数字填进去。', region: 'failed' };
   }
   quickTrace.append({ event: 'ocr-complete', requestId, kind, ocr: cashOcrBrief(ocr) });
   return { ...capture, ocr };
@@ -1045,73 +1804,18 @@ async function captureCashWithLocalRegion({ requestId = '', kind = 'cash' } = {}
     throw error;
   }
   quickTrace.append({ event: 'capture-saved', requestId, kind, width: capture.width, height: capture.height, source: capture.source });
-  const result = ocr => ({ ...capture, ocr });
-  const image = nativeImage.createFromDataURL(capture.dataUrl);
-  const size = image.getSize();
-  const cropX = Math.max(0, Math.floor(size.width * 0.45));
-  const cropY = 0;
-  const cropWidth = Math.max(1, size.width - cropX);
-  const cropHeight = Math.max(1, Math.ceil(size.height * 0.22));
-  let local = { ok: false, reason: '右上角局部 OCR 未执行' };
+  let ocr;
   try {
-    const localImage = image.crop({ x: cropX, y: cropY, width: cropWidth, height: cropHeight });
-    const rawLocal = await runOcrHelper('ocr-total.ps1', localImage.toPNG().toString('base64'), { maxLength: 8 * 1024 * 1024 });
-    const parsedLocal = parseOcrJson(rawLocal);
-    local = parsedLocal
-      ? quickLedger.parseHaufcoinBalance(offsetOcr(parsedLocal, cropX, cropY, size.width, size.height))
-      : { ok: false, reason: '右上角局部 OCR 返回无效 JSON' };
-    local.region = 'top-right';
-    local.regionBox = { x: cropX, y: cropY, width: cropWidth, height: cropHeight };
-  } catch (error) {
-    local = { ok: false, reason: `右上角局部 OCR 失败：${error.message}`, region: 'top-right' };
+    ocr = await recognizeScreenshotAmount('cash', capture.dataUrl.split(',')[1]);
+  } catch (_) {
+    ocr = { ok: false, reason: '这张图里的哈夫币余额没读准。请看截图，把正确的数字填进去。', region: 'failed' };
   }
-  quickTrace.append({ event: 'ocr-local', requestId, kind, ocr: cashOcrBrief(local), regionBox: local.regionBox || null });
-
-  if (local.ok && Number(local.value) !== 0) {
-    return result(local);
-  }
-
-  let full = { ok: false, reason: '全图 OCR 未执行' };
-  try {
-    const rawFull = await runOcrHelper('ocr-total.ps1', capture.dataUrl.split(',')[1]);
-    full = quickLedger.parseHaufcoinBalance(rawFull);
-    full.region = 'full';
-  } catch (error) {
-    full = { ok: false, reason: `全图 OCR 失败：${error.message}`, region: 'full' };
-  }
-  quickTrace.append({ event: 'ocr-full', requestId, kind, ocr: cashOcrBrief(full) });
-
-  if (local.ok && Number(local.value) === 0) {
-    if (full.ok && Number(full.value) !== 0) {
-      return result({ ok: false, reason: `右上角读到 0，全图读到 ${full.valueText || full.value}，两个读数对不上。请对照原图填写；真的是 0 就填 0。`, local: cashOcrBrief(local), full: cashOcrBrief(full), region: 'conflict' });
-    }
-    return result({ ...local, verifiedBy: full.ok ? 'local+full' : 'local' });
-  }
-
-  if (full.ok) {
-    if (localCashUncertain(local)) {
-      return result({
-        ok: false,
-        reason: `这张图右上角的余额没读准：${local.reason||'找到不止一个候选值'}。全图读到 ${full.valueText||full.value}。请看截图，把正确的数字填进去；真的是 0 就填 0。`,
-        local: cashOcrBrief(local),
-        full: cashOcrBrief(full),
-        region: 'conflict'
-      });
-    }
-    return result({ ...full, fallback: true, localReason: local.reason || '' });
-  }
-
-  return result({
-    ok: false,
-    reason: '这张图没读出哈夫币余额。请看截图，把正确的数字填进去；真的是 0 就填 0。',
-    local: cashOcrBrief(local),
-    full: cashOcrBrief(full),
-    region: 'failed'
-  });
+  quickTrace.append({ event: 'ocr-complete', requestId, kind, ocr: cashOcrBrief(ocr) });
+  return { ...capture, ocr };
 }
 ipcMain.handle('qingchang:quick-capture', async (event, requestId) => {
   if (event.sender !== mainWindow?.webContents) throw new Error('无效的截图请求');
-  return captureQuickWithParser(raw => quickLedger.parseTotalAsset(raw), { requestId, kind: 'total' });
+  return captureQuickWithParser({ requestId, kind: 'total' });
 });
 ipcMain.handle('qingchang:quick-capture-cash', async (event, requestId) => {
   if (event.sender !== mainWindow?.webContents) throw new Error('无效的截图请求');
@@ -1299,6 +2003,40 @@ ipcMain.handle('qingchang:restore', async (event, password) => {
     };
   }
 });
+ipcMain.handle('qingchang:import-trial-ledger', async event => {
+  if (event.sender !== mainWindow?.webContents) throw new Error('无效的试用版账本导入请求');
+  if (!appData) throw new Error('当前正式账本尚未读取，暂时不能导入');
+  if (trialLedgerImportInFlight) throw new Error('试用版账本正在导入，请稍候');
+  if (performanceCapture?.status(false).running) throw new Error('请先完成或取消性能采样，再导入试用版账本');
+  trialLedgerImportInFlight = true;
+  try {
+    const result = await importTrialLedger({
+      targetDir: app.getPath('userData'),
+      trialDir: trialDataDirectory(),
+      readSource: file => readTrialLedgerInProfile(file),
+      prepare: value => {
+        const restored = prepareRestoredData(value);
+        ensureStorageShape(restored);
+        markAttachmentAvailability(restored);
+        return restored;
+      },
+      writeTarget: data => saveLocal(data, { force: true })
+    });
+    if (!result.ok) return result;
+    try {
+      await applyHotkeys(result.data.settings?.shortcuts || {}, result.data.settings?.shortcutScopes || {});
+    } catch (error) {
+      console.error('试用版账本导入后恢复快捷键失败：', error.message);
+    }
+    return {
+      ...result,
+      data: appData,
+      status: trialLedgerImportInfo()
+    };
+  } finally {
+    trialLedgerImportInFlight = false;
+  }
+});
 ipcMain.handle('qingchang:copy-secret', (_event, value) => {
   if (typeof value !== 'string' || !value) return { ok: false };
   clipboard.writeText(value);
@@ -1339,7 +2077,7 @@ ipcMain.handle('qingchang:monitor-install-sensors',async()=>{
  return {opened:true};
 });
 
-ipcMain.handle('qingchang:douyin-telemetry', () => douyinTelemetry.readSnapshot(app.getPath('appData')));
+ipcMain.handle('qingchang:douyin-telemetry', () => douyinTelemetry.readSnapshot(appDataRoot));
 ipcMain.handle('qingchang:douyin-summary', (_event,samples,startedAt) => {
   if(!Array.isArray(samples)||samples.length>16||!Number.isFinite(startedAt))throw new Error('直播检测参数无效');
   return douyinTelemetry.summarize(samples,startedAt);
@@ -1361,10 +2099,12 @@ ipcMain.handle('qingchang:gpu-spoof-apply', (_event, backup) => optimization.app
 ipcMain.handle('qingchang:gpu-spoof-restore', (_event, backup) => optimization.restoreGpuSpoof(backup));
 ipcMain.handle('qingchang:relaunch-admin', async () => {
   if (!app.isPackaged || process.platform !== 'win32') throw new Error('管理员模式仅在打包后的 Windows 应用中可用');
+  const info = await optimization.getOptimizationInfo();
+  if (info?.elevated) return { ok: true, alreadyElevated: true, restarted: false };
   const executable = process.execPath.replace(/'/g, "''");
   await promisify(execFile)('powershell.exe', ['-NoLogo', '-NoProfile', '-Command', `Start-Process -FilePath '${executable}' -Verb RunAs`], { windowsHide: true, timeout: 45000 });
   setTimeout(() => app.quit(), 100);
-  return { ok: true };
+  return { ok: true, alreadyElevated: false, restarted: true };
 });
 ipcMain.handle('qingchang:open-nvidia-app', async () => {
   const candidate = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'NVIDIA Corporation', 'NVIDIA App', 'CEF', 'NVIDIA App.exe');
@@ -1449,6 +2189,7 @@ function registerEncryptedScreenshotProtocol() {
 }
 
 app.whenReady().then(() => {
+  void logStartupSummary();
   registerEncryptedScreenshotProtocol();
   if (agreementStatus().required) showAgreementWindow();
   else startWorkspace();
@@ -1464,6 +2205,7 @@ app.on('activate', () => {
 let optimizationQuitReady=false;
 let optimizationQuitPending=false;
 app.on('before-quit', event => {
+  douyinLiveCapture?.shutdownSync();
   if(frameRepair?.isBusy()){event.preventDefault();mainWindow?.show();mainWindow?.webContents.send('app:close-blocked','正在检查或处理游戏，请等待完成后再关闭。');return;}
   if(mainWindow&&!mainWindow.isDestroyed()&&!closeApproved){
     event.preventDefault();
@@ -1506,9 +2248,10 @@ app.on('before-quit', event => {
     });
   });
 });
-app.on('will-quit', () => { if(tray){tray.destroy();tray=null;} toolkit?.stop();shortcutManager.shutdown(); clearTimeout(copyTimer); if (copiedSecret && clipboard.readText() === copiedSecret) clipboard.clear(); });
+app.on('will-quit', () => { clearTimeout(updaterStartupTimer);appUpdater?.dispose();rapidOcr?.cleanup();if(tray){tray.destroy();tray=null;}toolkit?.stop();shortcutManager.shutdown();clearTimeout(copyTimer);if(copiedSecret&&clipboard.readText()===copiedSecret)clipboard.clear(); });
 app.on('window-all-closed', () => {
   if (process.platform === 'darwin') return;
   if (workspaceStarted && mainWindow && !mainWindow.isDestroyed()) return;
   app.quit();
 });
+}

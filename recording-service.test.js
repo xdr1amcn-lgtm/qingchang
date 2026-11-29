@@ -98,6 +98,20 @@ test('recording work files stay on the selected save drive instead of the system
   const paths = service._test.workPaths(directory);
   assert.ok(paths.work.startsWith(path.join(path.resolve(directory), '.轻场临时')));
   assert.equal(paths.work.startsWith('C:'), false);
+  assert.match(paths.system, /\.system\.aac$/);
+  assert.match(paths.microphone, /\.microphone\.aac$/);
+});
+
+test('three-hour disk estimate includes video and both AAC streams', () => {
+  const service = createRecordingService({
+    app: { getPath: () => 'C:\\Videos' },
+    getSettings: () => M.DEFAULT_SETTINGS,
+    getRecordings: () => [],
+    autoRecover: false
+  });
+  const result = service._test.checkDisk('C:\\Videos', M.preset('1080p30'));
+  assert.ok(result.required > 16 * 1024 ** 3);
+  assert.ok(result.hours === null || result.hours >= 0);
 });
 
 test('the recording backend reports WGC and never falls back to the desktop', () => {
@@ -127,9 +141,12 @@ test('WGC config records only the game client area, stays silent, and avoids glo
   assert.match(ini, /VideoMaxHeight=1080/);
   assert.match(ini, /VideoMaxFramerate=30/);
   assert.match(ini, /VideoBitrate=12000/);
+  assert.match(ini, /HardwarePreferIntegrated=0/);
   assert.match(ini, /ShortcutMonitor=0/);
   assert.match(ini, /ShortcutWindow=0/);
   assert.equal(ini.charCodeAt(0), 0xfeff);
+  const integrated = service._test.wcapIni({ folder:'D:\\录像',width:1920,height:1080,fps:30,bitrate:12000000,preferIntegrated:true });
+  assert.match(integrated, /HardwarePreferIntegrated=1/);
 });
 
 test('window capture uses the client area instead of the outer frame', async () => {
@@ -267,4 +284,140 @@ test('recycle failure explains why a locked file was kept', async () => {
   );
   assert.deepEqual(records.map(item => item.id), ['locked']);
   assert.equal(fs.existsSync(file), true);
+});
+
+test('chapter planning drops marks after the real video end and clamps chapter bounds', () => {
+  const service = createRecordingService({
+    app: { getPath: () => 'C:\\Videos' },
+    getSettings: () => M.DEFAULT_SETTINGS,
+    getRecordings: () => []
+  });
+  const start = Date.parse('2026-11-27T10:00:00.000Z');
+  const clips = [
+    { id: 'one', at: new Date(start + 1000).toISOString(), title: '第一条' },
+    { id: 'two', at: new Date(start + 4000).toISOString(), title: '第二条' },
+    { id: 'late', at: new Date(start + 9000).toISOString(), title: '超出画面' }
+  ];
+  const plan = service._test.planChapters({ clips, startMs: start, durationMs: 5000 });
+  assert.equal(plan.clips.length, 2);
+  assert.equal(plan.droppedMarks, 1);
+  assert.ok(plan.chapters.length > 0);
+  assert.ok(plan.chapters.every(chapter => chapter.endMs <= 5000));
+});
+
+test('spoken duration drops empty units and keeps the warning readable', () => {
+  const service = createRecordingService({
+    app: { getPath: () => 'C:\\Videos' },
+    getSettings: () => M.DEFAULT_SETTINGS,
+    getRecordings: () => []
+  });
+  assert.equal(service._test.spokenDuration(3507), '3 秒');
+  assert.equal(service._test.spokenDuration(180000), '3 分钟');
+  assert.equal(service._test.spokenDuration(196324), '3 分 16 秒');
+  assert.equal(service._test.spokenDuration(3900000), '1 小时 5 分');
+});
+
+test('failed sound recovery keeps source files and a later click restores the recording', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'qingchang-recover-'));
+  const final = path.join(directory, '对局.mp4');
+  const raw = path.join(directory, '.轻场临时', 'work', 'wcap', 'capture.mp4');
+  const system = path.join(directory, '对局.system.aac');
+  const mic = path.join(directory, '对局.microphone.aac');
+  fs.mkdirSync(path.dirname(raw), { recursive: true });
+  fs.writeFileSync(final, 'video-without-audio');
+  fs.writeFileSync(raw, 'raw-video');
+  fs.writeFileSync(system, 'ADTS-system');
+  fs.writeFileSync(mic, 'ADTS-microphone');
+  let records = [M.normalizeRecording({
+    id: 'pending',
+    fileName: '对局.mp4',
+    path: final,
+    createdAt: '2026-11-27T10:00:00.000Z',
+    audioPending: true,
+    warning: '这段录像的声音没保存上，点「恢复声音」找回来。',
+    intermediates: {rawVideo:raw, systemAudio:system, microphone:mic, workDir:path.dirname(path.dirname(raw))}
+  })];
+  let shouldFail = true;
+  const service = createRecordingService({
+    app: { getPath: () => directory },
+    getSettings: () => M.DEFAULT_SETTINGS,
+    getRecordings: () => records,
+    persistRecordings: next => { records = next; },
+    autoRecover: false,
+    muxRunner: async output => {
+      if (shouldFail) throw new Error('synthetic ffmpeg failure');
+      fs.writeFileSync(output, 'video-with-audio');
+      return {ok:true};
+    }
+  });
+  const failed = await service.recover('pending');
+  assert.equal(failed.ok, false);
+  assert.equal(records[0].audioPending, true);
+  assert.equal(fs.existsSync(system), true);
+  assert.equal(fs.existsSync(mic), true);
+
+  shouldFail = false;
+  const recovered = await service.recover('pending');
+  assert.equal(recovered.ok, true);
+  assert.equal(records[0].audioPending, false);
+  assert.equal(records[0].hasAudio, true);
+  assert.equal(fs.existsSync(final), true);
+  assert.equal(fs.existsSync(system), false);
+  assert.equal(fs.existsSync(mic), false);
+  fs.rmSync(directory, {recursive:true, force:true});
+});
+
+test('sound mux automatically retries once and reports live progress', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'qingchang-mux-retry-'));
+  const video = path.join(directory, 'capture.mp4');
+  const audio = path.join(directory, 'capture.system.aac');
+  const output = path.join(directory, 'final.mp4');
+  fs.writeFileSync(video, 'raw-video');
+  fs.writeFileSync(audio, 'ADTS-audio');
+  let attempts = 0;
+  const service = createRecordingService({
+    app: { getPath: () => directory },
+    getSettings: () => M.DEFAULT_SETTINGS,
+    getRecordings: () => [],
+    autoRecover: false,
+    probeAudioDuration: () => 60,
+    muxRunner: async (temp, _inputs, progress) => {
+      attempts += 1;
+      progress({percent:35});
+      if (attempts === 1) throw new Error('first attempt failed');
+      fs.writeFileSync(temp, 'video-with-audio');
+      progress({percent:100});
+      return {ok:true};
+    }
+  });
+  const result = await service._test.muxAudio(output, {
+    inputs: {video, systemAudio:audio},
+    retries: 1,
+    workDir: directory
+  });
+  assert.equal(result.ok, true);
+  assert.equal(attempts, 2);
+  assert.equal(fs.readFileSync(output, 'utf8'), 'video-with-audio');
+  assert.equal(service.status().saveProgress.percent, 100);
+  assert.match(fs.readFileSync(path.join(directory,'recording.log'),'utf8'), /录像音画时长检查[\s\S]*audioDurationSeconds/);
+  fs.rmSync(directory, {recursive:true, force:true});
+});
+
+test('patched WGC source uses fixed cadence, safe buffers, one-second stats and low-latency encoding', () => {
+  const root=path.join(__dirname,'vendor','recording','wcap-src');
+  const capture=fs.readFileSync(path.join(root,'wcap.c'),'utf8');
+  const screen=fs.readFileSync(path.join(root,'wcap_screen_capture.h'),'utf8');
+  const encoder=fs.readFileSync(path.join(root,'wcap_encoder.h'),'utf8');
+  assert.match(encoder,/ENCODER_VIDEO_BUFFER_COUNT 16/);
+  assert.match(screen,/SCREEN_CAPTURE_BUFFER_COUNT 3/);
+  assert.match(capture,/ScreenCapture_Create\(&gCapture, &OnCaptureFrame, true\)/);
+  assert.match(capture,/STATS \{/);
+  assert.match(capture,/gRecordingRepeatedFrames/);
+  assert.match(capture,/D3DKMTSetProcessSchedulingPriorityClass/);
+  assert.match(capture,/IDXGIDevice_SetGPUThreadPriority/);
+  assert.match(capture,/gRecordingFrameStep/);
+  assert.match(encoder,/set GOP size to 2 seconds/);
+  assert.match(encoder,/LowLatency = \{ \.vt = VT_BOOL, \.boolVal = VARIANT_TRUE \}/);
+  assert.match(encoder,/Bframes = \{ \.vt = VT_UI4, \.ulVal = 0 \}/);
+  assert.doesNotMatch(encoder,/SendStreamTick/);
 });

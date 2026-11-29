@@ -6,11 +6,14 @@
 
 #include <dxgi1_6.h>
 #include <d3d11.h>
+#include <winternl.h>
+#include <d3dkmthk.h>
 #include <dwmapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <shellapi.h>
 #include <windowsx.h>
+#include <mmsystem.h>
 
 #pragma comment (lib, "ntdll")
 #pragma comment (lib, "kernel32")
@@ -20,6 +23,7 @@
 #pragma comment (lib, "dxgi")
 #pragma comment (lib, "d3dcompiler")
 #pragma comment (lib, "d3d11")
+#pragma comment (lib, "gdi32")
 #pragma comment (lib, "dwmapi")
 #pragma comment (lib, "shell32")
 #pragma comment (lib, "shlwapi")
@@ -33,6 +37,7 @@
 #pragma comment (lib, "ole32")
 #pragma comment (lib, "wmcodecdspuuid")
 #pragma comment (lib, "avrt")
+#pragma comment (lib, "winmm")
 #pragma comment (lib, "uxtheme")
 #pragma comment (lib, "OneCore")
 #pragma comment (lib, "CoreMessaging")
@@ -44,14 +49,15 @@ __declspec(dllexport) DWORD NvOptimusEnablement = 1;
 
 #define WM_WCAP_ALREADY_RUNNING (WM_USER+1)
 #define WM_WCAP_STOP_CAPTURE    (WM_USER+2)
-#define WM_WCAP_TRAY_TITLE      (WM_USER+3)
-#define WM_WCAP_COMMAND         (WM_USER+4)
+#define WM_WCAP_VIDEO_TICK      (WM_USER+3)
+#define WM_WCAP_TRAY_TITLE      (WM_USER+4)
+#define WM_WCAP_COMMAND         (WM_USER+5)
 
 #define WCAP_AUDIO_CAPTURE_TIMER    1
 #define WCAP_AUDIO_CAPTURE_INTERVAL 100 // msec
 
-#define WCAP_VIDEO_UPDATE_TIMER     2
-#define WCAP_VIDEO_UPDATE_INTERVAL  100 // msec
+#define WCAP_VIDEO_TICK_TIMER       2
+#define WCAP_VIDEO_TICK_INTERVAL    5 // msec; pacing is aligned to QPC, not this polling interval
 
 #define CMD_WCAP     1
 #define CMD_QUIT     2
@@ -92,13 +98,31 @@ static HFONT gFontBold;
 // recording state
 static BOOL gRecordingStarted;
 static BOOL gRecording;
-static DWORD gRecordingLimitFramerate;
-static DWORD gRecordingDroppedFrames;
-static UINT64 gRecordingLastFrame;
-static UINT64 gRecordingNextEncode;
-static UINT64 gRecordingNextTooltip;
+static DWORD gRecordingBaseFramerate;
+static DWORD gRecordingActiveFramerate;
+static DWORD gRecordingFrameStep;
+static BOOL gTimerResolutionActive;
+static UINT gVideoTimerId;
+static volatile LONG gVideoTickPending;
+static volatile LONG64 gRecordingReceivedFrames;
+static volatile LONG64 gRecordingEncodedFrames;
+static volatile LONG64 gRecordingRepeatedFrames;
+static volatile LONG64 gRecordingDroppedFrames;
+static volatile LONG64 gRecordingWindowReceivedFrames;
+static volatile LONG64 gRecordingWindowEncodedFrames;
+static volatile LONG64 gRecordingWindowRepeatedFrames;
+static volatile LONG64 gRecordingWindowDroppedFrames;
+static UINT64 gRecordingClockStart;
+static BOOL gRecordingClockStarted;
+static UINT64 gRecordingNextFrameIndex;
+static UINT64 gRecordingNextStatsTime;
+static DWORD gRecordingPressureSeconds;
+static BOOL gRecordingLatestFrameChanged;
 static EXECUTION_STATE gRecordingState;
 static WCHAR gRecordingPath[MAX_PATH];
+static CRITICAL_SECTION gRecordingFrameLock;
+static ID3D11Texture2D* gRecordingLatestTexture;
+static RECT gRecordingLatestRect;
 
 // when selecting rectangle to record
 static HMONITOR gRectMonitor;
@@ -122,19 +146,182 @@ static AudioCapture gAudio;
 static ScreenCapture gCapture;
 static Encoder gEncoder;
 
+static void ReleaseLatestFrame(void)
+{
+	ID3D11Texture2D* Texture = NULL;
+	EnterCriticalSection(&gRecordingFrameLock);
+	Texture = gRecordingLatestTexture;
+	gRecordingLatestTexture = NULL;
+	gRecordingLatestFrameChanged = FALSE;
+	LeaveCriticalSection(&gRecordingFrameLock);
+	if (Texture)
+	{
+		ID3D11Texture2D_Release(Texture);
+	}
+}
+
+static void WriteStatsLine(BOOL Struggling)
+{
+	char Line[384];
+	int Length = _snprintf_s(Line, _countof(Line), _TRUNCATE,
+		"STATS {\"received\":%llu,\"encoded\":%llu,\"repeated\":%llu,\"dropped\":%llu,"
+		"\"windowReceived\":%llu,\"windowEncoded\":%llu,\"windowRepeated\":%llu,\"windowDropped\":%llu,"
+		"\"baseFps\":%u,\"fps\":%u,\"struggling\":%s}\r\n",
+		(unsigned long long)InterlockedCompareExchange64(&gRecordingReceivedFrames, 0, 0),
+		(unsigned long long)InterlockedCompareExchange64(&gRecordingEncodedFrames, 0, 0),
+		(unsigned long long)InterlockedCompareExchange64(&gRecordingRepeatedFrames, 0, 0),
+		(unsigned long long)InterlockedCompareExchange64(&gRecordingDroppedFrames, 0, 0),
+		(unsigned long long)InterlockedExchange64(&gRecordingWindowReceivedFrames, 0),
+		(unsigned long long)InterlockedExchange64(&gRecordingWindowEncodedFrames, 0),
+		(unsigned long long)InterlockedExchange64(&gRecordingWindowRepeatedFrames, 0),
+		(unsigned long long)InterlockedExchange64(&gRecordingWindowDroppedFrames, 0),
+		gRecordingBaseFramerate,
+		gRecordingActiveFramerate,
+		Struggling ? "true" : "false");
+	if (Length > 0)
+	{
+		HANDLE Output = GetStdHandle(STD_OUTPUT_HANDLE);
+		if (Output && Output != INVALID_HANDLE_VALUE)
+		{
+			DWORD Written;
+			WriteFile(Output, Line, (DWORD)Length, &Written, NULL);
+		}
+	}
+}
+
+static void RecordVideoTick(void)
+{
+	LARGE_INTEGER Now;
+	QueryPerformanceCounter(&Now);
+	if (!gRecordingClockStarted)
+	{
+		return;
+	}
+
+	UINT64 Elapsed = Now.QuadPart > (LONGLONG)gRecordingClockStart
+		? (UINT64)(Now.QuadPart - (LONGLONG)gRecordingClockStart)
+		: 0;
+	UINT64 DesiredIndex = Elapsed * gRecordingBaseFramerate / (UINT64)gTickFreq.QuadPart;
+	DesiredIndex -= DesiredIndex % gRecordingFrameStep;
+
+	if (DesiredIndex >= gRecordingNextFrameIndex)
+	{
+		ID3D11Texture2D* Texture = NULL;
+		RECT Rect;
+		BOOL IsNewFrame;
+
+		EnterCriticalSection(&gRecordingFrameLock);
+		if (gRecordingLatestTexture)
+		{
+			ID3D11Texture2D_AddRef(gRecordingLatestTexture);
+			Texture = gRecordingLatestTexture;
+			Rect = gRecordingLatestRect;
+			IsNewFrame = gRecordingLatestFrameChanged;
+			gRecordingLatestFrameChanged = FALSE;
+		}
+		else
+		{
+			Rect = (RECT){ 0 };
+			IsNewFrame = FALSE;
+		}
+		LeaveCriticalSection(&gRecordingFrameLock);
+
+		if (Texture)
+		{
+			UINT64 Duration = gRecordingFrameStep * MF_UNITS_PER_SECOND / gRecordingBaseFramerate;
+			BOOL SubmitNewFrame = IsNewFrame;
+			while (gRecordingNextFrameIndex <= DesiredIndex)
+			{
+				UINT64 TargetIndex = gRecordingNextFrameIndex;
+				if (TargetIndex == 0)
+				{
+					// Encoder uses zero as its not-started sentinel.
+					TargetIndex = 1;
+				}
+
+				BOOL FrameIsNew = SubmitNewFrame;
+				SubmitNewFrame = FALSE;
+				if (Encoder_NewFrame(&gEncoder, Texture, Rect, TargetIndex, gRecordingBaseFramerate, Duration))
+				{
+					// Advance only after submission succeeds so a transient full
+					// encoder queue is retried with the same timestamp.
+					gRecordingNextFrameIndex = TargetIndex + gRecordingFrameStep;
+					InterlockedIncrement64(&gRecordingEncodedFrames);
+					InterlockedIncrement64(&gRecordingWindowEncodedFrames);
+					if (!FrameIsNew)
+					{
+						InterlockedIncrement64(&gRecordingRepeatedFrames);
+						InterlockedIncrement64(&gRecordingWindowRepeatedFrames);
+					}
+				}
+				else
+				{
+					InterlockedIncrement64(&gRecordingDroppedFrames);
+					InterlockedIncrement64(&gRecordingWindowDroppedFrames);
+					EnterCriticalSection(&gRecordingFrameLock);
+					gRecordingLatestFrameChanged = TRUE;
+					LeaveCriticalSection(&gRecordingFrameLock);
+					break;
+				}
+			}
+			ID3D11Texture2D_Release(Texture);
+		}
+	}
+
+	if ((UINT64)Now.QuadPart >= gRecordingNextStatsTime)
+	{
+		LONG64 WindowReceived = InterlockedCompareExchange64(&gRecordingWindowReceivedFrames, 0, 0);
+		LONG64 WindowEncoded = InterlockedCompareExchange64(&gRecordingWindowEncodedFrames, 0, 0);
+		LONG64 WindowRepeated = InterlockedCompareExchange64(&gRecordingWindowRepeatedFrames, 0, 0);
+		LONG64 WindowDropped = InterlockedCompareExchange64(&gRecordingWindowDroppedFrames, 0, 0);
+		LONG64 Submitted = WindowEncoded + WindowDropped;
+		BOOL UnderPressure = WindowReceived > 0 && Submitted > 0
+			&& (WindowRepeated + WindowDropped) * 10 > Submitted;
+		gRecordingPressureSeconds = UnderPressure ? gRecordingPressureSeconds + 1 : 0;
+
+		if (gRecordingPressureSeconds >= 5 && gRecordingActiveFramerate > 30)
+		{
+			gRecordingActiveFramerate /= 2;
+			gRecordingFrameStep = gRecordingBaseFramerate / gRecordingActiveFramerate;
+			gRecordingPressureSeconds = 0;
+		}
+
+		WriteStatsLine(gRecordingPressureSeconds >= 5);
+		PostMessageW(gWindow, WM_WCAP_TRAY_TITLE, 0, 0);
+		gRecordingNextStatsTime += (UINT64)gTickFreq.QuadPart;
+		if (gRecordingNextStatsTime <= (UINT64)Now.QuadPart)
+		{
+			gRecordingNextStatsTime = (UINT64)Now.QuadPart + (UINT64)gTickFreq.QuadPart;
+		}
+	}
+
+	if (gConfig.EnableLimitLength && Elapsed >= (UINT64)gConfig.LimitLength * (UINT64)gTickFreq.QuadPart)
+	{
+		PostMessageW(gWindow, WM_WCAP_STOP_CAPTURE, 0, 0);
+	}
+}
+
+static void CALLBACK VideoTimerCallback(UINT id, UINT message, DWORD_PTR user, DWORD_PTR reserved1, DWORD_PTR reserved2)
+{
+	(void)id;
+	(void)message;
+	(void)user;
+	(void)reserved1;
+	(void)reserved2;
+	if (gRecording && InterlockedCompareExchange(&gVideoTickPending, 1, 0) == 0)
+	{
+		if (!PostMessageW(gWindow, WM_WCAP_VIDEO_TICK, 0, 0))
+		{
+			InterlockedExchange(&gVideoTickPending, 0);
+		}
+	}
+}
+
 static void ShowNotification(LPCWSTR Message, LPCWSTR Title, DWORD Flags)
 {
-	NOTIFYICONDATAW Data =
-	{
-		.cbSize = sizeof(Data),
-		.hWnd = gWindow,
-		.uFlags = NIF_INFO | NIF_TIP,
-		.dwInfoFlags = Flags, // NIIF_INFO, NIIF_WARNING, NIIF_ERROR
-	};
-	StrCpyNW(Data.szTip, WCAP_TITLE, _countof(Data.szTip));
-	StrCpyNW(Data.szInfo, Message, _countof(Data.szInfo));
-	StrCpyNW(Data.szInfoTitle, Title ? Title : WCAP_TITLE, _countof(Data.szInfoTitle));
-	Shell_NotifyIconW(NIM_MODIFY, &Data);
+	(void)Flags;
+	fwprintf(stderr, L"[wcap] %ls: %ls\n", Title ? Title : WCAP_TITLE, Message);
+	fflush(stderr);
 }
 
 static void UpdateTrayTitle(LPCWSTR Title)
@@ -201,6 +388,11 @@ static void StartRecording(ID3D11Device* Device, HWND Window)
 	SYSTEMTIME Time;
 	GetLocalTime(&Time);
 
+	if (timeBeginPeriod(1) == TIMERR_NOERROR)
+	{
+		gTimerResolutionActive = TRUE;
+	}
+
 	int Error = SHCreateDirectoryExW(NULL, gConfig.OutputFolder, NULL);
 	if (Error != ERROR_SUCCESS && Error != ERROR_FILE_EXISTS && Error != ERROR_ALREADY_EXISTS)
 	{
@@ -224,13 +416,8 @@ static void StartRecording(ID3D11Device* Device, HWND Window)
 	if (gConfig.VideoMaxFramerate > 0 && gConfig.VideoMaxFramerate * FramerateDen < FramerateNum)
 	{
 		// limit rate only if max framerate is specified and it is lower than compositor framerate
-		gRecordingLimitFramerate = gConfig.VideoMaxFramerate;
 		FramerateNum = gConfig.VideoMaxFramerate;
 		FramerateDen = 1;
-	}
-	else
-	{
-		gRecordingLimitFramerate = 0;
 	}
 
 	EncoderConfig EncConfig =
@@ -266,17 +453,39 @@ static void StartRecording(ID3D11Device* Device, HWND Window)
 		return;
 	}
 
-	gRecordingNextTooltip = 0;
-	gRecordingNextEncode = 0;
-	gRecordingLastFrame = 0;
+	gRecordingBaseFramerate = gEncoder.FramerateNum / gEncoder.FramerateDen;
+	if (gRecordingBaseFramerate == 0)
+	{
+		gRecordingBaseFramerate = 60;
+	}
+	gRecordingActiveFramerate = gRecordingBaseFramerate;
+	gRecordingFrameStep = 1;
+	gRecordingReceivedFrames = 0;
+	gRecordingEncodedFrames = 0;
+	gRecordingRepeatedFrames = 0;
 	gRecordingDroppedFrames = 0;
+	gRecordingWindowReceivedFrames = 0;
+	gRecordingWindowEncodedFrames = 0;
+	gRecordingWindowRepeatedFrames = 0;
+	gRecordingWindowDroppedFrames = 0;
+	gRecordingPressureSeconds = 0;
+	gRecordingNextFrameIndex = 0;
+	gVideoTickPending = 0;
+	gRecordingClockStarted = FALSE;
+	gRecordingClockStart = 0;
+	gRecordingNextStatsTime = 0;
+	ReleaseLatestFrame();
 	ScreenCapture_Start(&gCapture, gConfig.MouseCursor, gConfig.ShowRecordingBorder, gConfig.IncludeSecondaryWindows);
 
 	if (gConfig.CaptureAudio)
 	{
 		SetTimer(gWindow, WCAP_AUDIO_CAPTURE_TIMER, WCAP_AUDIO_CAPTURE_INTERVAL, NULL);
 	}
-	SetTimer(gWindow, WCAP_VIDEO_UPDATE_TIMER, WCAP_VIDEO_UPDATE_INTERVAL, NULL);
+	gVideoTimerId = timeSetEvent(1, 0, VideoTimerCallback, 0, TIME_PERIODIC | TIME_CALLBACK_FUNCTION);
+	if (!gVideoTimerId)
+	{
+		SetTimer(gWindow, WCAP_VIDEO_TICK_TIMER, 1, NULL);
+	}
 
 	UpdateTrayIcon(gIcon2);
 	gRecordingState = SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED);
@@ -334,6 +543,11 @@ static void StopRecording(void)
 {
 	gRecording = FALSE;
 	SetThreadExecutionState(gRecordingState);
+	if (gTimerResolutionActive)
+	{
+		timeEndPeriod(1);
+		gTimerResolutionActive = FALSE;
+	}
 
 	if (gConfig.CaptureAudio)
 	{
@@ -342,9 +556,18 @@ static void StopRecording(void)
 		EncodeCapturedAudio();
 		AudioCapture_Stop(&gAudio);
 	}
-	KillTimer(gWindow, WCAP_VIDEO_UPDATE_TIMER);
+	if (gVideoTimerId)
+	{
+		timeKillEvent(gVideoTimerId);
+		gVideoTimerId = 0;
+	}
+	else
+	{
+		KillTimer(gWindow, WCAP_VIDEO_TICK_TIMER);
+	}
 
 	ScreenCapture_Stop(&gCapture);
+	ReleaseLatestFrame();
 	Encoder_Stop(&gEncoder);
 	if (gConfig.OpenFolder)
 	{
@@ -395,6 +618,17 @@ static ID3D11Device* CreateDevice(void)
 		ShowNotification(L"Cannot to create D3D11 device!", L"Error", NIIF_ERROR);
 		Device = NULL;
 	}
+	else
+	{
+		// Best effort only. Normal users and some drivers reject this without
+		// affecting capture, so neither failure is surfaced or retried.
+		IDXGIDevice* DxgiDevice;
+		if (SUCCEEDED(ID3D11Device_QueryInterface(Device, &IID_IDXGIDevice, (void**)&DxgiDevice)))
+		{
+			IDXGIDevice_SetGPUThreadPriority(DxgiDevice, 7);
+			IDXGIDevice_Release(DxgiDevice);
+		}
+	}
 	if (Adapter)
 	{
 		IDXGIAdapter_Release(Adapter);
@@ -414,9 +648,18 @@ static ID3D11Device* CreateDevice(void)
 	return Device;
 }
 
-static void CaptureWindow(void)
+static void CaptureWindow(HWND Window)
 {
-	HWND Window = GetForegroundWindow();
+	if (!Window)
+	{
+		Window = GetForegroundWindow();
+	}
+	{
+		char Diagnostic[128];
+		int Length = wsprintfA(Diagnostic, "WCAP_CAPTURE_WINDOW handle=%p\r\n", Window);
+		DWORD Written;
+		WriteFile(GetStdHandle(STD_ERROR_HANDLE), Diagnostic, (DWORD)Length, &Written, NULL);
+	}
 	if (Window == NULL)
 	{
 		ShowNotification(L"No window is selected!", L"Cannot Start Recording", NIIF_WARNING);
@@ -456,6 +699,9 @@ static void CaptureWindow(void)
 
 	if (!ScreenCapture_CreateForWindow(&gCapture, Device, Window, gConfig.OnlyClientArea, !gConfig.KeepRoundedWindowCorners))
 	{
+		const char Diagnostic[] = "WCAP_CAPTURE_WINDOW failed\r\n";
+		DWORD Written;
+		WriteFile(GetStdHandle(STD_ERROR_HANDLE), Diagnostic, (DWORD)(sizeof(Diagnostic) - 1), &Written, NULL);
 		ID3D11Device_Release(Device);
 		ShowNotification(L"Cannot record selected window!", L"Error", NIIF_WARNING);
 		return;
@@ -949,14 +1195,21 @@ static LRESULT CALLBACK WindowProc(HWND Window, UINT Message, WPARAM WParam, LPA
 				EncodeCapturedAudio();
 				return 0;
 			}
-			else if (WParam == WCAP_VIDEO_UPDATE_TIMER)
+			else if (WParam == WCAP_VIDEO_TICK_TIMER)
 			{
-				LARGE_INTEGER Time;
-				QueryPerformanceCounter(&Time);
-				Encoder_Update(&gEncoder, Time.QuadPart, gTickFreq.QuadPart);
+				RecordVideoTick();
 				return 0;
 			}
 		}
+	}
+	else if (Message == WM_WCAP_VIDEO_TICK)
+	{
+		InterlockedExchange(&gVideoTickPending, 0);
+		if (gRecording)
+		{
+			RecordVideoTick();
+		}
+		return 0;
 	}
 	else if (Message == WM_POWERBROADCAST)
 	{
@@ -1051,7 +1304,7 @@ static LRESULT CALLBACK WindowProc(HWND Window, UINT Message, WPARAM WParam, LPA
 				if (WParam == HOT_RECORD_WINDOW)
 				{
 					gRecordingStarted = TRUE;
-					CaptureWindow();
+					CaptureWindow((HWND)LParam);
 					gRecordingStarted = FALSE;
 				}
 				else if (WParam == HOT_RECORD_MONITOR)
@@ -1085,13 +1338,13 @@ static LRESULT CALLBACK WindowProc(HWND Window, UINT Message, WPARAM WParam, LPA
 			StrFormatByteSizeW(FileSize, SizeText, _countof(SizeText));
 
 			WCHAR Text[1024];
-			StrFormat(Text, L"Recording: %dx%d @ %.2f\nLength: %ls\nBitrate: %u kbit/s\nSize: %ls\nFramedrop: %u",
+			StrFormat(Text, L"Recording: %dx%d @ %.2f\nLength: %ls\nBitrate: %u kbit/s\nSize: %ls\nFramedrop: %llu",
 				gEncoder.OutputWidth, gEncoder.OutputHeight,
-				(float)gEncoder.FramerateNum / (float)gEncoder.FramerateDen,
+				(float)gRecordingActiveFramerate,
 				LengthText,
 				Bitrate,
 				SizeText,
-				gRecordingDroppedFrames);
+				(unsigned long long)InterlockedCompareExchange64(&gRecordingDroppedFrames, 0, 0));
 
 			UpdateTrayTitle(Text);
 		}
@@ -1291,82 +1544,62 @@ static bool OnCaptureFrame(ScreenCapture* Capture, ScreenCaptureFrame* Frame)
 		return true;
 	}
 
-	BOOL DoEncode = TRUE;
-	DWORD LimitFramerate = gRecordingLimitFramerate;
-	if (LimitFramerate != 0)
+	if (gRecording)
 	{
-		if (Frame->Time * LimitFramerate < gRecordingNextEncode)
+		if (!gRecordingClockStarted)
 		{
-			DoEncode = FALSE;
-		}
-		else
-		{
-			if (gRecordingNextEncode == 0)
+			QueryPerformanceCounter((LARGE_INTEGER*)&gRecordingClockStart);
+			gRecordingNextStatsTime = gRecordingClockStart + (UINT64)gTickFreq.QuadPart;
+			gRecordingClockStarted = TRUE;
+
+		FILETIME FileTime;
+		GetSystemTimePreciseAsFileTime(&FileTime);
+			UINT64 CallbackUnixTime = ((UINT64)FileTime.dwHighDateTime << 32) | FileTime.dwLowDateTime;
+			CallbackUnixTime = CallbackUnixTime / 10000 - 11644473600000ULL;
+
+			// WGC reports when the frame was captured, which can be earlier than
+			// the callback. Use that timestamp for recording alignment instead of
+			// the time when the encoder happened to become ready.
+			ULONGLONG SystemRelativeTime = 0;
+			QueryInterruptTimePrecise(&SystemRelativeTime);
+			UINT64 FrameUnixTime = CallbackUnixTime;
+			if (Frame->Time > 0 && SystemRelativeTime >= Frame->Time)
 			{
-				gRecordingNextEncode = Frame->Time * LimitFramerate;
+				UINT64 FrameDelay100ns = SystemRelativeTime - Frame->Time;
+				if (FrameDelay100ns < 60ULL * 1000ULL * 10000ULL)
+				{
+					FrameUnixTime = CallbackUnixTime - FrameDelay100ns / 10000ULL;
+				}
 			}
-			gRecordingNextEncode += gTickFreq.QuadPart;
+			char Line[192];
+			int Length = wsprintfA(Line,
+				"CAPTURE_STARTED {\"at\":%llu,\"callbackAt\":%llu,\"frameTime\":%llu}\r\n",
+				FrameUnixTime, CallbackUnixTime, (UINT64)Frame->Time);
+		DWORD Written;
+		WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), Line, (DWORD)Length, &Written, NULL);
 		}
-	}
+		InterlockedIncrement64(&gRecordingReceivedFrames);
+		InterlockedIncrement64(&gRecordingWindowReceivedFrames);
 
-	// ignore frames if it comes from the past
-	if (Frame->Time <= gRecordingLastFrame)
-	{
-		DoEncode = FALSE;
-	}
-	gRecordingLastFrame = Frame->Time;
-
-	if (DoEncode)
-	{
-		if (!Encoder_NewFrame(&gEncoder, Frame->Texture, Frame->Rect, Frame->Time, gTickFreq.QuadPart))
+		ID3D11Texture2D_AddRef(Frame->Texture);
+		ID3D11Texture2D* Previous = NULL;
+		EnterCriticalSection(&gRecordingFrameLock);
+		if (gRecording)
 		{
-			// TODO: maybe highlight tray icon when droppped frames are increasing too much?
-			gRecordingDroppedFrames++;
+			Previous = gRecordingLatestTexture;
+			gRecordingLatestTexture = Frame->Texture;
+			gRecordingLatestRect = Frame->Rect;
+			gRecordingLatestFrameChanged = TRUE;
 		}
-	}
-
-	if (gConfig.EnableLimitLength || gConfig.EnableLimitSize)
-	{
-		BOOL Stop = FALSE;
-
-		if (gConfig.EnableLimitLength)
+		LeaveCriticalSection(&gRecordingFrameLock);
+		if (Previous)
 		{
-			if (Frame->Time - gEncoder.StartTime >= (UINT64)(gConfig.LimitLength * gTickFreq.QuadPart))
-			{
-				Stop = TRUE;
-			}
+			ID3D11Texture2D_Release(Previous);
 		}
-		if (gConfig.EnableLimitSize && !Stop)
+		if (!Previous && !gRecording)
 		{
-			UINT64 FileSize;
-			DWORD Bitrate, LengthMsec;
-			Encoder_GetStats(&gEncoder, &Bitrate, &LengthMsec, &FileSize);
-
-			// reserve 0.5% for mp4 format overhead (probably an overestimate)
-			if (1000 * FileSize >= (995ULL * gConfig.LimitSize) << 20)
-			{
-				Stop = TRUE;
-			}
+			ID3D11Texture2D_Release(Frame->Texture);
 		}
-
-		if (Stop)
-		{
-			PostMessageW(gWindow, WM_WCAP_STOP_CAPTURE, 0, 0);
-			return true;
-		}
-	}
-
-	// update tray title with stats once every second
-	if (gRecordingNextTooltip == 0)
-	{
-		gRecordingNextTooltip = Frame->Time + gTickFreq.QuadPart;
-	}
-	else if (Frame->Time >= gRecordingNextTooltip)
-	{
-		gRecordingNextTooltip += gTickFreq.QuadPart;
-
-		// do the update, but not from frame callback to minimize time when texture is used
-		PostMessageW(gWindow, WM_WCAP_TRAY_TITLE, 0, 0);
 	}
 
 	return true;
@@ -1395,7 +1628,8 @@ void WinMainCRTStartup()
 
 	if (!ScreenCapture_IsSupported())
 	{
-		MessageBoxW(NULL, L"Windows 10 Version 1903, May 2019 Update (19H1) or newer is required!", WCAP_TITLE, MB_ICONEXCLAMATION);
+		fwprintf(stderr, L"[wcap] Windows 10 Version 1903, May 2019 Update (19H1) or newer is required!\n");
+		fflush(stderr);
 		ExitProcess(0);
 	}
 
@@ -1403,10 +1637,17 @@ void WinMainCRTStartup()
 	PathRenameExtensionW(gConfigPath, L".ini");
 
 	HR(CoInitializeEx(0, COINIT_APARTMENTTHREADED));
+	InitializeCriticalSection(&gRecordingFrameLock);
+
+	// Request a higher GPU scheduling class when policy permits it. Failure is
+	// intentionally silent because recording remains valid at normal priority.
+	D3DKMTSetProcessSchedulingPriorityClass(
+		GetCurrentProcess(),
+		D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH);
 
 	Config_Defaults(&gConfig);
 	Config_Load(&gConfig, gConfigPath);
-	ScreenCapture_Create(&gCapture, &OnCaptureFrame, false);
+	ScreenCapture_Create(&gCapture, &OnCaptureFrame, true);
 	Encoder_Init(&gEncoder);
 
 	QueryPerformanceFrequency(&gTickFreq);
@@ -1450,9 +1691,9 @@ void WinMainCRTStartup()
 	}
 	if (!EnableHotKeys())
 	{
-		MessageBoxW(NULL,
-			L"Cannot register wcap keyboard shortcuts.\nSome other application might already use shorcuts.\nPlease check & adjust the settings!",
-			WCAP_TITLE, MB_ICONEXCLAMATION);
+		fwprintf(stderr,
+			L"[wcap] Cannot register keyboard shortcuts. Some other application might already use them; check the settings.\n");
+		fflush(stderr);
 	}
 
 	for (;;)

@@ -2,8 +2,10 @@
 window.QingchangRentalPage=(()=>{
  const M=window.QingchangRentalModel;
  const D=window.qingchangDomain;
+ const A=window.QingchangAccountingLedger;
  const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const money=n=>`¥${(Number(n)||0).toFixed(2)}`;
+ const priceWithUnit=(value,unit)=>unit==='game'?`${Number(value)||0} 哈夫币`:`¥${(Number(value)||0).toFixed(2)}`;
  const date=v=>v||'未记录';
  const platformText=lease=>[lease.platform||'未填平台',lease.region||'未填区服'].join(' / ');
  const sourceText=lease=>lease.source||'未记录';
@@ -32,20 +34,82 @@ window.QingchangRentalPage=(()=>{
    const missing=!String(lease.password??'');
    const expired=status.expired||M.isExpired(lease);
    const order=status.order;
-   return `<tr class="${options.selectedId===lease.id?'is-selected':''}" data-act="rental-show" data-id="${esc(lease.id)}"><td><b class="rental-name">${esc(M.displayName(lease))}</b>${missing?'<small class="rental-warning">登录资料还没填完</small>':''}</td><td><span class="rental-mask">${esc(M.maskAccount(lease.loginAccount))}</span></td><td>${esc(platformText(lease))}</td><td>${esc(sourceText(lease))}</td><td><div class="rental-status">${statusPill(status)}${expired?'<small class="rental-warning">已到期</small>':''}</div></td><td>${order?`<button class="rental-order-link" data-act="rental-open-order" data-order="${esc(order.id)}" title="打开正在使用这个账号的订单">${esc(order.name||'未命名订单')}</button>`:'—'}</td><td class="${expired?'is-expired':''}">${esc(date(lease.expiresAt))}</td><td><div class="table-action">${status.key==='in-use'?`<button class="btn sm" data-act="rental-open-order" data-order="${esc(order.id)}">查看订单</button>`:status.selectable?`<button class="btn sm primary" data-act="rental-use" data-id="${esc(lease.id)}">用于订单</button>`:`<button class="btn sm" data-act="rental-show" data-id="${esc(lease.id)}">查看</button>`}</div></td></tr>`;
+    return `<tr class="${options.selectedId===lease.id?'is-selected':''}" data-rental-row="${esc(lease.id)}" data-act="rental-show" data-id="${esc(lease.id)}"><td><b class="rental-name">${esc(M.displayName(lease))}</b>${missing?'<small class="rental-warning">登录资料还没填完</small>':''}</td><td><span class="rental-mask">${esc(M.maskAccount(lease.loginAccount))}</span></td><td>${esc(platformText(lease))}</td><td>${esc(sourceText(lease))}</td><td><div class="rental-status">${statusPill(status)}${expired?'<small class="rental-warning">已到期</small>':''}</div></td><td>${order?`<button class="rental-order-link" data-act="rental-open-order" data-order="${esc(order.id)}" title="打开正在使用这个账号的订单">${esc(order.name||'未命名订单')}</button>`:'—'}</td><td class="${expired?'is-expired':''}">${esc(date(lease.expiresAt))}</td><td><div class="table-action">${status.key==='in-use'?`<button class="btn sm" data-act="rental-open-order" data-order="${esc(order.id)}">查看订单</button>`:status.selectable?`<button class="btn sm primary" data-act="rental-use" data-id="${esc(lease.id)}">用于订单</button>`:`<button class="btn sm" data-act="rental-show" data-id="${esc(lease.id)}">查看</button>`}</div></td></tr>`;
   }).join('')}</tbody></table></div>`;
  }
- function usageRows(state,lease){
-  return M.usageRecords(state,lease).map(({order,segment},index)=>{
-   const cost=D.segmentCost(segment,order),asset=Object.hasOwn(order,'billingBasis')&&order.billingBasis==='asset';
-   return `<article class="rental-usage-row"><div class="rental-usage-head"><b>第 ${index+1} 段 · ${esc(order.name||'未命名订单')}</b>${statusPill({label:order.status,pill:order.status==='进行中'?'blue':order.status==='待结算'?'orange':order.status==='已完成'?'green':''})}</div><p>${segment.useStartedAt?`${esc(new Date(segment.useStartedAt).toLocaleString('zh-CN',{hour12:false}))}`:'开始时间未记录'}${segment.useEndedAt?` → ${esc(new Date(segment.useEndedAt).toLocaleString('zh-CN',{hour12:false}))}`:segment.useStartedAt?' · 仍在用':''}</p><p>${asset?`总资产 ${esc(segment.startTotal||'待填')} → ${esc(segment.endTotal||'待填')}`:`${esc(segment.startBalance||'待填')} → ${esc(segment.endBalance||'待填')}`} · 1 元兑换 ${esc(D.ratioToWan(segment.coinPerYuan)||'待填')} 万 · 本段 ${money(cost.total)}</p><button class="btn sm" data-act="rental-open-order" data-order="${esc(order.id)}">打开订单</button></article>`;
-  }).join('');
- }
+  function clock(value){
+   if(!value)return '';
+   const date=new Date(value);
+   return Number.isNaN(date.getTime())?'':date.toLocaleString('zh-CN',{hour12:false});
+  }
+  function orderRange(order){
+   const starts=(order.segments||[]).map(segment=>segment.useStartedAt||segment.startedAt||'').filter(Boolean).sort();
+   const ends=(order.segments||[]).map(segment=>segment.useEndedAt||segment.endedAt||'').filter(Boolean).sort();
+   const start=clock(starts[0]||order.createdAt);
+   const end=clock(ends.at(-1)||order.completedAt);
+   return `${start||'开始时间未记录'}${end?` → ${end}`:start?' · 仍在用':''}`;
+  }
+  function segmentDetail(segment,order,index){
+   const cost=D.segmentCost(segment,order);
+   const asset=Object.hasOwn(order,'billingBasis')&&order.billingBasis==='asset';
+   return `<div class="rental-usage-segment">
+    <div><b>第 ${index+1} 段</b><small>${asset?`总资产 ${esc(segment.startTotal||'待填')} → ${esc(segment.endTotal||'待填')}`:`${esc(segment.startBalance||'待填')} → ${esc(segment.endBalance||'待填')}`} · 1 元兑换 ${esc(D.ratioToWan(segment.coinPerYuan)||'待填')} 万</small><small>${esc(orderRange({...order,segments:[segment]}))}</small></div>
+    <strong>${money(cost.total)}</strong>
+   </div>`;
+  }
+  function summaryOrders(state,lease){
+   const summary=A?.leaseSummary?.(state,lease.id);
+   if(!summary)return '';
+   if(!summary.orders.length)return '<p class="metric-note">这段租期还没有关联订单。</p>';
+   return `<div class="rental-order-list">${summary.orders.map(order=>{
+    const sourceOrder=(state.orders||[]).find(item=>item.id===order.orderId)||{...order};
+    const allocated=order.allocation==='assigned';
+    const incomeText=allocated?money(order.attributedIncome):'跨号订单，收入未分配';
+    const rawText=!allocated&&order.income?`<small class="rental-warning">跨号订单，整单 ${money(order.income)} 未分配到本号；可在总账点“分配收入”。</small>`:'';
+    const costText=order.costLabel==='还号统一结'?'还号统一结':order.cost==null?order.costLabel||'待核对':money(order.cost);
+    const segmentMarkup=order.segments.length>1?`<details class="rental-order-segments"><summary>展开 ${order.segments.length} 段使用明细</summary><div class="rental-usage-segments">${(order.segments||[]).map((segment,index)=>order.sourceKind==='quick'
+      ?`<div class="rental-usage-segment"><div><b>第 ${index+1} 段</b><small>${esc(segment.accountLabel||'快速账账号')}</small><small>${esc(orderRange({...order,segments:[segment]}))}</small></div><strong>${money(order.attributedIncome)}</strong></div>`
+      :segmentDetail(segment,sourceOrder,index)).join('')}</div></details>`:'';
+    const action=order.sourceKind==='quick'
+      ?`<button class="btn sm" data-act="quick-edit" data-id="${esc(order.entryId||'')}">编辑快速账</button>`
+      :`<button class="btn sm" data-act="rental-open-order" data-order="${esc(order.orderId)}">打开原单</button>`;
+    return `<article class="rental-accounting-order">
+      <div class="rental-order-main"><div><b>${esc(order.name)}</b><small>${esc(orderRange(order))}</small></div>${statusPill({label:order.sourceKind==='quick'?'快速记账':order.status,pill:order.sourceKind==='quick'?'green':order.status==='进行中'?'blue':order.status==='待结算'?'orange':order.status==='已完成'?'green':''})}</div>
+      <div class="rental-order-money"><div><span>本号收入</span><b>${incomeText}</b>${rawText}</div><div><span>本号成本</span><b>${esc(costText)}</b></div><div class="rental-order-action">${action}</div></div>
+      ${segmentMarkup}
+    </article>`;
+   }).join('')}</div>`;
+  }
+  function accountingPanel(state,lease){
+   const summary=A?.leaseSummary?.(state,lease.id);
+   if(!summary)return '';
+   const settlement=summary.settlement;
+   const whole=A.settlementMode(lease)==='whole';
+   const settlementLabel=settlement
+    ? `${settlement.status==='confirmed'?'已入账':'待核对'} ${settlement.accountingDate||''}`.trim()
+    : whole?'还有号钱待结':'按单结，费用随订单入账';
+   return `<section class="account-detail-section rental-accounting-section" aria-label="租期账目">
+    <div class="rental-accounting-head"><div><h3>本次租用收益</h3><p>一个订单只计一笔整单收入；同一订单在这个号上用了多段时会合并显示。</p></div><span class="pill ${whole&&!settlement?'orange':'green'}">${esc(A.settlementMode(lease)==='whole'?'还号统一结':'按单结')}</span></div>
+    <div class="rental-accounting-metrics">
+     <div><span>接单数</span><b>${summary.orderCount} 单</b><small>${summary.confirmedOrderCount} 单已确认</small></div>
+     <div><span>确认收入</span><b>${money(summary.income)}</b><small>${summary.unallocatedCount?`${summary.unallocatedCount} 单跨号收入未分配`:'按本号归属'}</small></div>
+     <div><span>已入账号钱</span><b>${money(summary.cost)}</b><small>${summary.independentCost?`整期/按单 ${money(summary.settledCost)} + 独立号钱 ${money(summary.independentCost)}`:`${esc(settlementLabel)}`}</small></div>
+     <div><span>扣除号钱后收益</span><b class="${summary.profit<0?'is-negative':''}">${money(summary.profit)}</b><small>${summary.pendingWhole?'待结费用未当作 0':'汇总已确认记录'}</small></div>
+    </div>
+    ${whole?`<div class="rental-settlement-bar"${settlement?` data-rental-settlement-record="${esc(settlement.id)}"`:''}><div><b>${settlement?'整期结算已保存':'还号时录结束数据并结一次'}</b><small>${esc(settlementLabel)}${settlement?.estimatedAmount!=null&&settlement?.amount!=null&&Number(settlement.amount)!==Number(settlement.estimatedAmount)?` · 估算 ${money(settlement.estimatedAmount)}，实付 ${money(settlement.amount)}`:''}</small></div><div class="actions"><button class="btn sm ${settlement?'':'primary'}" data-act="rental-settlement-edit" data-id="${esc(lease.id)}" data-settlement="${esc(settlement?.id||'')}">${settlement?'查看 / 更正':'去整期结算'}</button>${settlement?`<button class="btn sm danger" data-act="rental-settlement-delete" data-id="${esc(settlement.id)}">删除结算</button>`:''}</div></div>`:`<p class="workflow-note">本次租用按单结：订单确认时已经记录号钱，还号只登记归还，不会再扣一次。</p>`}
+     ${summary.independentExpenses.length?`<section class="rental-independent-costs"><div><h4>独立号钱</h4><p>这些是整期结算以外的补付或附加费用，单独计入本租期，不写入正式按单号钱。</p></div><div class="rental-independent-list">${summary.independentExpenses.map(expense=>`<article data-accounting-expense="${esc(expense.id)}"><div><b>${esc(expense.note||'独立号钱支出')}</b><small>${esc(expense.accountingDate||'')}</small></div><strong>${money(expense.amount)}</strong><div class="actions"><button class="btn sm" data-act="accounting-expense-edit" data-id="${esc(expense.id)}">更正</button><button class="btn sm danger" data-act="accounting-expense-delete" data-id="${esc(expense.id)}">删除</button></div></article>`).join('')}</div></section>`:''}
+    <h4>订单明细</h4>${summaryOrders(state,lease)}
+   </section>`;
+  }
+  function usageRows(state,lease){
+   return M.usageRecords(state,lease).map(({order,segment},index)=>segmentDetail(segment,order,index)).join('');
+  }
  function detail(state,lease,options={}){
   if(!lease)return '';
   const status=M.status(state,lease);
-  const records=M.usageRecords(state,lease);
-  const used=records.length>0;
+   const records=M.usageRecords(state,lease);
+   const summary=A?.leaseSummary?.(state,lease.id);
+   const used=records.length>0;
   const archive=used||isReferenced(state,lease);
   const missing=!String(lease.password??'');
   return `<aside class="account-inspector rental-inspector" aria-label="租号资料" data-record-context="${esc(lease.id)}"><header><span>租号资料</span><button class="btn quiet sm" data-act="rental-close-detail" aria-label="关闭租号详情">×</button></header><div class="account-inspector-body"><div class="account-detail-owner"><i>${esc(Array.from(M.displayName(lease)).at(-1)||'号')}</i><div><h2 tabindex="-1" data-rental-detail-title>${esc(M.displayName(lease))}</h2><p>${statusPill(status)} · ${esc(platformText(lease))}</p></div></div>
@@ -53,9 +117,10 @@ window.QingchangRentalPage=(()=>{
    <div class="account-secret"><label for="rental-detail-account">账号</label><input id="rental-detail-account" type="password" readonly value="${esc(lease.loginAccount||'')}" autocomplete="off"><button class="btn sm" data-act="rental-reveal" data-target="rental-detail-account" aria-label="显示登录账号">显示</button><button class="btn sm" data-act="rental-copy" data-id="${esc(lease.id)}" data-kind="account" aria-label="复制登录账号">复制</button></div>
    <div class="account-secret"><label for="rental-detail-password">密码</label><input id="rental-detail-password" type="password" readonly value="${esc(lease.password||'')}" placeholder="未填写密码" autocomplete="off"><button class="btn sm" data-act="rental-reveal" data-target="rental-detail-password" aria-label="显示账号密码" ${missing?'disabled':''}>显示</button><button class="btn sm" data-act="rental-copy" data-id="${esc(lease.id)}" data-kind="password" aria-label="复制账号密码" ${missing?'disabled':''}>复制</button></div>
    <section class="account-detail-section"><h3>租用信息</h3><div class="account-detail-fields"><div><span>租号来源</span><b>${esc(sourceText(lease))}</b></div><div><span>租用时间</span><b>${esc(date(lease.rentedAt))}</b></div><div><span>到期时间</span><b class="${M.isExpired(lease)?'is-expired':''}">${esc(date(lease.expiresAt))}${M.isExpired(lease)?' · 已到期':''}</b></div><div><span>当前订单</span><b>${status.order?`<button class="rental-order-link" data-act="rental-open-order" data-order="${esc(status.order.id)}">${esc(status.order.name||'未命名订单')}</button>`:'—'}</b></div><div><span>备注</span><b>${esc(lease.note||'—')}</b></div></div></section>
-   <section class="account-detail-section"><h3>默认计费</h3><div class="account-detail-fields"><div><span>哈夫币比例</span><b>${lease.defaultCoinPerYuan?`1 元兑换 ${esc(D.ratioToWan(lease.defaultCoinPerYuan))} 万`:'未记录'}</b></div><div><span>六套默认单价（元）</span><b>${lease.defaultSuitPrice===''||lease.defaultSuitPrice==null?'未记录':money(lease.defaultSuitPrice)}</b></div><div><span>AWM 子弹默认单价（元）</span><b>${lease.defaultAmmoPrice===''||lease.defaultAmmoPrice==null?'未记录':money(lease.defaultAmmoPrice)}</b></div></div><p class="metric-note">默认单价按人民币保存，只是下一次使用的预填值；游戏内展示价不是实际租金，修改默认值不会改变已经开始或已结算的记录。</p></section>
-   <section class="account-detail-section"><h3>使用记录 · ${records.length} 段</h3>${records.length?usageRows(state,lease):'<p class="metric-note">还没有用于订单；选中后开始订单才会生成消耗记录。</p>'}</section>
-   <div class="rental-detail-actions">${status.selectable?`<button class="btn sm primary" data-act="rental-use" data-id="${esc(lease.id)}">用于订单</button>`:status.key==='in-use'?`<button class="btn sm primary" data-act="rental-open-order" data-order="${esc(status.order.id)}">查看当前订单</button>`:''}<button class="btn sm" data-act="rental-edit" data-id="${esc(lease.id)}">编辑资料</button>${status.key==='returned'?`<button class="btn sm" data-act="rental-unreturn" data-id="${esc(lease.id)}">撤销归还</button>`:''}${status.key==='archived'?`<button class="btn sm" data-act="rental-unreturn" data-id="${esc(lease.id)}">恢复资料</button>`:''}${['available','in-use'].includes(status.key)?`<button class="btn sm" data-act="rental-return" data-id="${esc(lease.id)}" ${status.key==='in-use'?'disabled title="请先换号或结束订单"':''}>登记归还</button>`:''}${lease.password?`<button class="btn sm" data-act="rental-clear-password" data-id="${esc(lease.id)}">清除密码</button>`:''}${status.key!=='archived'?`<button class="btn sm ${archive?'':'danger'}" data-act="rental-archive" data-id="${esc(lease.id)}" ${status.key==='in-use'?'disabled title="请先换号或结束订单"':''}>${archive?'归档':'删除'}</button>`:''}</div><p class="metric-note rental-detail-footnote">${archive?'有使用记录或被订单引用的账号默认归档，不删除历史账目。':'未被使用、未被订单引用的误录资料可以直接删除。'} 列表、结算页和普通报表都不展示密码。</p></div></aside>`;
+    <section class="account-detail-section"><h3>默认计费</h3><div class="account-detail-fields"><div><span>哈夫币比例</span><b>${lease.defaultCoinPerYuan?`1 元兑换 ${esc(D.ratioToWan(lease.defaultCoinPerYuan))} 万`:'未记录'}</b></div><div><span>六套默认单价</span><b>${lease.defaultSuitPrice===''||lease.defaultSuitPrice==null?'未记录':`${priceWithUnit(lease.defaultSuitPrice,lease.defaultSuitPriceUnit)} / 套`}</b></div><div><span>六头默认单价</span><b>${lease.defaultHelmetPrice===''||lease.defaultHelmetPrice==null?'未记录':`${priceWithUnit(lease.defaultHelmetPrice,lease.defaultHelmetPriceUnit)} / 顶`}</b></div><div><span>六甲默认单价</span><b>${lease.defaultArmorPrice===''||lease.defaultArmorPrice==null?'未记录':`${priceWithUnit(lease.defaultArmorPrice,lease.defaultArmorPriceUnit)} / 件`}</b></div><div><span>AWM 子弹默认单价</span><b>${lease.defaultAmmoPrice===''||lease.defaultAmmoPrice==null?'未记录':`${priceWithUnit(lease.defaultAmmoPrice,lease.defaultAmmoPriceUnit)} / 发`}</b></div><div><span>默认结算</span><b>${A?.settlementMode?.(lease)==='whole'?'还号统一结':'按单结'}</b></div></div><p class="metric-note">单价单位按租号资料保存，只是下一次使用的预填值；游戏内展示价不是实际租金，修改默认值不会改变已经开始或已结算的记录。</p></section>
+    ${accountingPanel(state,lease)}
+    <section class="account-detail-section"><h3>原始使用记录 · ${records.length} 段</h3>${records.length?`<div class="rental-usage-segments">${usageRows(state,lease)}</div>`:'<p class="metric-note">还没有用于订单；选中后开始订单才会生成消耗记录。</p>'}</section>
+    <div class="rental-detail-actions">${status.selectable?`<button class="btn sm primary" data-act="rental-use" data-id="${esc(lease.id)}">用于订单</button>`:status.key==='in-use'?`<button class="btn sm primary" data-act="rental-open-order" data-order="${esc(status.order.id)}">查看当前订单</button>`:''}<button class="btn sm" data-act="rental-edit" data-id="${esc(lease.id)}">编辑资料</button>${status.key==='returned'?`<button class="btn sm" data-act="rental-unreturn" data-id="${esc(lease.id)}">撤销归还</button>`:''}${status.key==='archived'?`<button class="btn sm" data-act="rental-unreturn" data-id="${esc(lease.id)}">恢复资料</button>`:''}${['available','in-use'].includes(status.key)?`<button class="btn sm" data-act="rental-return" data-id="${esc(lease.id)}" ${status.key==='in-use'?'disabled title="请先换号或结束订单"':''}>${summary?.pendingWhole?'还号统一结':'登记归还'}</button>`:''}${lease.password?`<button class="btn sm" data-act="rental-clear-password" data-id="${esc(lease.id)}">清除密码</button>`:''}${status.key!=='archived'?`<button class="btn sm ${archive?'':'danger'}" data-act="rental-archive" data-id="${esc(lease.id)}" ${status.key==='in-use'?'disabled title="请先换号或结束订单"':''}>${archive?'归档':'删除'}</button>`:''}</div><p class="metric-note rental-detail-footnote">${archive?'有使用记录或被订单引用的账号默认归档，不删除历史账目。':'未被使用、未被订单引用的误录资料可以直接删除。'} 列表、结算页和普通报表都不展示密码。</p></div></aside>`;
  }
  function render(state,{search='',filter='all',selectedId=''}={}){
   const all=state.rentalLeases||[];
@@ -86,7 +151,7 @@ window.QingchangRentalPage=(()=>{
   if(!lease)return '';
   const status=M.status(state,lease);
   const records=M.usageRecords(state,lease);
-  return `<div class="rental-preview"><div class="notice">账目页只显示脱敏资料，不展开密码。需要登录信息时请到租号管理查看。</div><div class="account-detail-owner"><i>${esc(Array.from(M.displayName(lease)).at(-1)||'号')}</i><div><h2>${esc(M.displayName(lease))}</h2><p>${statusPill(status)} · ${esc(platformText(lease))}</p></div></div><section class="account-detail-section"><h3>租用信息</h3><div class="account-detail-fields"><div><span>登录账号</span><b>${esc(M.maskAccount(lease.loginAccount))}</b></div><div><span>租号来源</span><b>${esc(sourceText(lease))}</b></div><div><span>租用时间</span><b>${esc(date(lease.rentedAt))}</b></div><div><span>到期时间</span><b>${esc(date(lease.expiresAt))}</b></div><div><span>密码</span><b>${lease.password?'已保存（不在账目页展示）':'未记录'}</b></div></div></section><section class="account-detail-section"><h3>默认计费</h3><div class="account-detail-fields"><div><span>哈夫币比例</span><b>${lease.defaultCoinPerYuan?`1 元兑换 ${esc(D.ratioToWan(lease.defaultCoinPerYuan))} 万`:'未记录'}</b></div><div><span>六套单价</span><b>${lease.defaultSuitPrice===''||lease.defaultSuitPrice==null?'未记录':money(lease.defaultSuitPrice)}</b></div><div><span>AWM 子弹单价</span><b>${lease.defaultAmmoPrice===''||lease.defaultAmmoPrice==null?'未记录':money(lease.defaultAmmoPrice)}</b></div></div></section><section class="account-detail-section"><h3>使用记录 · ${records.length} 段</h3>${records.length?usageRows(state,lease):'<p class="metric-note">还没有使用记录。</p>'}</section>${fromOrderId?`<div class="rental-preview-actions"><button class="btn" data-act="rental-open-order" data-order="${esc(fromOrderId)}">回到订单核对</button></div>`:''}</div>`;
+   return `<div class="rental-preview"><div class="notice">账目页只显示脱敏资料，不展开密码。需要登录信息时请到租号管理查看。</div><div class="account-detail-owner"><i>${esc(Array.from(M.displayName(lease)).at(-1)||'号')}</i><div><h2>${esc(M.displayName(lease))}</h2><p>${statusPill(status)} · ${esc(platformText(lease))}</p></div></div><section class="account-detail-section"><h3>租用信息</h3><div class="account-detail-fields"><div><span>登录账号</span><b>${esc(M.maskAccount(lease.loginAccount))}</b></div><div><span>租号来源</span><b>${esc(sourceText(lease))}</b></div><div><span>租用时间</span><b>${esc(date(lease.rentedAt))}</b></div><div><span>到期时间</span><b>${esc(date(lease.expiresAt))}</b></div><div><span>密码</span><b>${lease.password?'已保存（不在账目页展示）':'未记录'}</b></div></div></section><section class="account-detail-section"><h3>默认计费</h3><div class="account-detail-fields"><div><span>哈夫币比例</span><b>${lease.defaultCoinPerYuan?`1 元兑换 ${esc(D.ratioToWan(lease.defaultCoinPerYuan))} 万`:'未记录'}</b></div><div><span>六套单价</span><b>${lease.defaultSuitPrice===''||lease.defaultSuitPrice==null?'未记录':priceWithUnit(lease.defaultSuitPrice,lease.defaultSuitPriceUnit)}</b></div><div><span>六头 / 六甲</span><b>${lease.defaultHelmetPrice===''||lease.defaultHelmetPrice==null?'未记录':priceWithUnit(lease.defaultHelmetPrice,lease.defaultHelmetPriceUnit)} / ${lease.defaultArmorPrice===''||lease.defaultArmorPrice==null?'未记录':priceWithUnit(lease.defaultArmorPrice,lease.defaultArmorPriceUnit)}</b></div><div><span>AWM 子弹单价</span><b>${lease.defaultAmmoPrice===''||lease.defaultAmmoPrice==null?'未记录':priceWithUnit(lease.defaultAmmoPrice,lease.defaultAmmoPriceUnit)}</b></div></div></section>${accountingPanel(state,lease)}<section class="account-detail-section"><h3>原始使用记录 · ${records.length} 段</h3>${records.length?`<div class="rental-usage-segments">${usageRows(state,lease)}</div>`:'<p class="metric-note">还没有使用记录。</p>'}</section>${fromOrderId?`<div class="rental-preview-actions"><button class="btn" data-act="rental-open-order" data-order="${esc(fromOrderId)}">回到订单核对</button></div>`:''}</div>`;
  }
  return {render,detail,leasePreview,usageSummaryForOrder,filtered,counts};
 })();

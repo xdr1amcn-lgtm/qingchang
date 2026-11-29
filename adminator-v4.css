@@ -166,29 +166,6 @@ body {
 }
 
 /* ============ ANIMATIONS — 2026 ============ */
-@keyframes rise-in {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-@keyframes bar-in {
-  from {
-    transform: scaleX(0);
-  }
-  to {
-    transform: scaleX(1);
-  }
-}
-@keyframes draw {
-  to {
-    stroke-dashoffset: 0;
-  }
-}
 @keyframes fade-in {
   to {
     opacity: 1;
@@ -367,7 +344,6 @@ body {
   margin-left: 20px;
   padding-left: 14px;
   position: relative;
-  transition: max-height 280ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .nav-submenu::before {
@@ -495,7 +471,6 @@ body {
   position: fixed;
   inset: 0;
   background: rgba(15, 23, 42, 0.5);
-  backdrop-filter: blur(2px);
   z-index: 90;
   opacity: 0;
   visibility: hidden;
@@ -557,7 +532,7 @@ body.has-drawer-open .drawer-backdrop {
   background: var(--bg-card);
   color: var(--t-light);
   font-size: 13px;
-  transition: all 200ms ease;
+  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease, opacity 180ms ease, transform 180ms ease;
   min-width: 220px;
 }
 
@@ -937,7 +912,6 @@ body.has-drawer-open .drawer-backdrop {
   align-items: flex-end;
   gap: 32px;
   margin-bottom: 28px;
-  animation: rise-in 600ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
 }
 
 .hero-text .eyebrow {
@@ -986,7 +960,7 @@ body.has-drawer-open .drawer-backdrop {
   border-radius: 8px;
   font-size: 13px;
   font-weight: 600;
-  transition: all 180ms ease;
+  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease, opacity 180ms ease, transform 180ms ease;
   border: 1px solid transparent;
   white-space: nowrap;
 }
@@ -1092,8 +1066,6 @@ body.has-drawer-open .drawer-backdrop {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
   gap: 20px;
-  animation: rise-in 600ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
-  animation-delay: 260ms;
 }
 
 .grid > * {
@@ -1430,7 +1402,7 @@ body.has-drawer-open .drawer-backdrop {
   display: grid;
   place-items: center;
   flex-shrink: 0;
-  transition: all 160ms;
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease, opacity 160ms ease, transform 160ms ease;
   background: var(--bg-card);
 }
 
@@ -1883,7 +1855,6 @@ body.has-drawer-open .drawer-backdrop {
   background: var(--primary);
   border-radius: 999px;
   transform-origin: left;
-  animation: bar-in 900ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
 }
 
 .progress-fill.success {
@@ -2001,7 +1972,6 @@ body.has-drawer-open .drawer-backdrop {
 
 .tab-panel.is-active {
   display: block;
-  animation: rise-in 320ms ease both;
 }
 
 /* ---- Accordion ---- */
@@ -2057,7 +2027,6 @@ body.has-drawer-open .drawer-backdrop {
 .accordion-body {
   max-height: 0;
   overflow: hidden;
-  transition: max-height 320ms cubic-bezier(0.4, 0, 0.2, 1);
   font-size: 13px;
   color: var(--t-muted);
   line-height: 1.6;
@@ -2527,7 +2496,6 @@ body.has-drawer-open .drawer-backdrop {
   max-width: 540px;
   width: 100%;
   text-align: center;
-  animation: rise-in 600ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
 }
 
 @media (max-width: 600px) {
@@ -2615,7 +2583,6 @@ body.has-drawer-open .drawer-backdrop {
   overflow: hidden;
   height: calc(100vh - 220px);
   min-height: 560px;
-  animation: rise-in 600ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
 }
 
 /* Responsive overrides for chat live in _responsive.scss so they win over
@@ -3479,7 +3446,6 @@ body.has-drawer-open .drawer-backdrop {
   border-radius: 14px;
   padding: 22px 22px 20px;
   box-shadow: var(--shadow-card);
-  animation: rise-in 600ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
   position: relative;
   overflow: hidden;
   min-width: 0;
@@ -3786,7 +3752,6 @@ body.has-drawer-open .drawer-backdrop {
   height: 100%;
   border-radius: 99px;
   transform-origin: left;
-  animation: bar-in 900ms cubic-bezier(0.2, 0.7, 0.2, 1) 300ms both;
 }
 
 .sv-divider {
@@ -3908,7 +3873,6 @@ body.has-drawer-open .drawer-backdrop {
   stroke-linejoin: round;
   stroke-dasharray: 2400;
   stroke-dashoffset: 2400;
-  animation: draw 1400ms cubic-bezier(0.55, 0.15, 0.2, 1) 400ms forwards;
 }
 
 .chart-svg .dot-peak {
@@ -3986,7 +3950,7 @@ body.has-drawer-open .drawer-backdrop {
   border-radius: 6px;
   cursor: pointer;
   position: relative;
-  transition: all 160ms ease;
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease, opacity 160ms ease, transform 160ms ease;
   background: transparent;
 }
 
@@ -4452,7 +4416,6 @@ body.has-drawer-open .drawer-backdrop {
   align-items: flex-end;
   gap: 24px;
   margin-bottom: 20px;
-  animation: rise-in 600ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
 }
 
 .mail-hero .hero-title {
@@ -4475,8 +4438,6 @@ body.has-drawer-open .drawer-backdrop {
   overflow: hidden;
   height: calc(100vh - 240px);
   min-height: 560px;
-  animation: rise-in 600ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
-  animation-delay: 80ms;
 }
 
 /* ---- Folder rail ---- */
@@ -4644,7 +4605,6 @@ body.has-drawer-open .drawer-backdrop {
   height: 100%;
   background: linear-gradient(90deg, var(--primary), var(--purple));
   border-radius: 99px;
-  animation: bar-in 900ms cubic-bezier(0.2, 0.7, 0.2, 1) 300ms both;
   transform-origin: left;
 }
 
@@ -5447,8 +5407,6 @@ body.has-drawer-open .drawer-backdrop {
   display: grid;
   grid-template-columns: 280px minmax(0, 1fr);
   gap: 20px;
-  animation: rise-in 600ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
-  animation-delay: 80ms;
 }
 
 /* ---- Left rail ---- */
@@ -6183,7 +6141,6 @@ body.has-drawer-open .drawer-backdrop {
   position: fixed;
   inset: 0;
   background: rgba(15, 23, 42, 0.55);
-  backdrop-filter: blur(4px);
   z-index: 200;
   display: none;
   align-items: flex-start;
@@ -6571,7 +6528,6 @@ body.has-palette-open .palette-backdrop {
     opacity: 1;
     visibility: visible;
     max-height: 0;
-    transition: max-height 280ms cubic-bezier(0.4, 0, 0.2, 1);
   }
   .nav-submenu::before {
     display: block;

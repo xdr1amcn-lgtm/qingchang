@@ -20,6 +20,24 @@ function showSaveStatus(status){
  if(savePhase==='saved')saveStatusTimer=setTimeout(()=>{bar.classList.add('is-idle');bar.replaceChildren();},2400);
 }
 function initializeSaving(){api.onCloseBlocked?.(message=>toast(message,true));let mayUnload=false;window.close=()=>api.requestClose?.();window.addEventListener('beforeunload',event=>{if(mayUnload)return;const draft=orderCorrection||accountModal&&!['account-detail','setup-guide'].includes(accountModal.kind);if(!saveController?.status().dirty&&!commitBusy&&!modalSaving&&!orderScreenshotPending&&!draft)return;event.preventDefault();event.returnValue=false;if(commitBusy||modalSaving||orderScreenshotPending||draft){toast('请先完成或取消当前编辑，再刷新页面',true);return;}flushSave().then(()=>toast('修改已保存，可以再次刷新页面')).catch(()=>{});});saveController=QingchangSave.create({write:api.save,getState:()=>state,onStatus:showSaveStatus});showSaveStatus({phase:'saved'});api.onPrepareClose?.(async(action)=>{if(quickCaptureBusy){api.closeReady(false);toast('正在保存或识别快速记账截图，请完成后再关闭',true);return;}if(commitBusy||modalSaving||orderScreenshotPending){api.closeReady(false);toast('正在保存或识别截图，请完成或取消后再关闭',true);return;}if(action!=='tray'&&(orderCorrection||accountModal&&!['account-detail','setup-guide'].includes(accountModal.kind))){const accepted=await window.QingchangDialogs.confirm({title:'退出轻场？',message:'当前编辑还没有确认。继续退出会放弃这次未确认的内容。',confirmLabel:'放弃修改并退出',cancelLabel:'继续编辑',danger:true});if(!accepted){api.closeReady(false);return;}}document.activeElement?.blur();try{await flushSave();if(action!=='tray')mayUnload=true;api.closeReady(true);}catch(_){api.closeReady(false);toast('修改尚未保存，请重试保存后再关闭',true);}});}
+function initializeUpdaterSaveBarrier(){
+ api.onUpdaterPrepareInstall?.(async request=>{
+  const requestId=String(request?.requestId||'');
+  if(!requestId)return;
+  try{
+   if(quickCaptureBusy)throw Error('正在保存或识别快速记账截图，请完成后再更新');
+   if(commitBusy||modalSaving||orderScreenshotPending)throw Error('正在保存或识别内容，请完成后再更新');
+   if(orderCorrection||accountModal&&!['account-detail','setup-guide'].includes(accountModal.kind))throw Error('当前编辑还没有确认，请先完成或取消后再更新');
+   document.activeElement?.blur();
+   await flushSave();
+   api.updaterInstallReady(requestId,true);
+  }catch(error){
+   const message=String(error?.message||'数据尚未保存，已取消更新');
+   api.updaterInstallReady(requestId,false,message);
+   toast(message,true);
+  }
+ });
+}
 function saveNow(){saveController.mark();return flushSave();}
 function flushSave(){return saveController?saveController.flush():api.save(state);}
 async function commitState(next){if(commitBusy)throw Error('正在保存，请稍候');commitBusy=true;appRoot.inert=true;try{const result=await saveController.commit(next);state=result?.data||next;if(result?.shortcuts)shortcutState=result.shortcuts;if(result?.autoCleanup&&typeof storageStatus!=='undefined')refreshStorageStatus().catch(()=>{});return result;}finally{commitBusy=false;appRoot.inert=false;}}
@@ -40,12 +58,8 @@ function renderReleaseUX(){
    }
   }
  }
- if(page==='welcome'||page==='escort-home'||page==='streamer-home'){
-  if(state.accounts.some(a=>a.sample)||state.orders.some(o=>o.sample)){const host=document.querySelector('.q-content')||appRoot;host.insertAdjacentHTML('afterbegin','<div class="notice demo-banner">当前包含演示记录，演示订单不计入真实净收入。<button class="btn sm" data-act="finish-demo">结束演示，开始正式使用</button></div>');}
- }
 }
 async function releaseAction(act){
- if(act==='finish-demo'){const accepted=await window.QingchangDialogs.confirm({title:'结束演示？',message:'只会移除带演示标记的账号和订单，你创建的真实记录与设置会保留。',confirmLabel:'结束演示',cancelLabel:'继续查看',danger:true});if(!accepted)return true;await commitState(QingchangSettlement.removeDemo(state));activeOrder='';render();toast('已结束演示，可以开始正式记录');return true;}
  if(act==='begin-correction'){const order=activeOrderObj();orderCorrection={id:order.id,before:structuredClone(order),draft:structuredClone(order),reason:''};settlementErrors=[];settlementFocus={orderId:order.id,step:3};orderEditingRecord=true;render();document.getElementById('settlement-records')?.scrollIntoView({block:'start'});return true;}
  if(act==='cancel-correction'){orderCorrection=null;settlementErrors=[];render();return true;}
  if(act==='confirm-correction'){if(!orderCorrection)return true;const {before,draft,reason}=orderCorrection;if(!String(reason||'').trim()){const node=document.getElementById('correction-reason');node?.scrollIntoView({block:'center'});node?.focus();toast('请填写更正原因',true);return true;}if(orderScreenshotPending){toast('截图正在识别，请稍后保存更正',true);return true;}if(!validateSettlement(draft))return true;const updated=QingchangSettlement.correction(before,draft,reason,safeNow());const next={...state,orders:state.orders.map(o=>o.id===updated.id?updated:o)};await commitState(next);orderCorrection=null;settlementErrors=[];render();toast('更正已保存，原结算与修改记录均已保留');return true;}

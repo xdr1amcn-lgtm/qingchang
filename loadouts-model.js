@@ -240,6 +240,21 @@
     return { ok: state.loadouts.codes.length !== before };
   }
 
+  function restoreCode(state, record, index = Infinity) {
+    migrate(state);
+    if (!record?.id || !text(record.code) || !weaponById(state, record.weaponId)) {
+      return { ok: false, error: '这条改枪码无法恢复' };
+    }
+    if (state.loadouts.codes.some((item) => item?.id === record.id)) {
+      return { ok: false, error: '这条改枪码已经在列表里' };
+    }
+    const position = Number.isFinite(Number(index))
+      ? Math.max(0, Math.min(state.loadouts.codes.length, Number(index)))
+      : state.loadouts.codes.length;
+    state.loadouts.codes.splice(position, 0, structuredClone(record));
+    return { ok: true, index: position, record: state.loadouts.codes[position] };
+  }
+
   function codeCount(state) {
     return (state?.loadouts?.codes || []).filter((code) => text(code?.code)).length;
   }
@@ -262,6 +277,7 @@
     toggleFavorite,
     favoriteCodes,
     removeCode,
+    restoreCode,
     codeCount
   };
 });

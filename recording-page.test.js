@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const M = require('./recording-model');
 globalThis.QingchangRecordingModel = M;
+globalThis.QingchangShortcutModel = require('./shortcut-model');
 const P = require('./recording-page');
 
 const state = {
@@ -24,36 +25,59 @@ const menuState = (phase = 'idle', extra = {}) => ({
   ...extra
 });
 
-test('idle page is a compact capture console with the target, shortcut, and setting-aligned choices', () => {
+test('idle page keeps settings in one summary line and gives the recording list the full width', () => {
   const html = P.render(state, { status: menuState() });
   assert.match(html, /已找到三角洲行动/);
   assert.doesNotMatch(html, /GAME CAPTURE/);
   assert.match(html, /data-act="recording-start"/);
-  assert.match(html, /快捷键 <kbd>Control\+Alt\+R<\/kbd>/);
-  assert.match(html, /role="radiogroup" aria-label="画质"/);
-  assert.match(html, /role="radiogroup" aria-label="帧率"/);
-  assert.match(html, />720p<\/span>/);
-  assert.match(html, />1080p<\/span>/);
-  assert.match(html, />2K<\/span>/);
-  assert.match(html, />30 帧<\/span>/);
-  assert.match(html, />60 帧<\/span>/);
+  assert.match(html, /快捷键 <span class="qc-hotkey-badge"><kbd class="qc-kbd">Ctrl<\/kbd><i aria-hidden="true">\+<\/i><kbd class="qc-kbd">Alt<\/kbd><i aria-hidden="true">\+<\/i><kbd class="qc-kbd">R<\/kbd><\/span>/);
+  assert.match(html, /data-act="recording-toggle-settings"/);
+  assert.match(html, /省空间 1080p·30帧/);
+  assert.match(html, /游戏音开 · 麦克风关 · 存至 D:\/录像\/轻场对局/);
+  assert.match(html, /data-recording-settings-collapse aria-hidden="true"/);
+  assert.doesNotMatch(html, /class="recording-columns"/);
+  assert.doesNotMatch(html, /与下一行组合成六档画质/);
   assert.match(html, /录像保存到“文件存储”里的“对局录像”文件夹/);
   assert.match(html, /data-act="recording-open-folder"/);
   assert.match(html, /data-act="recording-choose-folder"/);
-  assert.equal((html.match(/D:\/录像\/轻场对局/g) || []).length, 0);
+  assert.match(html, /data-recording-setting="autoWithStream"/);
+  assert.match(html, /开播计时时自动开始录屏，下播时自动保存/);
+  assert.equal((html.match(/D:\/录像\/轻场对局/g) || []).length, 1);
   assert.doesNotMatch(html, /保存到：/);
 });
 
-test('quality choices map both groups to all six existing presets', () => {
-  const thirty = P.render(state, { status: menuState('idle', { settings: M.normalizeSettings({quality:'720p30'}) }) });
-  assert.match(thirty, /value="720p30" checked/);
-  assert.match(thirty, /value="1080p30"/);
-  assert.match(thirty, /value="1440p30"/);
-  const sixty = P.render(state, { status: menuState('idle', { settings: M.normalizeSettings({quality:'1080p60'}) }) });
-  assert.match(sixty, /value="720p60"/);
-  assert.match(sixty, /value="1080p60" checked/);
-  assert.match(sixty, /value="1440p60"/);
-  assert.equal((sixty.match(/data-recording-setting="quality"/g) || []).length, 5);
+test('three primary presets and three more presets cover all six existing quality ids', () => {
+  const sixty = P.render(state, { status: menuState('idle', { settings: M.normalizeSettings({quality:'1080p60'}) }), settingsOpen:true });
+  assert.equal((sixty.match(/data-recording-setting="quality"/g) || []).length, 6);
+  for (const id of M.PRESETS.map(item => item.id)) assert.match(sixty, new RegExp(`value="${id}"`));
+  assert.match(sixty, /recording-quality-card is-selected[\s\S]*value="1080p60" checked/);
+  assert.match(sixty, />省空间<\/b><small>1080p · 30帧/);
+  assert.match(sixty, />推荐流畅<\/b><small>1080p · 60帧/);
+  assert.match(sixty, />高清<\/b><small>2K · 60帧/);
+  assert.match(sixty, /data-act="recording-toggle-more-quality"/);
+  assert.match(sixty, /720p · 30帧/);
+  assert.match(sixty, /720p · 60帧/);
+  assert.match(sixty, /2K · 30帧/);
+});
+
+test('a legacy quality preset reopens the more-quality section and exposes the selected card', () => {
+  const html = P.render(state, {
+    status: menuState('idle', { settings: M.normalizeSettings({quality:'720p60'}) }),
+    settingsOpen:true
+  });
+  assert.match(html, /data-recording-more-quality aria-hidden="false"/);
+  assert.match(html, /data-recording-more-quality[^>]*class="qc-collapse is-open"|class="qc-collapse is-open"[^>]*data-recording-more-quality/);
+  assert.match(html, /recording-quality-card is-selected[\s\S]*value="720p60" checked/);
+  assert.match(html, /自定义画质|小体积高刷 720p·60帧/);
+});
+
+test('automatic quality reduction is visible and can still be overridden', () => {
+  const html = P.render(state, {
+    status: menuState('idle', { settings: M.normalizeSettings({ quality:'1080p30', autoAdjustedFrom:'1080p60' }) })
+  });
+  assert.match(html, /上次录制电脑吃力，已自动调到 1080p 30 帧/);
+  assert.match(html, /你仍可以手动改回更高画质/);
+  assert.match(html, /value="1080p60"/);
 });
 
 test('missing target places a retry action beside the status and keeps start disabled', () => {
@@ -73,8 +97,12 @@ test('recording state highlights the red dot and live timer while saving disable
   assert.match(recording, /data-recording-clock>01:02<\/strong>/);
   assert.match(recording, /data-act="recording-stop"/);
   assert.match(recording, /结束并保存/);
-  const saving = P.render(state, { status: menuState('saving', { elapsedMs: 90000 }) });
-  assert.match(saving, /正在保存…/);
+  assert.match(recording, /data-act="recording-toggle-settings" aria-expanded="false" disabled/);
+  assert.match(recording, /录制中已收起设置/);
+  assert.match(recording, /data-recording-settings-collapse aria-hidden="true"/);
+  const saving = P.render(state, { status: menuState('saving', { elapsedMs: 90000, saveProgress: { percent: 42 } }) });
+  assert.match(saving, /正在保存录像/);
+  assert.match(saving, /<progress max="100" value="42" aria-label="保存进度"><\/progress><span>42%<\/span>/);
   assert.match(saving, /disabled/);
 });
 
@@ -131,6 +159,17 @@ test('missing recordings can only be removed from the list and deletion is disab
   assert.match(recording, /data-act="recording-remove" data-id="missing-1" disabled>从列表移除<\/button>/);
 });
 
+test('saved duration warning stays visible in the recording list after the top status is gone', () => {
+  const warning = '这段录像的画面只有 0 分 3 秒，但实际录了 3 分 16 秒，回看时会不完整。排查文件已保留在：D:/录像/排查';
+  const record = M.normalizeRecording({
+    id: 'warned', fileName: '三角洲行动_2026-11-27_01-46-04.mp4', path: 'D:/录像/三角洲行动_2026-11-27_01-46-04.mp4',
+    createdAt: '2026-11-27T01:46:04.000Z', durationMs: 3507, width: 1578, height: 850, fps: 50.4, fileSize: 4765988, hasAudio: true, warning
+  });
+  const html = P.render(state, {status:menuState('idle', {recordings:[record]})});
+  assert.match(html, /class="recording-file-warning" role="status">这段录像的画面只有 0 分 3 秒/);
+  assert.match(html, /<strong>3 秒<\/strong>/);
+});
+
 test('audio disclosure names the switch system sound and explains system-wide capture', () => {
   const html = P.render(state, { status: menuState('idle', { needsAudioConfirm: true }), viewerId: 'r1', viewerError: '录像无法播放' });
   assert.match(html, /<b>系统声音<\/b>/);
@@ -154,4 +193,20 @@ test('page keeps capture, audio and FFmpeg explanations inside collapsed technic
   assert.match(html, /FFmpeg 只负责合并音轨/);
   assert.match(html, /不需要安装 OBS/);
   assert.doesNotMatch(html, /MediaRecorder|Windows Graphics Capture 与 Media Foundation/);
+});
+
+test('a recording whose sound failed keeps the recovery action and progress visible', () => {
+  const record = M.normalizeRecording({
+    id: 'recover-1',
+    fileName: '声音待恢复.mp4',
+    path: 'D:/录像/声音待恢复.mp4',
+    audioPending: true,
+    hasAudio: false
+  });
+  const idle = P.render(state, {status:menuState('saved', {recordings:[record]})});
+  assert.match(idle, /<b>声音待恢复<\/b><span>这段录像的声音没保存上，点这里找回来。<\/span>/);
+  assert.match(idle, /data-act="recording-recover" data-id="recover-1"[^>]*>恢复声音<\/button>/);
+  const recovering = P.render(state, {status:menuState('saved', {recordings:[record], recovery:{id:'recover-1',percent:63}})});
+  assert.match(recovering, /<progress max="100" value="63"><\/progress><span>63%<\/span>/);
+  assert.match(recovering, /data-act="recording-recover" data-id="recover-1" disabled>恢复声音<\/button>/);
 });

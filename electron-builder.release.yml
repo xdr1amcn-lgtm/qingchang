@@ -5,19 +5,41 @@ asar: true
 electronVersion: 38.8.6
 compression: maximum
 npmRebuild: false
+afterPack: scripts/after-pack-slim.js
 directories:
   output: release
   buildResources: build
 files:
   - "**/*"
+  - "!$null"
   - "!plans/**"
   - "!tools/**"
   - "!release/**"
+  - "!release-*/**"
   - "!release-inno/**"
   - "!release-inno-test/**"
+  - "!.tmp-*"
+  - "!.tmp-*/**"
   - "!build/**"
+  - "!plans-wcap-wiki/**"
   - "!test-support/**"
   - "!adminator-v4-source/**"
+  - "!vendor/recording/wcap-src/**"
+  - "!vendor/ocr/**"
+  - "!media/*.ttf"
+  - "!media/*-OFL.txt"
+  - "!vendor/recording/wcap-x64.exe"
+  - "!vendor/recording/wcap-capture.exe"
+  - "!vendor/recording/build-wcap-patched.cjs"
+  - "!vendor/recording/**/*.cs"
+  - "!vendor/recording/capture/**"
+  - "!vendor/recording/ffmpeg/**"
+  - "!vendor/recording/audio/recording-audio.exe"
+  - "!vendor/recording/SOURCE.md"
+  - "!vendor/hardware-monitor/**"
+  - "!vendor/presentmon/**"
+  - "!vendor/nvidia-profile-inspector/**"
+  - "!native/game-audio/vendor/tympan-apo/tests/**"
   - "!**/*.test.js"
   - "!README.md"
   - "!DESIGN-SYSTEM.md"
@@ -27,6 +49,11 @@ files:
   - "!start-trial.cmd"
   - "!electron-builder.yml"
   - "!electron-builder.release.yml"
+  - "!electron-builder.quick.yml"
+  - "!electron-builder.local.yml"
+  - "!installer*.iss"
+  - "!DEEPSEEK-*.md"
+  - "!hardware-sensor.cs"
   - "!assets/qingchang-logo-source.jpg"
   - "!assets/icon-source.png"
   - "!assets/icon-16.png"
@@ -54,25 +81,46 @@ extraResources:
   - from: media
     to: licenses/fonts
     filter:
-      - "*.txt"
+      - "SmileySans-LICENSE.txt"
   - from: vendor/presentmon
     to: presentmon
   - from: vendor/hardware-monitor
     to: hardware-monitor
   - from: vendor/nvidia-profile-inspector
     to: nvidia-profile-inspector
+  - from: vendor/ocr
+    to: ocr
   - from: frame-repair-native.ps1
     to: frame-repair-native.ps1
   - from: optimization-native.ps1
     to: optimization-native.ps1
   - from: ocr-balance.ps1
     to: ocr-balance.ps1
+  - from: ocr-total.ps1
+    to: ocr-total.ps1
+  - from: recording-native.ps1
+    to: recording-native.ps1
+  - from: shortcut-native.ps1
+    to: shortcut-native.ps1
+  - from: vendor/recording/ffmpeg
+    to: recording/ffmpeg
+  - from: vendor/recording/audio/recording-audio.exe
+    to: recording/recording-audio.exe
+  - from: vendor/recording/capture/recording-capture.exe
+    to: recording/recording-capture.exe
+  - from: vendor/recording/wcap-capture.exe
+    to: recording/wcap-capture.exe
+  - from: vendor/recording/wcap-src/LICENSE
+    to: recording/LICENSE_wcap
+  - from: vendor/recording/SOURCE.md
+    to: recording/SOURCE.md
   - from: assets/live-speaker-campplus.onnx
     to: live-speaker-campplus.onnx
   - from: assets/live-vad-model.onnx
     to: live-vad-model.onnx
 win:
   icon: assets/qingchang.ico
+  requestedExecutionLevel: requireAdministrator
   target:
     - target: nsis
       arch:
@@ -81,7 +129,7 @@ win:
 nsis:
   oneClick: false
   perMachine: false
-  allowElevation: false
+  allowElevation: true
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true

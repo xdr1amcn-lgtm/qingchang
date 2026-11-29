@@ -3,8 +3,10 @@ productName: 轻场
 copyright: Copyright © 2026 凡梦大王
 asar: true
 electronVersion: 38.8.6
+electronDist: D:/AI/Codex/自媒体/node_modules/electron/dist
 compression: maximum
 npmRebuild: false
+afterPack: scripts/after-pack-slim.js
 directories:
   output: release-quick
   buildResources: build
@@ -22,6 +24,9 @@ files:
   - "!test-support/**"
   - "!adminator-v4-source/**"
   - "!vendor/recording/wcap-src/**"
+  - "!vendor/ocr/**"
+  - "!media/*.ttf"
+  - "!media/*-OFL.txt"
   - "!vendor/recording/wcap-x64.exe"
   - "!vendor/recording/wcap-capture.exe"
   - "!vendor/recording/build-wcap-patched.cjs"
@@ -32,8 +37,6 @@ files:
   - "!vendor/recording/SOURCE.md"
   - "!**/*.test.js"
   - "!README.md"
-  - "!CHANGELOG.md"
-  - "!LICENSE"
   - "!DESIGN-SYSTEM.md"
   - "!FRAME-REPAIR.md"
   - "!STREAM-FILTER.md"
@@ -47,6 +50,7 @@ files:
   - "!vendor/hardware-monitor/**"
   - "!vendor/presentmon/**"
   - "!vendor/nvidia-profile-inspector/**"
+  - "!native/game-audio/vendor/tympan-apo/tests/**"
   - "!assets/qingchang-logo-source.jpg"
   - "!assets/icon-source.png"
   - "!assets/icon-16.png"
@@ -73,6 +77,8 @@ extraResources:
     to: hardware-monitor
   - from: vendor/nvidia-profile-inspector
     to: nvidia-profile-inspector
+  - from: vendor/ocr
+    to: ocr
   - from: frame-repair-native.ps1
     to: frame-repair-native.ps1
   - from: optimization-native.ps1
@@ -103,6 +109,7 @@ extraResources:
     to: live-vad-model.onnx
 win:
   icon: assets/qingchang.ico
+  requestedExecutionLevel: requireAdministrator
   target:
     - target: nsis
       arch:
@@ -111,7 +118,7 @@ win:
 nsis:
   oneClick: false
   perMachine: false
-  allowElevation: false
+  allowElevation: true
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true

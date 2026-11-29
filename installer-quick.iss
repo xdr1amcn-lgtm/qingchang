@@ -17,7 +17,7 @@ DisableProgramGroupPage=yes
 DisableReadyPage=yes
 DisableWelcomePage=yes
 DisableDirPage=no
-PrivilegesRequired=lowest
+PrivilegesRequired=admin
 OutputDir=release-inno-quick
 OutputBaseFilename=轻场-0.15.2-安装包
 SetupIconFile=assets\qingchang.ico
@@ -191,7 +191,7 @@ begin
   WelcomePage := CreateCustomPage(wpWelcome, '', '');
   WelcomePage.Surface.Color := clWhite;
   AddBrand(WelcomePage, '安装轻场',
-    '安装到当前用户目录，不需要管理员权限。',
+    '安装时需要管理员确认，这样游戏里的快捷键才能收到。',
     '原有账号、订单和设置会保留。');
 
   FinishedPage := CreateCustomPage(wpInstalling, '', '');

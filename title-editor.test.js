@@ -7,6 +7,7 @@ const path = require('node:path');
 test('selected character styles affect the full-size export canvas', () => {
   const sandbox = {};
   vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'title-fonts-catalog.js'), 'utf8'), sandbox);
   vm.runInContext(fs.readFileSync(path.join(__dirname, 'title-editor.js'), 'utf8'), sandbox);
   const draws = [];
   const transforms = [];
@@ -35,6 +36,7 @@ test('selected character styles affect the full-size export canvas', () => {
 test('mouse hit testing maps the enlarged preview back to character positions', () => {
   const sandbox = {};
   vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'title-fonts-catalog.js'), 'utf8'), sandbox);
   vm.runInContext(fs.readFileSync(path.join(__dirname, 'title-editor.js'), 'utf8'), sandbox);
   const hit = vm.runInContext('titleGlyphAtDetailPoint', sandbox);
   const geometry = {
@@ -47,4 +49,19 @@ test('mouse hit testing maps the enlarged preview back to character positions', 
   assert.equal(hit(geometry, 1400, 180, 180), 0);
   assert.equal(hit(geometry, 1400, 270, 180), 1);
   assert.equal(hit(geometry, 1400, 1200, 340), -1);
+});
+
+test('font cards put the full four-character preview on its own first row', () => {
+  const sandbox = { esc: value => String(value ?? '') };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'title-fonts-catalog.js'), 'utf8'), sandbox);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'title-editor.js'), 'utf8'), sandbox);
+  const html = vm.runInContext('renderTitleFontCards', sandbox)({ font: 7 }, {});
+  assert.match(html, /<span class="title-font-sample"[^>]*>轻场直播<\/span>\s*<span class="title-font-footer">/);
+  assert.match(html, /data-title-font-card="dela-gothic-one"[\s\S]*轻场直播[\s\S]*重装粗黑[\s\S]*下载 · 5\.2 MB/);
+  const css = fs.readFileSync(path.join(__dirname, 'title-editor.css'), 'utf8');
+  assert.match(css, /\.title-font-card \{[^}]*display:flex;[^}]*flex-direction:column;/);
+  assert.match(css, /\.title-font-sample \{[^}]*white-space:nowrap;/);
+  assert.doesNotMatch(css, /\.title-font-sample \{[^}]*text-overflow:ellipsis;/);
+  assert.match(css, /\.title-font-footer \{[^}]*grid-template-columns:minmax\(0,1fr\) auto;/);
 });

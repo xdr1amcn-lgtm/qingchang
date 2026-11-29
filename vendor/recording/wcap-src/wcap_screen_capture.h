@@ -87,7 +87,7 @@ static void ScreenCapture_ReleaseFrame(ScreenCapture* Capture, ScreenCaptureFram
 #include <roapi.h>
 
 #ifndef SCREEN_CAPTURE_BUFFER_COUNT
-#define SCREEN_CAPTURE_BUFFER_COUNT 2
+#define SCREEN_CAPTURE_BUFFER_COUNT 3
 #endif
 
 #ifndef SCREEN_CAPTURE_BUFFER_FORMAT

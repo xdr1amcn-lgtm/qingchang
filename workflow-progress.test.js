@@ -31,4 +31,10 @@ test('session capture is bounded, idempotent, filters old sessions, and opening 
 test('order start requires account and valid starting data without requiring future exit data',()=>{
  assert.match(P.startIssue({segments:[]}),/账号/);assert.match(P.startIssue({segments:[{id:'a',accountName:'账号',startBalance:'116M',coinPerYuan:''}]}),/比例/);
  assert.equal(P.startIssue({segments:[{id:'a',accountName:'账号',startBalance:'0',coinPerYuan:'400000'}]}),'');
+  for(const start of ['120w','1亿2000万','1M200K','1.5M']){
+    assert.equal(P.startIssue({billingBasis:'asset',segments:[{id:'a',accountName:'账号',startTotal:start,coinPerYuan:'450000'}]}),'',start);
+  }
+  for(const start of ['1.5','1.2345K']){
+    assert.match(P.startIssue({billingBasis:'asset',segments:[{id:'a',accountName:'账号',startTotal:start,coinPerYuan:'450000'}]}),/兑换后不是整数|换算后不是整数/,start);
+  }
 });

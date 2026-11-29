@@ -1,12 +1,214 @@
 (function attachDomain(root) {
   const COIN_PATTERN = /^(-?\d+(?:\.\d+)?)([MK万亿]?)$/;
-  const COIN_FACTORS = { M: 1e6, K: 1e3, '万': 1e4, '亿': 1e8 };
+  const AMOUNT_UNIT_FACTORS = Object.freeze({ K: 1e3, W: 1e4, M: 1e6, Y: 1e8 });
+  const COIN_FACTORS = Object.freeze({
+    M: AMOUNT_UNIT_FACTORS.M,
+    K: AMOUNT_UNIT_FACTORS.K,
+    '万': AMOUNT_UNIT_FACTORS.W,
+    '亿': AMOUNT_UNIT_FACTORS.Y
+  });
+  const AMOUNT_EXAMPLE = '可以写 116M、850K、120万 或 1亿2000万';
   const filled = value => String(value ?? '').trim() !== '';
   const nonNegative = value => filled(value) && Number.isFinite(Number(value)) && Number(value) >= 0;
   const positive = value => filled(value) && Number.isFinite(Number(value)) && Number(value) > 0;
 
+  function amountFailure(error, normalized = '') {
+    const reason = String(error || '').replace(/。$/, '');
+    const message = reason.includes(AMOUNT_EXAMPLE) ? reason : `${reason}。${AMOUNT_EXAMPLE}`;
+    return { ok: false, value: null, error: message, hint: '', normalized };
+  }
+
+  function normalizeAmountText(value) {
+    return String(value ?? '')
+      .replace(/[０-９]/g, char => String.fromCharCode(char.charCodeAt(0) - 0xFEE0))
+      .replace(/[．。]/g, '.')
+      .replace(/[，,_\s]/g, '')
+      .replace(/百万/g, 'M')
+      .replace(/[千万]/g, char => char === '千' ? 'K' : 'W')
+      .replace(/[萬]/g, 'W')
+      .replace(/[億]/g, 'Y')
+      .replace(/亿/g, 'Y')
+      .replace(/[kmw]/g, char => char.toUpperCase());
+  }
+
+  function parseAmount(value) {
+    const normalized = normalizeAmountText(value);
+    if (!normalized) return { ok: true, value: null, error: '', hint: '', normalized: '' };
+    if (/^-/.test(normalized)) return amountFailure(`金额不能是负数。${AMOUNT_EXAMPLE}`, normalized);
+    if (!/^[\d.KWMY]+$/.test(normalized)) return amountFailure(`看不懂这个写法。${AMOUNT_EXAMPLE}`, normalized);
+
+    const tokens = [];
+    let offset = 0;
+    while (offset < normalized.length) {
+      const match = normalized.slice(offset).match(/^(\d+(?:\.\d+)?)([KWMY]?)/);
+      if (!match) return amountFailure(`看不懂这个写法。${AMOUNT_EXAMPLE}`, normalized);
+      const numberText = match[1];
+      const suffix = match[2];
+      if (!/^\d+(?:\.\d+)?$/.test(numberText)) return amountFailure(`看不懂这个写法。${AMOUNT_EXAMPLE}`, normalized);
+      tokens.push({ numberText, suffix, factor: suffix ? AMOUNT_UNIT_FACTORS[suffix] : 1 });
+      offset += match[0].length;
+    }
+    if (!tokens.length) return amountFailure(`没有填金额。${AMOUNT_EXAMPLE}`, normalized);
+
+    const hasDecimal = tokens.some(token => token.numberText.includes('.'));
+    const composite = tokens.length > 1;
+    if (composite && hasDecimal) return amountFailure('组合写法不能用小数；请把整个数字换算后再填写', normalized);
+    if (composite && tokens.slice(0, -1).some(token => !token.suffix)) return amountFailure('单位要跟在数字后面，最后一项才可以不带单位', normalized);
+
+    let previousFactor = null;
+    const seenUnits = new Set();
+    let total = 0n;
+    for (const token of tokens) {
+      const [integerText, fractionText = ''] = token.numberText.split('.');
+      if (fractionText && composite) return amountFailure('组合写法不能用小数；请把整个数字换算后再填写', normalized);
+      if (token.suffix) {
+        if (seenUnits.has(token.suffix)) return amountFailure('组合写法的单位要按从大到小写，而且每个单位只能用一次', normalized);
+        if (previousFactor != null && token.factor >= previousFactor) {
+          return amountFailure('组合写法的单位要按从大到小写，而且每个单位只能用一次', normalized);
+        }
+        seenUnits.add(token.suffix);
+      }
+      if (previousFactor != null) {
+        const segmentNumber = Number(token.numberText);
+        const segmentLimit = previousFactor / token.factor;
+        if (!Number.isFinite(segmentNumber) || segmentNumber >= segmentLimit) {
+          return amountFailure('每一段的数字要小于上一级单位；例如 1万2000，不要写 1万20000', normalized);
+        }
+      }
+
+      const digits = `${integerText}${fractionText}`.replace(/^0+(?=\d)/, '') || '0';
+      let part = BigInt(digits) * BigInt(token.factor);
+      if (fractionText) {
+        const scale = 10n ** BigInt(fractionText.length);
+        if (part % scale !== 0n) return amountFailure('换算后不是整数，请检查小数位', normalized);
+        part /= scale;
+      }
+      total += part;
+      if (token.suffix) previousFactor = token.factor;
+      if (total > BigInt(Number.MAX_SAFE_INTEGER)) return amountFailure('金额太大，无法计算', normalized);
+    }
+
+    const numeric = Number(total);
+    if (!Number.isSafeInteger(numeric)) return amountFailure('金额太大，无法计算', normalized);
+    let hint = '';
+    if (composite && tokens.length > 1 && !tokens[tokens.length - 1].suffix) {
+      const last = tokens[tokens.length - 1];
+      const previous = tokens[tokens.length - 2];
+      if (previous.suffix && /^[1-9]\d*$/.test(last.numberText) && last.numberText.length < Math.log10(previous.factor)) {
+        const previousValue = BigInt(previous.numberText) * BigInt(previous.factor);
+        const higherSegments = total - previousValue - BigInt(last.numberText);
+        const suggestedValue = higherSegments + previousValue
+          + BigInt(last.numberText) * BigInt(previous.factor) / (10n ** BigInt(last.numberText.length));
+        const suggested = Number(suggestedValue);
+        if (Number.isSafeInteger(suggested)) hint = `是不是想写 ${formatAmount(suggested)}（${suggested.toLocaleString('zh-CN')}）？`;
+      }
+    }
+    return { ok: true, value: numeric, error: '', hint, normalized };
+  }
+
+  function formatAmount(value) {
+    if (value == null || value === '') return '';
+    const number = Number(value);
+    if (!Number.isFinite(number)) return '';
+    const absolute = Math.abs(number);
+    if (absolute >= 1e8) return `${Number((number / 1e8).toFixed(8))}亿`;
+    if (absolute >= 1e4) return `${Number((number / 1e4).toFixed(4))}万`;
+    return number.toLocaleString('zh-CN');
+  }
+
+  function amountPreview(value) {
+    if (value == null || String(value).trim() === '') return '';
+    const number = Number(value);
+    if (!Number.isFinite(number)) return '';
+    return `= ${number.toLocaleString('zh-CN')} 币（${formatAmount(number)}）`;
+  }
+
+  function amountHelpText(value) {
+    const parsed = parseAmount(value);
+    if (!parsed.normalized) return '';
+    if (!parsed.ok) return parsed.error;
+    const conversion = coinConversionHint(parsed.value);
+    if (conversion) {
+      return `${formatCoinInput(parsed.value) || parsed.value} 币 · ${conversion}${parsed.hint ? ` ${parsed.hint}` : ''}`;
+    }
+    return `${amountPreview(parsed.value)}${parsed.hint ? ` ${parsed.hint}` : ''}`;
+  }
+
+  function round2(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return 0;
+    return Math.round((number + Number.EPSILON) * 100) / 100;
+  }
+
+  function normalizeCommissionRate(value) {
+    if (value == null || String(value).trim() === '') return 0;
+    const number = Number(value);
+    if (!Number.isFinite(number) || number < 0 || number > 100) return null;
+    return Math.round(number * 10) / 10;
+  }
+
+  function commissionBreakdown(income, commissionRate, rentalCost = 0, otherExpenses = 0) {
+    const incomeValue =
+      income == null || String(income).trim() === ''
+        ? NaN
+        : Number(income);
+    const rate = normalizeCommissionRate(commissionRate) ?? 0;
+    const rental = Math.max(0, Number(rentalCost) || 0);
+    const other = Math.max(0, Number(otherExpenses) || 0);
+    const commissionAmount = Number.isFinite(incomeValue)
+      ? round2(incomeValue * rate / 100)
+      : 0;
+    const takeHome = Number.isFinite(incomeValue)
+      ? round2(incomeValue - commissionAmount)
+      : null;
+    // Existing ledgers had no commission field. Keep their fractional net
+    // amounts byte-for-byte semantically stable instead of introducing a
+    // new two-decimal rounding rule retroactively.
+    const net = takeHome == null
+      ? null
+      : rate === 0
+        ? takeHome - rental - other
+        : round2(takeHome - rental - other);
+    return {
+      commissionRate: rate,
+      commissionAmount,
+      takeHome,
+      rentalCost: round2(rental),
+      otherExpenses: round2(other),
+      net
+    };
+  }
+
+  function formatCoinInput(value) {
+    const original = String(value ?? '').trim();
+    const raw = original.replace(/[,_，\s]/g, '');
+    if (!/^-?\d+$/.test(raw)) return String(value ?? '');
+    if (raw.replace(/^-/, '').length < 4) return original;
+    const number = Number(raw);
+    return Number.isSafeInteger(number) ? number.toLocaleString('en-US') : original;
+  }
+
+  function coinConversionHint(value) {
+    const number = legacyCoinsValue(value);
+    if (number == null || number < 10000) return '';
+    const absolute = Math.abs(number);
+    let chinese;
+    if (absolute >= 1e8) chinese = `${Number((number / 1e8).toFixed(2))} 亿`;
+    else chinese = `${Number((number / 1e4).toFixed(2))} 万`;
+    const compact = absolute >= 1e8
+      ? `${Number((number / 1e6).toFixed(1))}M`
+      : `${Number((number / 1e4).toFixed(1))}万`;
+    return `约 ${chinese} · ${compact}`;
+  }
+
   function coinsValue(value) {
+    const parsed = parseAmount(value);
+    return parsed.ok ? parsed.value : null;
+  }
+
+  function legacyCoinsValue(value) {
     const raw = String(value ?? '').trim().toUpperCase().replace(/[,_，\s]/g, '');
+    if (!raw) return null;
     const match = raw.match(COIN_PATTERN);
     if (!match) return null;
     const factor = COIN_FACTORS[match[2]] || 1;
@@ -14,7 +216,7 @@
     return Number.isFinite(number) ? Math.max(0, number) : null;
   }
   function parseCoins(value) {
-    const number = coinsValue(value);
+    const number = legacyCoinsValue(value);
     return number == null ? 0 : number;
   }
   function parseOcrCoins(text) {
@@ -45,6 +247,7 @@
     return null;
   }
   function itemCashTreatment(segment, prefix) {
+    if (segment?.itemCashRule === 'asset-only') return 'separate';
     const key = `${prefix}CashTreatment`;
     if (Object.hasOwn(segment || {}, key)) {
       return ['separate', 'included', 'manual'].includes(segment[key]) ? segment[key] : '';
@@ -93,8 +296,8 @@
     };
   }
   function assetSegmentCost(segment) {
-    const start = coinsValue(segment.startTotal);
-    const end = coinsValue(segment.endTotal);
+    const start = coinsDisplayValue(segment.startTotal);
+    const end = coinsDisplayValue(segment.endTotal);
     const hasTotals = start != null && end != null;
     const usedCoins = hasTotals ? Math.max(0, start - end) : 0;
     const ratio = positive(segment.coinPerYuan) ? Number(segment.coinPerYuan) : 0;
@@ -111,39 +314,57 @@
     };
   }
   function cashItemsSegmentCost(segment) {
-    const start = coinsValue(segment.startBalance);
-    const end = coinsValue(segment.endBalance);
+    const start = coinsDisplayValue(segment.startBalance);
+    const end = coinsDisplayValue(segment.endBalance);
     const hasBalances = start != null && end != null;
     const usedCoins = hasBalances ? Math.max(0, start - end) : 0;
     const ratio = positive(segment.coinPerYuan) ? Number(segment.coinPerYuan) : 0;
     const cashComplete = hasBalances && ratio > 0;
     const coinCost = cashComplete ? usedCoins / ratio : 0;
-    const suit = itemCost(segment, 'suit', ratio);
+    const suitBillingMode = segment.suitBillingMode === 'split' ? 'split' : 'suit';
+    const suitPrefixes = suitBillingMode === 'split' ? ['helmet', 'armor'] : ['suit'];
+    const suitParts = suitPrefixes.map(prefix => [prefix, itemCost(segment, prefix, ratio)]);
     const ammo = itemCost(segment, 'ammo', ratio);
-    const suitTreatment = itemCashTreatment(segment, 'suit');
+    const suitTreatments = suitParts.map(([prefix]) => itemCashTreatment(segment, prefix));
     const ammoTreatment = itemCashTreatment(segment, 'ammo');
-    const itemsUsed = suit.used || ammo.used;
-    const suitIncluded = suitTreatment === 'included';
+    const suitUsed = suitParts.some(([, part]) => part.used);
+    const itemsUsed = suitUsed || ammo.used;
+    const suitIncluded = suitUsed && suitParts.every(
+      ([prefix, part]) =>
+        !part.used || itemCashTreatment(segment, prefix) === 'included'
+    );
     const ammoIncluded = ammoTreatment === 'included';
-    const manualReview = suitTreatment === 'manual' || ammoTreatment === 'manual';
-    const countsReady = (!suit.used || suit.countsValid) && (!ammo.used || ammo.countsValid);
-    const treatmentsReady = (!suit.used || ['separate', 'included', 'manual'].includes(suitTreatment)) &&
+    const manualReview = suitTreatments.includes('manual') || ammoTreatment === 'manual';
+    const countsReady = suitParts.every(([, part]) => !part.used || part.countsValid) && (!ammo.used || ammo.countsValid);
+    const treatmentsReady = suitParts.every(([, part], index) => !part.used || ['separate', 'included', 'manual'].includes(suitTreatments[index])) &&
       (!ammo.used || ['separate', 'included', 'manual'].includes(ammoTreatment));
-    const suitReady = !suit.used || suitIncluded || suitTreatment === 'manual' || suit.complete;
+    const suitReady = suitParts.every(([, part], index) => !part.used || suitTreatments[index] === 'included' || suitTreatments[index] === 'manual' || part.complete);
     const ammoReady = !ammo.used || ammoIncluded || ammoTreatment === 'manual' || ammo.complete;
     const itemsComplete = !itemsUsed || (countsReady && treatmentsReady && !manualReview && suitReady && ammoReady);
-    const suitCost = suitIncluded || suitTreatment === 'manual' ? 0 : suit.value;
+    const suitValue = suitParts.reduce((sum, [, part]) => sum + part.value, 0);
+    const suitCost = suitParts.reduce((sum, [, part], index) => {
+      const treatment = suitTreatments[index];
+      return sum + (treatment === 'included' || treatment === 'manual' ? 0 : part.value);
+    }, 0);
     const ammoCost = ammoIncluded || ammoTreatment === 'manual' ? 0 : ammo.value;
-    const itemValue = suit.value + ammo.value;
+    const itemValue = suitValue + ammo.value;
+    const suits = suitPrefixes.reduce((sum, prefix) => sum + itemCost(segment, prefix, ratio).quantity, 0);
     return {
       mode: 'cash-items', complete: cashComplete && itemsComplete,
       usedCoins, coinCost, cashCost: coinCost,
-      suits: suit.quantity, suitValue: suit.value, suitCost, suitComplete: suit.complete, suitCountsValid: suit.countsValid, suitTreatment, suitIncluded,
+      suits, suitValue, suitCost,
+      suitBillingMode,
+      suitComplete: suitParts.every(([, part]) => part.complete),
+      suitCountsValid: suitParts.every(([, part]) => part.countsValid),
+      suitTreatment: suitBillingMode === 'suit' ? suitTreatments[0] : '',
+      suitIncluded,
+      helmet: suitParts.find(([prefix]) => prefix === 'helmet')?.[1] || null,
+      armor: suitParts.find(([prefix]) => prefix === 'armor')?.[1] || null,
       ammo: ammo.quantity, ammoValue: ammo.value, ammoCost, ammoComplete: ammo.complete, ammoCountsValid: ammo.countsValid, ammoTreatment, ammoIncluded,
       itemValue, itemCost: suitCost + ammoCost,
-      itemsIncluded: itemsUsed && (!suit.used || suitIncluded) && (!ammo.used || ammoIncluded),
+      itemsIncluded: itemsUsed && (!suitUsed || suitIncluded) && (!ammo.used || ammoIncluded),
       manualReview, itemCashTreatment: segment.itemCashTreatment || '',
-      includedButNoCash: (suitIncluded || ammoIncluded) && itemsUsed && usedCoins === 0,
+      includedButNoCash: ((suitUsed && suitIncluded) || ammoIncluded) && itemsUsed && usedCoins === 0,
       total: coinCost + suitCost + ammoCost
     };
   }
@@ -168,9 +389,12 @@
     return { cost: actual == null ? estimate : actual, estimate, overridden: actual != null };
   }
   function netIncome(order) {
-    return (Number(order.income) || 0)
-      - (Number(order.expenses) || 0)
-      - orderRentalCost(order).cost;
+    return commissionBreakdown(
+      order.income,
+      order.commissionRate,
+      orderRentalCost(order).cost,
+      order.expenses
+    ).net;
   }
   function ratioFromWan(value) { const raw=String(value??'').trim(), n=Number(raw); if(!raw||!Number.isFinite(n)||n<=0||!Number.isFinite(n*10000))throw Error('请输入有效比例，例如 45 表示 1 元兑换 45 万哈夫币'); return Math.round(n*10000*1000000)/1000000; }
   function ratioToWan(value) { return Number(value)>0?Number((Number(value)/10000).toFixed(8)):''; }
@@ -179,12 +403,19 @@
     if (!Number.isFinite(number) || number <= 0) return '填写后显示：1 元兑换多少哈夫币';
     return `1 元 = ${number.toLocaleString('zh-CN')} 哈夫币（${Number((number / 10000).toFixed(8))} 万）`;
   }
-  function coinsStandardText(value) {
+  function coinsDisplayValue(value) {
     const number = coinsValue(value);
+    return number == null ? legacyCoinsValue(value) : number;
+  }
+  function coinsStandardText(value, { allowLegacy = false } = {}) {
+    const number = allowLegacy ? coinsDisplayValue(value) : coinsValue(value);
     return number == null ? '无法识别为哈夫币余额' : `= ${number.toLocaleString('zh-CN')} 币`;
   }
   const api = {
-    parseCoins, coinsValue, parseOcrCoins, segmentCost, orderRentalCost,
+    AMOUNT_UNIT_FACTORS,
+    parseAmount, formatAmount, amountPreview, amountHelpText,
+    round2, normalizeCommissionRate, commissionBreakdown, formatCoinInput, coinConversionHint,
+    parseCoins, coinsValue, legacyCoinsValue, coinsDisplayValue, parseOcrCoins, segmentCost, orderRentalCost,
     actualRentalFee, itemPriceCny, itemCashTreatment, orderBasis, netIncome,
     ratioFromWan, ratioToWan, ratioStandardText, coinsStandardText,
     filled, nonNegative, positive

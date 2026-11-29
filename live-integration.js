@@ -103,4 +103,11 @@ function stopSpeakerWorker() {
   worker.terminate().catch(() => {});
 }
 
-module.exports = { initialize, openControl, openOutput, closeOutput, notifyVoiceConsentChanged, stopSpeakerWorker };
+function suspendIdleResources() {
+  const assistantVisible=[controlWindow,outputWindow].some(window=>window&&!window.isDestroyed()&&window.isVisible());
+  if(assistantVisible||pending.size>0)return false;
+  stopSpeakerWorker();
+  return true;
+}
+
+module.exports = { initialize, openControl, openOutput, closeOutput, notifyVoiceConsentChanged, stopSpeakerWorker, suspendIdleResources };

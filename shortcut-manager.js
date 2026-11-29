@@ -7,6 +7,7 @@ function emptyStatuses(message='未设置'){
 function createShortcutManager(options={}){
  const input=options.input;
  const send=typeof options.send==='function'?options.send:()=>{};
+ const onHealth=typeof options.onHealth==='function'?options.onHealth:()=>{};
  const saveBindings=typeof options.saveBindings==='function'?options.saveBindings:async()=>{};
  let shortcuts=S.normalizeShortcuts({});
  let scopes=S.normalizeScopes({});
@@ -16,6 +17,7 @@ function createShortcutManager(options={}){
  let captureTask=null;
  let captureResolve=null;
  let captureTimer=null;
+ let health={state:'unknown',message:'',at:0};
 
  function boundStatus(){
   return Object.fromEntries(S.ACTION_KEYS.map(action=>[action,{
@@ -112,6 +114,13 @@ function createShortcutManager(options={}){
   if(!meta)throw new Error('快捷键动作无效');
   const normalized=key?S.normalizeKey(key):'';
   if(key&&!normalized)throw new Error('无法识别这个按键，请重新按下键盘或鼠标键');
+  const compatibility=S.shortcutCompatibility(normalized);
+  if(compatibility.level==='blocked'){
+   return {
+    ok:false,code:'blocked',compatibility,
+    message:compatibility.reason
+   };
+  }
   const nextShortcuts={...shortcuts,[action]:normalized};
   const nextScopes={...scopes,[action]:scope==='game'?'game':'global'};
   const conflict=S.conflictFor(action,normalized,nextShortcuts);
@@ -140,9 +149,11 @@ function createShortcutManager(options={}){
   }
   if(event.type==='capture'&&captureTask){
    const normalized=S.normalizeKey(event.key);
+   const compatibility=S.shortcutCompatibility(normalized);
    resolveCapture({
     ok:!!normalized,action:captureTask,key:normalized,label:S.formatKey(normalized),
     dangerous:S.isDangerous(normalized),suggestedGameOnly:S.suggestedGameOnly(normalized),
+    compatibility,
     error:normalized?'':'无法识别这个按键'
    });
    return;
@@ -159,6 +170,20 @@ function createShortcutManager(options={}){
     statuses[action]={...statuses[action],ok:false,message:lastError};
    }
   }
+  if(event.type==='health'){
+   const state=String(event.state||'');
+   health={state,message:String(event.message||''),at:Number(event.at)||Date.now()};
+   if(state==='hook-reinstalled'||state==='stuck-keys-cleared'||state==='input-state-reset'){
+    ready=true;
+    lastError='';
+    statuses=boundStatus();
+    statuses=Object.fromEntries(Object.entries(statuses).map(([action,item])=>[
+     action,
+     item.ok?{...item,message:state==='stuck-keys-cleared'?'已自动恢复按键状态':state==='hook-reinstalled'?'已自动恢复快捷键监听':'已重新连接快捷键监听'}:item
+    ]));
+   }
+   onHealth({...health});
+  }
  }
  if(input)input.events.on('event',handleEvent);
  return {
@@ -168,6 +193,7 @@ function createShortcutManager(options={}){
   scopes:()=>({...scopes}),
   error:()=>lastError,
   isReady:()=>ready,
+  health:()=>({...health}),
   shutdown:()=>{try{input?.stop();}catch{}}
  };
 }

@@ -1,15 +1,13 @@
 {
   "name": "qingchang",
-  "version": "0.15.2",
+  "version": "0.16.1",
   "description": "轻场 · 三角洲主播与陪玩本地工作台",
   "main": "main.js",
   "private": true,
   "scripts": {
     "start": "electron .",
     "test": "node --test \"*.test.js\"",
-    "dist": "npm run pack:dir && npm run installer:inno",
-    "pack:dir": "node tools/prepare-recording-assets.cjs --check && electron-builder --config electron-builder.quick.yml --win --x64 --dir",
-    "installer:inno": "node tools/build-installer.cjs"
+    "dist": "electron-builder --config electron-builder.release.yml --win nsis --x64"
   },
   "dependencies": {
     "@audio/denoise-detect": "0.7.1",

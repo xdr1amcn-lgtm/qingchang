@@ -8,6 +8,13 @@ window.QingchangQuickPage = (() => {
     if (!Number.isFinite(number)) return '¥0.00';
     return `${number < 0 ? '-' : ''}¥${Math.abs(number).toFixed(2)}`;
   };
+  const quickCommissionText = (income, rate) => {
+    const normalized = D.normalizeCommissionRate(rate) ?? 0;
+    if (normalized <= 0) return '未启用；私单可保持 0';
+    if (income == null || String(income).trim() === '') return '填写收入后显示抽成与到手';
+    const amount = D.commissionBreakdown(income, normalized);
+    return `抽成 ${money(amount.commissionAmount)} · 到手 ${money(amount.takeHome)}`;
+  };
   const time = value => {
     if (!value) return '—';
     const date = new Date(value);
@@ -33,26 +40,14 @@ window.QingchangQuickPage = (() => {
     return `${value} · 周${'日一二三四五六'[date.getDay()]}`;
   };
   const shortcutLabel = value => window.QingchangShortcutModel?.formatKey?.(value) || String(value || '未设置').replace(/CommandOrControl/g, 'Ctrl').replace(/Control/g, 'Ctrl');
-  const modeLabel = mode => mode === 'none' ? '不计租号费' : mode === 'manual' ? '直接填写' : mode === 'balance-items' ? '截图记账' : mode === 'cash-items' ? '旧版截图核对' : '按总资产截图估算';
+  const shortcutBadge = (value, options = {}) =>
+    window.QingchangShortcutModel?.badgeMarkup?.(value, options)
+    || `<span class="qc-hotkey-badge is-missing"><span>设快捷键</span></span>`;
+  const modeLabel = mode => mode === 'none' ? '不计租号费' : mode === 'manual' ? '直接填实付金额' : mode === 'balance-manual' ? '按纯币算 · 手填' : mode === 'balance-items' ? '按纯币算 · 截图' : mode === 'cash-items' ? '旧版纯币截图' : mode === 'asset' ? '按总资产算' : '请选择计费方式';
   const statusLabel = status => status === 'confirmed' ? '已确认' : status === 'review' ? '还没记完' : '草稿';
   const statusClass = status => status === 'confirmed' ? 'green' : status === 'review' ? 'orange' : '';
-  const parseAsset = value => {
-    const raw = String(value ?? '').trim().replace(/[,_，\s]/g, '').toUpperCase();
-    if (!raw) return null;
-    const match = raw.match(/^(-?\d+(?:\.\d+)?)([MK万亿]?)$/);
-    if (!match) return null;
-    const factor = { M: 1e6, K: 1e3, '万': 1e4, '亿': 1e8 }[match[2]] || 1;
-    const number = Number(match[1]) * factor;
-    return Number.isFinite(number) && number >= 0 ? number : null;
-  };
-  const formatAsset = value => {
-    if (value == null || value === '') return '';
-    const number = Number(value);
-    if (!Number.isFinite(number)) return '';
-    if (number >= 1e6) return `${Number((number / 1e6).toFixed(2))}M`;
-    if (number >= 1e4) return `${Number((number / 1e4).toFixed(2))}万`;
-    return String(number);
-  };
+  const parseAsset = value => D.parseAmount(value).value;
+  const formatAsset = value => D.formatAmount(value);
   const formatCoins = value => {
     if (value == null || value === '') return '';
     const number = Number(value);
@@ -76,8 +71,55 @@ window.QingchangQuickPage = (() => {
   };
   const supportsShots = mode => mode === 'asset' || mode === 'cash-items' || mode === 'balance-items';
   const isCashMode = mode => mode === 'cash-items';
-  const isBalanceMode = mode => mode === 'balance-items';
-  const estimateModeOf = mode => isBalanceMode(mode) ? 'balance-items' : isCashMode(mode) ? 'cash-items' : 'asset';
+  const isShotBalanceMode = mode => mode === 'balance-items';
+  const isManualBalanceMode = mode => mode === 'balance-manual';
+  const isBalanceMode = mode => isShotBalanceMode(mode) || isManualBalanceMode(mode);
+  const supportsFeeIssues = mode => supportsShots(mode) || isManualBalanceMode(mode);
+  const estimateModeOf = mode => isBalanceMode(mode) ? mode : isCashMode(mode) ? 'cash-items' : 'asset';
+  const BILLING_CHOICE_KEYS = ['coin', 'asset', 'actual', 'none'];
+  const BILLING_CHOICE_COPY = {
+    coin: ['纯币', '按哈夫币消耗和约定的另收费计算'],
+    asset: ['总资产', '按开始、结束总资产和兑换比例计算'],
+    actual: ['实付', '直接填写这次实际付给商行的号钱'],
+    none: ['不计', '自有号或明确没有租号费']
+  };
+  function billingChoiceCards(options = {}) {
+    const name = String(options.name || 'rental-billing-choice');
+    const selected = String(options.selected || '');
+    const values = options.values || {};
+    const disabled = options.disabled === true ? ' disabled' : '';
+    const copy = { ...BILLING_CHOICE_COPY, ...(options.copy || {}) };
+    return `<div class="qc-billing-choice-grid${options.className ? ` ${options.className}` : ''}" role="radiogroup" aria-label="${esc(options.label || '租号计费方式')}">
+      ${BILLING_CHOICE_KEYS.map(key => {
+        const value = String(values[key] ?? key);
+        const active = selected === key;
+        const [title, detail] = copy[key] || BILLING_CHOICE_COPY[key];
+        return `<label class="qc-billing-choice${active ? ' is-selected' : ''}" data-billing-choice="${key}" data-billing-value="${esc(value)}">
+          <input type="radio" name="${esc(name)}" value="${esc(value)}" ${active ? 'checked' : ''}${disabled}>
+          <span><b>${esc(title)}</b><small>${esc(detail)}</small></span>
+        </label>`;
+      }).join('')}
+    </div>`;
+  }
+  function hasConsumptionData(entry) {
+    if (!entry) return false;
+    if (entry.actualRentalFee != null && entry.actualRentalFee !== '') return true;
+    return (entry.segments || []).some(segment => Object.keys(segment || {}).some(key =>
+      /Shot(?:Thumb)?$/i.test(key) && Boolean(segment[key])
+    ) || Boolean(
+      segment.startTotal != null ||
+      segment.endTotal != null ||
+      segment.startCashBalance != null ||
+      segment.endCashBalance != null ||
+      segment.startBalance != null ||
+      segment.endBalance != null ||
+      segment.cashBillableCoins != null ||
+      Number(segment.suitQty) > 0 ||
+      Number(segment.helmetQty) > 0 ||
+      Number(segment.armorQty) > 0 ||
+      Number(segment.ammoQty) > 0
+    ));
+  }
   const priceUnitText = unit => unit === 'game' ? '哈夫币' : unit === 'cny' ? '元' : '未选单位';
   const treatmentText = value => value === 'included' ? '已从哈夫币余额扣过，不再另算' : value === 'separate' ? '没扣过，单独加' : value === 'manual' ? '部分包含 / 无法拆分' : '请选择是否已扣过';
   const unitMoney = value => {
@@ -93,6 +135,7 @@ window.QingchangQuickPage = (() => {
     if (ocr.ok) return { tone: 'ok', label: `已读出 ${ocr.valueText || formatAsset(ocr.value)}` };
     return { tone: 'warn', label: '没读准，请核对原图' };
   };
+  const manualSwitchButton = (kind, entry, segment) => `<button type="button" class="quick-badge manual" data-act="quick-use-manual" data-kind="${esc(kind)}" data-entry="${esc(entry.id)}" data-segment="${esc(segment.id)}">改成手动填写</button>`;
   const sourceBadge = (value, ocr, manualValue) => {
     if (value == null) return { tone: 'muted', label: '还没填' };
     if (manualValue != null) return { tone: 'manual', label: '已手动修改' };
@@ -144,7 +187,7 @@ window.QingchangQuickPage = (() => {
     return text.length > 10 ? `${text.slice(0, 10)}…` : text;
   };
   const assetIssues = entry => {
-    if (!entry || !supportsShots(entry.rentalMode) || entry.actualRentalFee != null) return [];
+    if (!entry || !supportsFeeIssues(entry.rentalMode) || entry.actualRentalFee != null) return [];
     if (!entry.segments?.length) return ['这笔还没有截图。可以直接填收入和租号费，或先按快捷键开始截图。'];
     const issues = [];
     entry.segments.forEach((segment, index) => {
@@ -210,7 +253,11 @@ window.QingchangQuickPage = (() => {
   };
   const feeHelpText = (mode, overrideActive, blockedReason = '') => mode === 'manual'
     ? '填写这次实际付的租号费；没有费用填 0。'
-    : isBalanceMode(mode)
+    : isManualBalanceMode(mode)
+      ? overrideActive
+        ? '这笔按填写的实际租号费计算；清空后恢复按上面六个数字自动计算。'
+        : '只有实际金额和自动结果不一样时才填。填多少，这笔就按多少算；清空后恢复自动计算。'
+      : isShotBalanceMode(mode)
       ? overrideActive
         ? '填多少，这笔租号费就按多少算；不会再叠加哈夫币、六套和 AW 子弹费用。清空后恢复自动计算。'
         : '只有实际付的钱和自动结果不一样时才填。填多少，这笔就按多少算；清空后恢复自动计算。'
@@ -230,7 +277,7 @@ window.QingchangQuickPage = (() => {
   }
 
   function captureButton(action, label, shortcut, disabled = false, primary = false, title = '') {
-    return `<button class="btn ${primary ? 'primary' : ''} quick-capture-btn" data-act="${action}" ${disabled ? 'disabled' : ''} ${title ? `title="${esc(title)}"` : ''}>${esc(label)}<kbd>${esc(shortcutLabel(shortcut))}</kbd></button>`;
+    return `<button class="btn ${primary ? 'primary' : ''} quick-capture-btn" data-act="${action}" ${disabled ? 'disabled' : ''} ${title ? `title="${esc(title)}"` : ''}>${esc(label)}${shortcutBadge(shortcut, { link: false })}</button>`;
   }
 
   function feedbackMarkup() {
@@ -240,10 +287,14 @@ window.QingchangQuickPage = (() => {
       ? captureFeedback.action || (captureFeedback.kind === 'end' ? 'quick-capture-end' : 'quick-capture-start')
       : '';
     const actionLabel = captureFeedback.actionLabel || '重试';
+    const manual = ['error', 'warn'].includes(status) && captureFeedback.manualEntryId
+      ? `<button class="btn sm" data-act="quick-use-manual" data-entry="${esc(captureFeedback.manualEntryId)}" data-segment="${esc(captureFeedback.manualSegmentId || '')}" data-kind="${esc(captureFeedback.manualKind || '')}">改成手动填写</button>`
+      : '';
     return `<div class="quick-capture-feedback is-${status}" role="status">
       <span class="quick-feedback-dot" aria-hidden="true"></span>
       <p>${esc(captureFeedback.message || '')}</p>
       ${action ? `<button class="btn sm" data-act="${esc(action)}">${esc(actionLabel)}</button>` : ''}
+      ${manual}
     </div>`;
   }
 
@@ -295,10 +346,10 @@ window.QingchangQuickPage = (() => {
     const note = shotNote(kind, shot);
     return `<div class="quick-asset-col">
       <div class="quick-asset-head"><span>${esc(shotLabel(kind))}</span><b>${esc(display)}</b><small>${esc(when)}</small></div>
-      <div class="quick-badges"><span class="quick-badge ${source.tone}">${esc(source.label)}</span>${unreadEndCash ? '' : `<span class="quick-badge ${recognition.tone}">${esc(recognition.label)}</span>`}${isCash && ocr?.icon === 'silver' ? '<span class="quick-badge ok">银色硬币</span>' : ''}</div>
+      <div class="quick-badges"><span class="quick-badge ${source.tone}">${esc(source.label)}</span>${unreadEndCash ? '' : `<span class="quick-badge ${recognition.tone}">${esc(recognition.label)}</span>`}${isCash && ocr?.icon === 'silver' ? '<span class="quick-badge ok">银色硬币</span>' : ''}${ocr && ocr.ok !== true ? manualSwitchButton(kind, entry, segment) : ''}</div>
       ${note ? `<small class="quick-shot-note">${esc(note)}</small>` : ''}
       ${shotPreviewMarkup(kind, segment, entry, shot)}
-      ${unreadEndCash ? `<small class="quick-shot-note quick-shot-hint">${END_CASH_HINT}</small>` : ''}
+      ${unreadEndCash ? `<div class="quick-unread-row"><small class="quick-shot-note quick-shot-hint">${END_CASH_HINT}</small>${manualSwitchButton(kind, entry, segment)}</div>` : ''}
       ${shotTools(entry, segment, kind)}
       ${isCash && !unreadEndCash ? cashConfirmMarkup(segment, entry, kind) : ''}
     </div>`;
@@ -320,7 +371,7 @@ window.QingchangQuickPage = (() => {
     if (entry.status === 'confirmed') return '';
     const attrs = `data-entry="${esc(entry.id)}" data-segment="${esc(segment.id)}"`;
     return `<details class="quick-shot-actions"><summary>补图 / 替换截图</summary><div>
-      <div class="quick-shot-action-row"><b>哈夫币</b><button class="btn sm" data-act="quick-capture-cash-start" ${attrs}>补开始哈夫币 <kbd>${esc(shortcutLabel(shortcuts.quickCashStart))}</kbd></button><button class="btn sm" data-act="quick-capture-cash-end" ${attrs}>补结束哈夫币 <kbd>${esc(shortcutLabel(shortcuts.quickCashEnd))}</kbd></button></div>
+      <div class="quick-shot-action-row"><b>哈夫币</b><button class="btn sm" data-act="quick-capture-cash-start" ${attrs}>补开始哈夫币 ${shortcutBadge(shortcuts.quickCashStart, { link: false })}</button><button class="btn sm" data-act="quick-capture-cash-end" ${attrs}>补结束哈夫币 ${shortcutBadge(shortcuts.quickCashEnd, { link: false })}</button></div>
       <div class="quick-shot-action-row"><b>导入</b>${['startAsset', 'startCash', 'endAsset', 'endCash'].map(kind => `<button class="btn sm" data-act="quick-import-shot" data-kind="${kind}" ${attrs}>${esc(shotLabel(kind))}</button>`).join('')}</div>
       <p>补图只挂到「${esc(segmentTitle(segment, index))}」这一段，不会操作游戏，也不会新建账号段。同一阶段的总资产和哈夫币截图尽量连续截取，中间不要交易或改变资产。</p>
     </div></details>`;
@@ -357,8 +408,181 @@ window.QingchangQuickPage = (() => {
     <p class="quick-breakdown-note">其他资产变化只用于核对，不会自动加钱，也不能反推六套和 AW子弹消耗数量。哈夫币按右上角银色硬币旁的数值填写；三角券不算。</p>`;
   }
 
+  const manualAmountKeys = {
+    startAsset: { value: 'startTotal', text: 'startTotalText', attr: 'data-quick-seg-start', label: '开始总资产' },
+    endAsset: { value: 'endTotal', text: 'endTotalText', attr: 'data-quick-seg-end', label: '结束总资产' },
+    startCash: { value: 'startCashBalance', text: 'startCashText', attr: 'data-quick-seg-start-cash', label: '开始哈夫币' },
+    endCash: { value: 'endCashBalance', text: 'endCashText', attr: 'data-quick-seg-end-cash', label: '结束哈夫币' }
+  };
+
+  function manualAmountValue(segment, key) {
+    const meta = manualAmountKeys[key];
+    if (!meta) return '';
+    if (segment?.[meta.text]) return String(segment[meta.text]);
+    return segment?.[meta.value] == null ? '' : String(segment[meta.value]);
+  }
+
+  function amountHelpMarkup(value) {
+    const parsed = D.parseAmount(value);
+    if (parsed.normalized && !parsed.ok) return parsed.error;
+    const conversion = D.coinConversionHint(value);
+    if (parsed.ok && conversion) {
+      const formatted = D.formatCoinInput(parsed.value) || String(parsed.value);
+      return `${formatted} 币 · ${conversion}`;
+    }
+    return D.amountHelpText(value) || '填游戏里显示的数字，例如 317,814,999 或 317.8M';
+  }
+
+  function manualAmountField(segment, key) {
+    const meta = manualAmountKeys[key];
+    const raw = manualAmountValue(segment, key);
+    const parsed = D.parseAmount(raw);
+    const shot = L.shotOf(segment, key);
+    const unread = Boolean(shot?.ocr && shot.ocr.ok !== true && raw === '');
+    return `<label class="quick-manual-amount-field${unread ? ' is-unread' : ''}">
+      <span>${meta.label}</span>
+      <input class="input" ${meta.attr} data-quick-amount-input="${key}" data-coin-format inputmode="decimal" autocomplete="off" value="${esc(raw)}" placeholder="例如 317,814,999 或 317.8M" aria-invalid="${parsed.ok ? 'false' : 'true'}">
+      <small class="quick-amount-help ${parsed.normalized ? parsed.ok ? 'is-ok' : 'is-error' : ''}" data-quick-amount-help="${key}">${esc(unread ? '这张图没读准，请在这里手填' : amountHelpMarkup(raw))}</small>
+    </label>`;
+  }
+
+  function manualItemFields(segment, prefix) {
+    const meta = prefix === 'suit'
+      ? { label: '六套', unit: '套', example: '18' }
+      : prefix === 'helmet'
+        ? { label: '六头', unit: '顶', example: '2' }
+        : prefix === 'armor'
+          ? { label: '六甲', unit: '件', example: '3' }
+          : { label: 'AW子弹', unit: '发', example: '4000' };
+    const qty = segment[prefix + 'Qty'];
+    const price = segment[prefix + 'Price'];
+    const unit = segment[prefix + 'PriceUnit'] || '';
+    const treatment = segment[prefix + 'CashTreatment'] || '';
+    const manualFee = segment[prefix + 'ManualFee'];
+    const part = L.itemBalancePart(segment, prefix);
+    const assetOnly = segment.itemCashRule === 'asset-only';
+    const pricingOpen = part.issues.some(issue => !/消耗/.test(issue));
+    const note = part.issues.length
+      ? `<small class="quick-balance-need">${esc(part.issues[0])}</small>`
+      : part.assetOnly
+        ? `<small class="quick-balance-note">双方约定另收，只按这里的数量和单价计算，不从哈夫币现金重复扣。</small>`
+        : part.included
+        ? '<small class="quick-balance-note">已从哈夫币余额扣过，不再另算。</small>'
+        : part.manual
+          ? '<small class="quick-balance-note">按这里填写的实际另收费用计算。</small>'
+          : `<small class="quick-balance-note">按 ${esc(qty ?? 0)} ${meta.unit} × ${part.priceCny == null ? '单价' : unitMoney(part.priceCny)} 计算。</small>`;
+    return `<div class="quick-balance-item quick-manual-item" data-quick-item-row="${prefix}">
+      <div class="quick-manual-item-main">
+        <label class="quick-mini-field quick-manual-qty"><span>${meta.label}消耗</span><input data-quick-item-qty="${prefix}" type="number" min="0" step="1" inputmode="numeric" value="${qty == null ? '' : esc(qty)}" placeholder="没有填 0"><em>${meta.unit}</em></label>
+        <div><span>${meta.label}费用</span><b data-quick-item-money="${prefix}">${part.fee == null ? '还没算好' : money(part.fee)}</b></div>
+      </div>
+      <details class="quick-pricing-details" data-quick-pricing-details="${prefix}" ${pricingOpen ? 'open' : ''}>
+        <summary>计费参数 <span>单价、单位和是否已扣过</span></summary>
+        <div class="quick-balance-fields">
+          <label class="quick-mini-field"><span>单价</span><input data-quick-item-price="${prefix}" type="number" min="0" step="any" value="${price == null ? '' : esc(price)}" placeholder="例如 ${meta.example}"></label>
+          <label class="quick-mini-field"><span>单位</span><select data-quick-item-unit="${prefix}">
+            <option value="" ${unit === '' ? 'selected' : ''}>请选择</option>
+            <option value="cny" ${unit === 'cny' ? 'selected' : ''}>元</option>
+            <option value="game" ${unit === 'game' ? 'selected' : ''}>哈夫币</option>
+          </select></label>
+          ${assetOnly ? '' : `<label class="quick-mini-field quick-mini-wide"><span>是否已从哈夫币余额扣过</span><select data-quick-item-treatment="${prefix}">
+            <option value="" ${treatment === '' ? 'selected' : ''}>请选择，不默认</option>
+            <option value="included" ${treatment === 'included' ? 'selected' : ''}>已扣过，不再另算</option>
+            <option value="separate" ${treatment === 'separate' ? 'selected' : ''}>没扣过，单独加</option>
+            <option value="manual" ${treatment === 'manual' ? 'selected' : ''}>部分包含，填实际另收</option>
+          </select></label>`}
+          ${assetOnly ? '' : `<label class="quick-mini-field" data-quick-item-manual="${prefix}" ${treatment === 'manual' ? '' : 'hidden'}><span>实际另收</span><input data-quick-item-manual-fee="${prefix}" type="number" min="0" step="0.01" value="${manualFee == null ? '' : esc(manualFee)}" placeholder="例如 20"><em>元</em></label>`}
+        </div>
+      </details>
+      ${note}
+    </div>`;
+  }
+
+  function suitBillingSelector(segment) {
+    const mode = segment?.suitBillingMode === 'split' ? 'split' : 'suit';
+    return `<label class="quick-mini-field quick-suit-mode"><span>六套和头甲怎么算</span><select data-quick-suit-mode>
+      <option value="suit" ${mode === 'suit' ? 'selected' : ''}>按六套算（一份头＋甲算一套）</option>
+      <option value="split" ${mode === 'split' ? 'selected' : ''}>六头、六甲分开算</option>
+    </select><small>切换后只按当前选择计费，不会同时加两份。</small></label>`;
+  }
+
+  function signedAmount(value) {
+    if (value == null) return '还没填';
+    if (value === 0) return '0';
+    return value > 0 ? `−${formatAsset(value)}` : `+${formatAsset(-value)}`;
+  }
+
+  function manualCalculationText(breakdown) {
+    if (!breakdown || !breakdown.complete) return '填完四个余额、六套和 AW 子弹数量后，这里显示完整计算过程。';
+    const parts = Array.isArray(breakdown.parts) ? breakdown.parts : [breakdown];
+    const suitQty = parts.reduce((sum, part) => sum + (part.suit?.qty ?? 0), 0);
+    const ammoQty = parts.reduce((sum, part) => sum + (part.ammo?.qty ?? 0), 0);
+    return `资产变化 ${signedAmount(breakdown.totalDelta)} · 哈夫币变化 ${signedAmount(breakdown.cashDelta)} · 六套 ×${suitQty} · AW 子弹 ×${ammoQty} → 租号费 ${money(breakdown.totalFee)}`;
+  }
+
+  function manualBalancePanel(entry, state) {
+    const segments = entry.segments || [];
+    const breakdown = L.entryBalanceBreakdown(entry);
+    const override = entry.actualRentalFee != null;
+    const preferActual = state?.settings?.quick?.balanceManualActualOpen === true;
+    const cards = segments.map((segment, index) => {
+      const per = L.balanceBreakdown(segment);
+      const issues = L.segmentProblems(segment, 'balance-manual');
+      const warnings = L.balanceManualWarnings(segment);
+      return `<article class="quick-manual-card" data-quick-segment="${esc(segment.id)}" data-quick-balance-segment="${esc(segment.id)}">
+        <div class="quick-balance-head">
+          <div><b>${esc(segmentTitle(segment, index))}</b><small>${per.ratio > 0 ? `1 元 = ${esc(ratioWan(per.ratio))} 万哈夫币` : '还差每元兑换比例'}</small></div>
+          <div class="quick-manual-card-actions">
+            <label class="quick-manual-label"><span>账号备注</span><input data-quick-seg-label value="${esc(segment.accountLabel || '')}" placeholder="例如 A号"></label>
+            <button type="button" class="quick-seg-delete" data-act="quick-delete-segment" data-entry="${esc(entry.id)}" data-segment="${esc(segment.id)}">删除本次用号</button>
+          </div>
+        </div>
+        <div class="quick-manual-amount-grid">
+          ${manualAmountField(segment, 'startAsset')}
+          ${manualAmountField(segment, 'endAsset')}
+          ${manualAmountField(segment, 'startCash')}
+          ${manualAmountField(segment, 'endCash')}
+        </div>
+        <label class="quick-mini-field quick-manual-ratio"><span>每元兑换比例</span><input data-quick-seg-ratio type="number" min="0" step="any" value="${esc(ratioWan(segment.ratioCoinPerYuan))}" placeholder="例如 45"><em>万 / 元</em></label>
+        <details class="quick-extras-details">
+          <summary>商行另收的装备和费用</summary>
+          ${suitBillingSelector(segment)}
+          ${segment.suitBillingMode === 'split'
+            ? `${manualItemFields(segment, 'helmet')}${manualItemFields(segment, 'armor')}`
+            : manualItemFields(segment, 'suit')}
+          ${manualItemFields(segment, 'ammo')}
+        </details>
+        <ul class="quick-issues" data-quick-manual-segment-issues ${issues.length ? '' : 'hidden'}>${issues.map(issue => `<li>${esc(friendlyIssue(issue))}</li>`).join('')}</ul>
+        <div class="quick-manual-warnings" data-quick-manual-warnings ${warnings.length ? '' : 'hidden'}>${warnings.map(warning => `<p>${esc(warning)}</p>`).join('')}</div>
+      </article>`;
+    }).join('');
+    const issues = segments.flatMap(segment => L.segmentProblems(segment, 'balance-manual'));
+    return `<div class="quick-balance-panel quick-manual-panel">
+      <p class="quick-balance-lede">填游戏里的四个余额，以及六套和 AW 子弹数量。软件按与截图记账相同的规则计算，不会另算一套。</p>
+      <div class="quick-manual-list" data-quick-manual-list ${override ? 'hidden' : ''}>${cards || '<p class="quick-mode-hint">正在准备账号段。</p>'}</div>
+      <div class="quick-manual-result" data-quick-manual-auto ${override ? 'hidden' : ''}>
+        <div class="quick-manual-result-head"><span>自动计算</span><b id="quick-manual-total">${breakdown.complete ? money(breakdown.totalFee) : issues[0] ? friendlyIssue(issues[0]) : '还没算好'}</b></div>
+        <p data-quick-calculation>${esc(manualCalculationText(breakdown))}</p>
+        <div class="quick-manual-warnings" data-quick-manual-warnings ${breakdown.warnings?.length ? '' : 'hidden'}>${(breakdown.warnings || []).map(warning => `<p>${esc(warning)}</p>`).join('')}</div>
+      </div>
+      <p class="quick-balance-override" data-quick-balance-override ${override ? '' : 'hidden'}>本次按实际租号费 <b>${override ? money(entry.actualRentalFee) : ''}</b></p>
+      <details class="quick-balance-override-box quick-manual-override" data-quick-balance-fee-row ${override || preferActual ? 'open' : ''}>
+        <summary>已知实际金额？直接填</summary>
+        <div class="quick-fee-row quick-balance-fee-row">
+          <label class="quick-field"><span>实际租号费</span><input id="quick-balance-actual-fee" data-quick-field="actualRentalFee" type="number" step="0.01" min="0" value="${entry.actualRentalFee == null ? '' : esc(entry.actualRentalFee)}" placeholder="没有费用可填 0"><small id="quick-manual-fee-help">${esc(feeHelpText('balance-manual', override))}</small></label>
+        </div>
+      </details>
+    </div>`;
+  }
+
   function balanceItemFields(segment, prefix) {
-    const meta = prefix === 'suit' ? { label: '六套', unit: '套', example: '18' } : { label: 'AW子弹', unit: '发', example: '4000' };
+    const meta = prefix === 'suit'
+      ? { label: '六套', unit: '套', example: '18' }
+      : prefix === 'helmet'
+        ? { label: '六头', unit: '顶', example: '2' }
+        : prefix === 'armor'
+          ? { label: '六甲', unit: '件', example: '3' }
+          : { label: 'AW子弹', unit: '发', example: '4000' };
     const qty = segment[prefix + 'Qty'];
     const price = segment[prefix + 'Price'];
     const unit = segment[prefix + 'PriceUnit'] || '';
@@ -448,8 +672,14 @@ window.QingchangQuickPage = (() => {
       return `<article class="quick-balance-card" data-quick-balance-segment="${esc(segment.id)}">
         <div class="quick-balance-head"><b>${esc(segmentTitle(segment, index))}</b><small>${per.ratio > 0 ? `1 元 = ${esc(ratioWan(per.ratio))} 万哈夫币` : '还差每元兑换比例'}</small><button type="button" class="quick-seg-delete" data-act="quick-delete-segment" data-entry="${esc(entry.id)}" data-segment="${esc(segment.id)}">删除本次用号</button></div>
         ${balanceCashFields(segment)}
-        ${balanceItemFields(segment, 'suit')}
-        ${balanceItemFields(segment, 'ammo')}
+        <details class="quick-extras-details">
+          <summary>商行另收的装备和费用</summary>
+          ${assetOnlyRule ? suitBillingSelector(segment) : ''}
+          ${segment.suitBillingMode === 'split'
+            ? `${balanceItemFields(segment, 'helmet')}${balanceItemFields(segment, 'armor')}`
+            : balanceItemFields(segment, 'suit')}
+          ${balanceItemFields(segment, 'ammo')}
+        </details>
       </article>`;
     }).join('');
     return `<div class="quick-balance-panel">
@@ -474,7 +704,7 @@ window.QingchangQuickPage = (() => {
     const issues = segmentIssues(segment, entry);
     const displayIssues = displaySegmentIssues(segment, entry);
     const state = segmentState(segment, entry);
-    const fourShots = isCashMode(entry.rentalMode) || isBalanceMode(entry.rentalMode);
+    const fourShots = isCashMode(entry.rentalMode) || isShotBalanceMode(entry.rentalMode);
     const estimate = L.estimateSegment(segment, estimateModeOf(entry.rentalMode));
     const waitingBalance = endCashUnread(segment);
     const expanded = isOpen || (!isBalanceMode(entry.rentalMode) && issues.length > 0 && supportsShots(entry.rentalMode) && entry.actualRentalFee == null);
@@ -491,7 +721,7 @@ window.QingchangQuickPage = (() => {
           ${shotColumn('startCash', segment, entry, clock(segment.startCashAt))}
           ${shotColumn('endAsset', segment, entry, segment.endedAt ? clock(segment.endTotalAt || segment.endedAt) : '结束后再截')}
           ${shotColumn('endCash', segment, entry, segment.endCashAt ? clock(segment.endCashAt) : '还没补')}
-        </div>${isBalanceMode(entry.rentalMode) ? balanceChangesMarkup(segment) : cashBreakdownMarkup(segment)}` : `<div class="quick-seg-pair">
+        </div>${isShotBalanceMode(entry.rentalMode) ? balanceChangesMarkup(segment) : cashBreakdownMarkup(segment)}` : `<div class="quick-seg-pair">
           ${shotColumn('startAsset', segment, entry, clock(segment.startTotalAt || segment.startedAt))}
           ${shotColumn('endAsset', segment, entry, segment.endedAt ? clock(segment.endTotalAt || segment.endedAt) : '结束后再截')}
         </div>`}
@@ -511,7 +741,7 @@ window.QingchangQuickPage = (() => {
     const openSegment = open && open.entry.id === entry.id ? open.segment : null;
     const fee = L.entryRentalFee(entry);
     const other = Number(entry.otherExpenses) || 0;
-    const fourShots = isCashMode(entry.rentalMode) || isBalanceMode(entry.rentalMode);
+    const fourShots = isCashMode(entry.rentalMode) || isShotBalanceMode(entry.rentalMode);
     const entryPending = entryIssues(entry).length > 0;
     const waitingBalance = segments.some(endCashUnread);
     const target = openSegment || segments[segments.length - 1];
@@ -530,9 +760,9 @@ window.QingchangQuickPage = (() => {
       </div>
       <div class="quick-current-actions">
         ${openSegment
-          ? `<button class="btn primary" data-act="quick-capture-end">截结束总资产 <kbd>${esc(shortcutLabel(shortcuts.quickEnd))}</kbd></button><button class="btn" data-act="quick-review">收工核对</button><button class="btn" data-act="quick-capture-start" disabled title="先结束当前账号">截开始总资产 <kbd>${esc(shortcutLabel(shortcuts.quickStart))}</kbd></button>`
-          : `<button class="btn primary" data-act="quick-review">收工核对</button><button class="btn" data-act="quick-capture-start">继续下一个号 <kbd>${esc(shortcutLabel(shortcuts.quickStart))}</kbd></button>`}
-        ${fourShots && target ? `<button class="btn sm" data-act="quick-capture-cash-start" data-entry="${esc(entry.id)}" data-segment="${esc(target.id)}">补开始哈夫币 <kbd>${esc(shortcutLabel(shortcuts.quickCashStart))}</kbd></button><button class="btn sm" data-act="quick-capture-cash-end" data-entry="${esc(entry.id)}" data-segment="${esc(target.id)}">补结束哈夫币 <kbd>${esc(shortcutLabel(shortcuts.quickCashEnd))}</kbd></button>` : ''}
+          ? `<button class="btn primary" data-act="quick-capture-end">截结束总资产 ${shortcutBadge(shortcuts.quickEnd, { link: false })}</button><button class="btn" data-act="quick-review">收工核对</button><button class="btn" data-act="quick-capture-start" disabled title="先结束当前账号">截开始总资产 ${shortcutBadge(shortcuts.quickStart, { link: false })}</button>`
+          : `<button class="btn primary" data-act="quick-review">收工核对</button><button class="btn" data-act="quick-capture-start">继续下一个号 ${shortcutBadge(shortcuts.quickStart, { link: false })}</button>`}
+        ${fourShots && target ? `<button class="btn sm" data-act="quick-capture-cash-start" data-entry="${esc(entry.id)}" data-segment="${esc(target.id)}">补开始哈夫币 ${shortcutBadge(shortcuts.quickCashStart, { link: false })}</button><button class="btn sm" data-act="quick-capture-cash-end" data-entry="${esc(entry.id)}" data-segment="${esc(target.id)}">补结束哈夫币 ${shortcutBadge(shortcuts.quickCashEnd, { link: false })}</button>` : ''}
         <details class="quick-more"><summary>更多操作</summary><div>
           <button class="btn sm" data-act="quick-filter" data-quick-filter="pending">查看还没记完的</button>
           ${openSegment ? '<span class="quick-more-note">当前账号结束后才能开始下一个号。</span>' : ''}
@@ -578,6 +808,7 @@ window.QingchangQuickPage = (() => {
   function recordRow(entry) {
     const confirmed = entry.status === 'confirmed';
     const net = confirmed ? (entry.net ?? L.entryNet(entry)) : null;
+    const commission = D.commissionBreakdown(entry.income, entry.commissionRate);
     const state = entryState(entry);
     const waitingBalance = (entry.segments || []).some(endCashUnread);
     const note = String(entry.note || '').trim();
@@ -588,7 +819,7 @@ window.QingchangQuickPage = (() => {
         <details class="quick-record-detail"><summary>详情</summary><p>更新于 ${esc(time(entry.updatedAt || entry.createdAt))} · ${entry.segments.length} 个账号</p>${note ? `<p>备注：${esc(note)}</p>` : ''}</details>
       </div>
       <div class="quick-record-amounts">
-        <div class="quick-record-cell quick-record-income" role="cell"><span class="quick-cell-label">收入</span><b>${entry.income == null ? '还差收入' : money(entry.income)}</b></div>
+        <div class="quick-record-cell quick-record-income" role="cell"><span class="quick-cell-label">收入</span><b>${entry.income == null ? '还差收入' : money(entry.income)}</b>${commission.commissionRate > 0 ? `<small>抽成 ${money(commission.commissionAmount)}</small>` : ''}</div>
         <div class="quick-record-cell quick-record-fee" role="cell"><span class="quick-cell-label">费用</span>${feeDetail(entry)}</div>
         <div class="quick-record-cell quick-record-net" role="cell"><span class="quick-cell-label">净收入</span><b class="${net != null && net < 0 ? 'is-negative' : ''}">${net == null ? waitingBalance ? CALC_AFTER_BALANCE : '还没算好' : money(net)}</b></div>
       </div>
@@ -633,14 +864,14 @@ window.QingchangQuickPage = (() => {
     return `<details class="quick-help"><summary class="btn quiet sm">使用说明</summary><div class="quick-help-panel">
       <h3>快速记账怎么用</h3>
       <ol>
-        <li>在游戏“个人信息 → 烽火地带”打开总资产页，按 <kbd>${esc(shortcutLabel(shortcuts.quickStart))}</kbd> 保存开始总资产。</li>
-        <li>切到游戏内可见哈夫币的页面，按 <kbd>${esc(shortcutLabel(shortcuts.quickCashStart))}</kbd> 保存开始哈夫币余额。</li>
-        <li>正常游玩；换号前总资产页按 <kbd>${esc(shortcutLabel(shortcuts.quickEnd))}</kbd>，哈夫币页按 <kbd>${esc(shortcutLabel(shortcuts.quickCashEnd))}</kbd>。全过程不需要切回轻场。</li>
+        <li>在游戏“个人信息 → 烽火地带”打开总资产页，按 ${shortcutBadge(shortcuts.quickStart)} 保存开始总资产。</li>
+        <li>切到游戏内可见哈夫币的页面，按 ${shortcutBadge(shortcuts.quickCashStart)} 保存开始哈夫币余额。</li>
+        <li>正常游玩；换号前总资产页按 ${shortcutBadge(shortcuts.quickEnd)}，哈夫币页按 ${shortcutBadge(shortcuts.quickCashEnd)}。全过程不需要切回轻场。</li>
         <li>收工后再回轻场点“收工核对”，检查截图、确认数值并填写收入和费用。</li>
       </ol>
       <p>总资产和哈夫币各用独立快捷键：${esc(shortcutLabel(shortcuts.quickStart))} / ${esc(shortcutLabel(shortcuts.quickCashStart))} / ${esc(shortcutLabel(shortcuts.quickEnd))} / ${esc(shortcutLabel(shortcuts.quickCashEnd))}。截图不会操作游戏；按钮仍保留为备用入口。</p>
       <p>自动读数只给候选值，保存前请对一眼原图。哈夫币只认银色硬币旁的数值，三角券不算。没读准时不会自动填成余额，也不会按 0 计算。总资产比开始时多，可以照常收工，但要填实际用掉的六套和 AW子弹数量；哈夫币比开始时多，要填应计费哈夫币消耗或整笔实际租号费。</p>
-      <p>快速记账和详细订单不会自动合并；同一笔收入请只记一次。</p>
+      <p>快速记账和接单跟踪都进入统一账本；从跟踪单的“继续记账”打开时会更新原单，不会重复入账。单独补记与已有原单无关时，请只记录一次。</p>
       <button class="btn sm" data-nav="settings" data-settings-tab="accounting">修改默认比例、六套和 AW子弹单价</button>
     </div></details>`;
   }
@@ -679,7 +910,7 @@ window.QingchangQuickPage = (() => {
   function retakeBanner(retake) {
     if (!retake) return '';
     return `<section class="quick-retake-banner" role="status">
-      <div><b>正在重拍：${esc(retake.label || '截图')}</b><p>请在游戏内按 <kbd>${esc(shortcutLabel(retake.shortcut))}</kbd>。新图保存成功前旧图保留。</p></div>
+      <div><b>正在重拍：${esc(retake.label || '截图')}</b><p>请在游戏内按 ${shortcutBadge(retake.shortcut, { link: false })}。新图保存成功前旧图保留。</p></div>
       <button type="button" class="btn sm" data-act="quick-cancel-retake">取消重拍</button>
     </section>`;
   }
@@ -696,7 +927,7 @@ window.QingchangQuickPage = (() => {
           const status = guideStepState(segment, step.kind, opts.capture);
           return `<div class="quick-guide-row is-${status.tone}">
             <span class="quick-guide-page"><b>${step.title}</b><small>${step.page}</small></span>
-            <kbd>${esc(shortcutLabel(shortcuts[step.shortcut]))}</kbd>
+            ${shortcutBadge(shortcuts[step.shortcut])}
             <span class="quick-guide-state">${status.label}</span>
           </div>`;
         }).join('')}</div>
@@ -704,7 +935,7 @@ window.QingchangQuickPage = (() => {
       ${allReady
         ? `<div class="quick-guide-callout is-ready"><span><b>四张截图已齐</b>，去核对金额、自动读出的数字和截图。</span><button type="button" class="btn sm primary" data-act="quick-review">去核对</button></div>`
         : !segment
-          ? `<div class="quick-guide-callout"><span>还没有开始本轮截图。先打开总资产页，按 <kbd>${esc(shortcutLabel(shortcuts.quickStart))}</kbd> 开始。</span><button type="button" class="btn sm" data-act="quick-capture-start">开始截图</button></div>`
+          ? `<div class="quick-guide-callout"><span>还没有开始本轮截图。先打开总资产页，按 ${shortcutBadge(shortcuts.quickStart)} 开始。</span><button type="button" class="btn sm" data-act="quick-capture-start">开始截图</button></div>`
           : `<div class="quick-guide-callout"><span>总资产和哈夫币要分别截；每行只按对应的快捷键。</span></div>`}
     </section>`;
   }
@@ -721,52 +952,91 @@ window.QingchangQuickPage = (() => {
 
   function home(state, opts = {}) {
     const todayKey = opts.todayKey || L.dayKey();
-    const summary = L.summary(state, todayKey);
+    const quickSummary = L.summary(state, todayKey);
+    const accounting = opts.accounting || window.QingchangAccountingLedger?.summaryForDate?.(state, todayKey) || null;
+    const detailedNet = Number.isFinite(Number(opts.detailedNet))
+      ? Number(opts.detailedNet)
+      : typeof opts.net === 'function' ? (Number(opts.net()) || 0) : 0;
+    const totalNet = accounting ? Number(accounting.net) || 0 : quickSummary.todayNet + detailedNet;
+    const income = accounting ? Number(accounting.income) || 0 : quickSummary.todayNet + detailedNet;
+    const rentalCost = accounting ? Number(accounting.rentalCost) || 0 : 0;
+    const otherExpense = accounting ? Number(accounting.otherExpense) || 0 : 0;
+    const confirmedCount = accounting ? Number(accounting.confirmedCount) || 0 : quickSummary.confirmedCount;
+    const target = Math.max(0, Number(state.settings?.goal) || 0);
+    const remaining = target > 0 ? Math.max(0, target - totalNet) : 0;
+    const progress = target > 0 ? Math.max(0, Math.min(100, totalNet / target * 100)) : 0;
     const shortcuts = { ...L.defaultShortcuts(), ...(state.settings?.shortcuts || {}) };
     const open = L.openSegment(state);
     const { all, pending, confirmed } = splitEntries(state);
     const current = open?.entry || pending[0] || null;
     const otherPending = pending.filter(entry => entry.id !== current?.id);
-    const detailedNet = Number.isFinite(Number(opts.detailedNet)) ? Number(opts.detailedNet) : typeof opts.net === 'function' ? (Number(opts.net()) || 0) : 0;
-    const totalNet = summary.todayNet + detailedNet;
-    const isEmptyBook = all.length === 0 && totalNet === 0;
+    const trackingOrder = [...(state.orders || [])]
+      .filter(order => order && !order.sample && ['未开始', '进行中', '已暂停'].includes(order.status))
+      .sort((a, b) => Date.parse(b.updatedAt || b.startedAt || b.createdAt || 0) - Date.parse(a.updatedAt || a.startedAt || a.createdAt || 0))[0] || null;
+    const isEmptyBook = all.length === 0 &&
+      !(state.orders || []).length &&
+      !(state.rentalSettlements || []).length &&
+      !(state.accountingExpenses || []).length;
     if (isEmptyBook) recentFilter = 'all';
     const groups = recentGroups(pending, confirmed, recentFilter);
     const counts = { all: all.length, pending: pending.length, confirmed: confirmed.length };
+    const pendingStateCount = Math.max(pending.length, Number(accounting?.pendingCount) || 0);
+    const guideExpanded = opts.guideClosed ? false : Boolean(
+      opts.guideOpen ||
+      opts.quickRetake ||
+      opts.capture?.busy ||
+      (current?.segments || []).some(segment => ['startAsset', 'startCash', 'endAsset', 'endCash'].some(kind => L.shotOf(segment, kind)?.image))
+    );
     return `<div class="workflow-home quick-home">
       <header class="quick-page-head">
-        <div><h1>陪玩工作台</h1><p>${isEmptyBook ? `记一笔，或按 ${esc(shortcutLabel(shortcuts.quickStart))} 开始截图留证。` : '打完几个号再一起记；截图只留证，确认后才计入收入。'}</p></div>
+        <div><h1>陪玩工作台</h1><p>${isEmptyBook ? '今天从记一笔开始。' : `记一笔，或按 ${esc(shortcutLabel(shortcuts.quickStart))} 开始截图留证。`}</p></div>
         <div class="quick-head-actions">
-          ${state.demo ? '<span class="quick-demo-badge">演示数据</span>' : ''}
           ${helpMarkup(shortcuts)}
-          <button class="btn primary" data-act="quick-new">${pending.length ? '继续记账' : '记一笔'}</button>
+          <button class="btn primary" data-act="quick-new">${pending.length ? '继续记账' : '＋ 记一笔'}</button>
+          <button class="btn" data-act="new-order">接单跟踪</button>
         </div>
       </header>
       ${retakeBanner(opts.quickRetake)}
-      <section class="quick-panel quick-overview">
+      <section class="quick-panel quick-overview quick-accounting-overview quick-primary-dashboard">
         <div class="quick-overview-main">
-          <span class="quick-label">今日净收入</span>
+          <span class="quick-label">今日净收入 <details class="quick-source-help"><summary aria-label="今日净收入统计口径">?</summary><div><b>只统计已经完成的记录</b><p>草稿和演示单不计入；还号统一结的号钱在退号结账当天计入。</p></div></details></span>
           <strong class="quick-total ${totalNet < 0 ? 'is-negative' : ''}">${money(totalNet)}</strong>
-          ${isEmptyBook
-            ? '<small>今天还没有收入；记一笔后，快速记账和详细订单会分别汇总。</small>'
-            : `<div class="quick-sources">
-              <span>快速记账 <b>${money(summary.todayNet)}</b></span>
-              <span>详细订单 <b>${money(detailedNet)}</b></span>
-              <details class="quick-source-help"><summary aria-label="两套账说明">?</summary><div><b>两套账不自动合并</b><p>快速记账和详细订单各自记录；同一笔收入请只记一次。</p></div></details>
-            </div>
-            <small>还没记完的记录不计入今日净收入；详细订单以“订单记录”为准。</small>`}
+          <div class="quick-sources quick-unified-sources">
+            <span>已确认收入 <b>${money(income)}</b></span>
+            <span>号钱 <b>${money(rentalCost)}</b></span>
+            <span>其他支出 <b>${money(otherExpense)}</b></span>
+            <span>账目 <b>${confirmedCount} 笔</b></span>
+          </div>
         </div>
-        ${isEmptyBook ? '' : `<button class="quick-pending-link ${pending.length ? '' : 'is-empty'}" data-act="quick-filter" data-quick-filter="pending" ${pending.length ? '' : 'disabled'}>
-          <span>还没记完</span><b>${pending.length} 笔</b><em>${pending.length ? '查看' : '暂无'}</em>
-        </button>`}
+        <button class="quick-pending-link ${pendingStateCount ? '' : 'is-empty'}" data-act="quick-filter" data-quick-filter="pending" ${pendingStateCount ? '' : 'disabled'}>
+          <span>还没记完</span><b>${pendingStateCount} 笔</b><em>${pendingStateCount ? '查看' : '暂无'}</em>
+        </button>
+        <div class="quick-target-copy quick-target-compact">
+          <div><span class="quick-label">今日净赚目标</span><label class="quick-target-input">¥ <input type="number" min="0" step="10" data-setting="goal" value="${esc(target)}" aria-label="今日净赚目标"></label></div>
+          <strong>${target > 0 ? (remaining > 0 ? `还差 ${money(remaining)}` : totalNet > target ? `已超额 ${money(totalNet - target)}` : '今天已达标') : '还没设置目标'}</strong>
+          <div class="quick-target-track" role="progressbar" aria-valuemin="0" aria-valuemax="${target || 100}" aria-valuenow="${Math.max(0, Math.min(target || 100, totalNet))}"><i style="--goal-progress:${(progress / 100).toFixed(4)}"></i></div>
+          <small>${target > 0 ? `已完成 ${progress.toFixed(1)}%` : '点金额可直接设置'}</small>
+        </div>
+      </section>
+      ${trackingOrder ? `<section class="quick-panel quick-tracking-entry quick-tracking-compact" data-quick-tracking-entry>
+        <div><span class="quick-label">进行中的接单跟踪</span><h2>${esc(trackingOrder.name || '当前跟踪单')}</h2><p>${esc(trackingOrder.status)} · 继续补记会更新同一笔订单</p></div>
+        <div class="quick-head-actions"><button class="btn" data-act="quick-order-settle" data-id="${esc(trackingOrder.id)}">继续记账</button><button class="btn primary" data-act="edit-order" data-id="${esc(trackingOrder.id)}">去结算</button></div>
+      </section>` : ''}
+      <section class="quick-panel quick-guide-entry" aria-label="四图快捷截图">
+        <button type="button" class="quick-guide-entry-toggle" data-act="quick-toggle-guide" aria-expanded="${guideExpanded}">
+          <span><b>四图快捷截图</b><small>${guideExpanded ? '正在进行或已有截图' : `总资产 + 哈夫币，共四张 · ${esc(shortcutLabel(shortcuts.quickStart))} 开始`}</small></span>
+          <span class="quick-guide-entry-action">${guideExpanded ? '收起' : '查看步骤'}</span>
+        </button>
+        <div class="qc-collapse${guideExpanded ? ' is-open' : ''}" data-quick-guide-collapse aria-hidden="${!guideExpanded}">
+          <div>${guideMarkup(state, opts)}</div>
+        </div>
       </section>
       <section class="quick-panel quick-current${current ? '' : ' is-empty'}" data-quick-current>
         <div class="quick-section-head"><div><h2>本次记录</h2>${current ? '<p>当前这笔和未完成的账号</p>' : ''}</div>${current ? (() => { const currentState = entryState(current, open?.entry.id === current.id); return `<span class="pill ${currentState.cls}" title="${esc(currentState.title || currentState.label)}">${esc(currentState.label)}</span>`; })() : ''}</div>
         ${feedbackMarkup()}
-        ${guideMarkup(state, opts)}
         ${current ? currentMarkup(current, open, shortcuts) : `<div class="quick-current-empty">
           <div class="quick-empty-mark">¥</div>
-          <div><h3>收工了，记下这次收入</h3>${isEmptyBook ? '' : `<p>没有进行中的截图；可以直接记一笔，或按 ${esc(shortcutLabel(shortcuts.quickStart))} 开始截图留证。</p>`}</div>
+          <div><h3>收工了，记下这次收入</h3>${isEmptyBook ? '' : '<p>也可以直接开始下一组截图。</p>'}</div>
           <div class="quick-empty-actions">${captureButton('quick-capture-start', '开始截图', shortcuts.quickStart, captureFeedback?.status === 'busy')}</div>
         </div>`}
         ${otherPending.length ? otherPendingMarkup(otherPending) : ''}
@@ -801,14 +1071,14 @@ window.QingchangQuickPage = (() => {
     const when = shot?.at ? clock(shot.at) : kind.startsWith('start') ? clock(segment.startedAt) : segment.endedAt ? clock(segment.endedAt) : '结束后再截';
     const note = shotNote(kind, shot);
     const canUseOcr = ocr?.ok && Number(ocr.value) !== Number(value);
-    return `<section class="quick-asset-editor quick-shot-editor" ${isCash ? `data-quick-cash-editor ${isCashMode(entry.rentalMode) ? '' : 'hidden'}` : ''}>
+    return `<section class="quick-asset-editor quick-shot-editor${unreadEndCash ? ' is-unread' : ''}" ${isCash ? `data-quick-cash-editor ${isCashMode(entry.rentalMode) ? '' : 'hidden'}` : ''}>
       <div class="quick-asset-editor-head"><span>${esc(shotLabel(kind))}</span><small>${esc(when)}</small></div>
-      <input class="input" ${attr} data-quick-input="${kind}" aria-label="${esc(shotLabel(kind))}" value="${esc(assetInput(value))}" placeholder="${isCash ? '例如 3319K、3,319,000 或 450万' : '例如 317814999 或 317.8M'}">
-      <small>${value == null ? (isCash ? '界面显示值或原始币值；三角券不要填进来' : '可输入原始币值或 M / 万缩写') : isCash ? `换算为 ${esc(formatCoins(value))}` : `显示约 ${esc(formatAsset(value))}`}</small>
+      <input class="input" ${attr} data-quick-input="${kind}" data-coin-format aria-label="${esc(shotLabel(kind))}" value="${esc(assetInput(value))}" aria-invalid="${D.parseAmount(assetInput(value)).ok ? 'false' : 'true'}" placeholder="${isCash ? '例如 3,319,000、3319K 或 450万' : '例如 317,814,999 或 317.8M'}">
+      <small class="quick-amount-help ${D.parseAmount(assetInput(value)).normalized ? D.parseAmount(assetInput(value)).ok ? 'is-ok' : 'is-error' : ''}" data-quick-amount-help="${kind}">${esc(amountHelpMarkup(assetInput(value)))}</small>
       ${note ? `<small class="quick-shot-note">${esc(note)}</small>` : ''}
-      <div class="quick-badges"><span class="quick-badge ${source.tone}">${esc(source.label)}</span>${unreadEndCash ? '' : `<span class="quick-badge ${recognition.tone}">${esc(recognition.label)}</span>`}${canUseOcr ? `<button type="button" class="quick-badge manual" data-act="quick-use-ocr" data-kind="${kind}" data-entry="${esc(entry.id)}" data-segment="${esc(segment.id)}">采用自动读数 ${esc(ocr.valueText || '')}</button>` : ''}</div>
+      <div class="quick-badges"><span class="quick-badge ${source.tone}">${esc(source.label)}</span>${unreadEndCash ? '' : `<span class="quick-badge ${recognition.tone}">${esc(recognition.label)}</span>`}${canUseOcr ? `<button type="button" class="quick-badge manual" data-act="quick-use-ocr" data-kind="${kind}" data-entry="${esc(entry.id)}" data-segment="${esc(segment.id)}">采用自动读数 ${esc(ocr.valueText || '')}</button>` : ''}${ocr && ocr.ok !== true ? manualSwitchButton(kind, entry, segment) : ''}</div>
       ${shotPreviewMarkup(kind, segment, entry, shot)}
-      ${unreadEndCash ? `<small class="quick-shot-note quick-shot-hint">${END_CASH_HINT}</small>` : ''}
+      ${unreadEndCash ? `<div class="quick-unread-row"><small class="quick-shot-note quick-shot-hint">${END_CASH_HINT}</small>${manualSwitchButton(kind, entry, segment)}</div>` : ''}
       ${shotTools(entry, segment, kind)}
       ${isCash && !unreadEndCash ? cashConfirmMarkup(segment, entry, kind) : ''}
     </section>`;
@@ -818,7 +1088,7 @@ window.QingchangQuickPage = (() => {
     const issues = displaySegmentIssues(segment, entry);
     const state = segmentState(segment, entry);
     const cash = isCashMode(entry.rentalMode);
-    const balance = isBalanceMode(entry.rentalMode);
+    const balance = isShotBalanceMode(entry.rentalMode);
     const fourShots = cash || balance;
     return `<article class="quick-segment-editor" data-quick-segment="${esc(segment.id)}">
       <div class="quick-segment-editor-head"><div><b>${esc(segmentTitle(segment, index))}</b><small>${esc(clock(segment.startedAt))} → ${segment.endedAt ? esc(clock(segment.endedAt)) : '进行中'}</small></div><div class="quick-segment-editor-tools"><span class="pill ${state.cls}">${esc(state.label)}</span><button type="button" class="quick-seg-delete" data-act="quick-delete-segment" data-entry="${esc(entry.id)}" data-segment="${esc(segment.id)}">删除本次用号</button></div></div>
@@ -842,13 +1112,43 @@ window.QingchangQuickPage = (() => {
     </details>`;
   }
 
-  function entryModal(state, entry) {
+  function entryModal(state, entry, options = {}) {
     const segments = entry.segments || [];
     const estimate = L.entryEstimate(entry);
     const issues = entryIssues(entry);
     const mode = entry.rentalMode;
+    const billingOption = entry.billingOption || L.billingOptionForMode(mode);
     const cash = isCashMode(mode);
     const balance = isBalanceMode(mode);
+    const balanceManual = isManualBalanceMode(mode);
+    const balanceItems = isShotBalanceMode(mode);
+    const fillMethod = entry.fillMethod || (balanceManual ? 'manual' : 'screenshot');
+    const coinMode = balanceManual ? 'balance-manual' : 'balance-items';
+    const leases = state.rentalLeases || [];
+    const entryLeaseIds = [...new Set([entry.rentalLeaseId, ...segments.map(segment => segment.rentalLeaseId)].filter(Boolean))];
+    const selectedLeaseId = entryLeaseIds.length === 1 ? entryLeaseIds[0] : '';
+    const selectedLease = leases.find(lease => lease.id === selectedLeaseId) || null;
+    const wholeLease = selectedLease?.settlementMode === 'whole';
+    const hasWholeLinkedSegment = segments.some(segment => leases.find(lease => lease.id === segment.rentalLeaseId)?.settlementMode === 'whole');
+    const wholeLinked = Boolean(wholeLease || (!selectedLeaseId && hasWholeLinkedSegment));
+    const consumptionExists = hasConsumptionData(entry);
+    const wholeCostOpen = !wholeLinked || options.wholeCostOpen === true || (options.wholeCostOpen == null && consumptionExists);
+    const autoCreatedSegmentIds = new Set(options.autoCreatedSegmentIds || []);
+    const segmentDetailsHaveContent = segments.some(segment => !autoCreatedSegmentIds.has(segment.id) && Boolean(
+      segment.accountLabel ||
+      segment.endedAt ||
+      ['startShot','startShotThumb','startCashShot','startCashShotThumb','endShot','endShotThumb','endCashShot','endCashShotThumb']
+        .some(key => segment[key])
+    ));
+    const detailSegmentCount = segments.filter(segment => !autoCreatedSegmentIds.has(segment.id)).length;
+    const advanced = {
+      expenses: options.advanced?.expenses === true || Number(entry.otherExpenses) > 0,
+      commission: options.advanced?.commission === true || Number(entry.commissionRate) > 0,
+      note: options.advanced?.note === true || Boolean(String(entry.note || '').trim()),
+      details: options.advanced?.details === true || segmentDetailsHaveContent,
+      more: options.advanced?.more === true
+    };
+    const leaseOptions = leases.map(lease => `<option value="${esc(lease.id)}" ${lease.id === selectedLeaseId ? 'selected' : ''}>${esc(lease.remark || lease.loginAccount || '未命名租号')} · ${esc([lease.platform || '未填平台', lease.region || '未填区服'].join(' / '))} · ${lease.settlementMode === 'whole' ? '还号统一结' : '按单结'}</option>`).join('');
     const cashBreakdown = L.entryCashBreakdown(entry);
     const cashDataReady = cashBreakdown.dataComplete;
     const cashFeeReady = cashBreakdown.complete && segments.every(segment => segmentIssues(segment, entry).length === 0);
@@ -858,8 +1158,8 @@ window.QingchangQuickPage = (() => {
     const cashItemReady = cashBreakdown.parts.length > 0 && cashBreakdown.parts.every(part => part.itemDelta != null);
     const cashFeeNeeded = cash && cashNeedsManualFee(cashBreakdown);
     const cashLabels = cashDeltaLabels(cashBreakdown);
-    const overrideActive = supportsShots(mode) && entry.actualRentalFee != null;
-    const legacyMode = mode === 'asset' || mode === 'cash-items';
+    const overrideActive = supportsFeeIssues(mode) && entry.actualRentalFee != null;
+    const legacyMode = mode === 'cash-items';
     const feeRowVisible = !balance && (mode === 'manual' || overrideActive || cashFeeNeeded);
     const cashWarningText = cashFeeNeeded ? cashBreakdown.estimateBlockedReason : '';
     const issueMarkup = overrideActive
@@ -869,79 +1169,119 @@ window.QingchangQuickPage = (() => {
         : waitingBalance && (cash || balance)
           ? `<span class="quick-issue">${CALC_AFTER_BALANCE}</span>`
           : '<span class="quick-issue is-clear">截图数据完整，可以确认。</span>';
-    const modeOption = (value, title, detail) => `<label class="quick-mode-option"><input type="radio" name="quick-rental-mode" value="${value}" ${mode === value ? 'checked' : ''}><span><b>${title}</b><small>${detail}</small></span></label>`;
+    const selectedBillingKey = legacyMode ? '' : billingOption === 'coin' ? 'coin' : mode === 'manual' ? 'actual' : mode === 'asset' ? 'asset' : mode === 'none' ? 'none' : '';
+    const togglePill = (key,label,active) => `<button type="button" class="quick-detail-toggle${active ? ' is-open' : ''}" data-act="quick-toggle-detail" data-quick-detail="${key}" aria-expanded="${active}">${esc(label)}</button>`;
     return `<div class="quick-entry-modal" data-quick-entry="${esc(entry.id)}">
       <div class="quick-entry-topbar">
         <span>${entry.status === 'confirmed' ? '这笔已确认；修改金额、删图或删账号段会进入更正。' : '确认后才计入净收入；保存前可继续核对。'}</span>
-        <button type="button" class="btn quiet danger-text sm" data-act="quick-delete" data-id="${esc(entry.id)}">删除整笔记录</button>
       </div>
       <section class="quick-form-section">
-        <div class="quick-form-section-head"><div><h3>收入与支出</h3><p>收入为 0 也要明确填写；留空和 0 不是一回事。</p></div>${entry.status === 'confirmed' ? `<span class="pill">记账日期 ${esc(entry.accountingDate || '—')}</span>` : ''}</div>
+        ${entry.status === 'confirmed' ? `<div class="quick-form-section-head quick-income-meta"><span class="pill">记账日期 ${esc(entry.accountingDate || '—')}</span></div>` : ''}
         ${entry.status === 'confirmed' ? `<div class="quick-accounting-date">首次确认 ${esc(stamp(entry.confirmedAt))}。修改金额或备注不会搬动收入日期。</div>` : ''}
         <div class="quick-entry-primary">
           <label class="quick-field quick-income-field"><span>这次收入</span><input id="quick-income" data-quick-field="income" type="number" step="0.01" value="${entry.income == null ? '' : esc(entry.income)}" placeholder="例如 300"><small>没有收入也请填 0</small></label>
-          <label class="quick-field"><span>其他支出</span><input id="quick-other-expenses" data-quick-field="otherExpenses" type="number" step="0.01" min="0" value="${esc(entry.otherExpenses ?? 0)}"><small>默认 0</small></label>
+        </div>
+        <label class="quick-field quick-lease-picker"><span>账号 / 租期</span><select data-quick-lease>
+          <option value="">不关联租号管理</option>
+          ${leaseOptions}
+        </select><small>${selectedLease ? `已关联 ${esc(selectedLease.remark || selectedLease.loginAccount || '当前租号')}；${wholeLease ? '本单只记收入，号钱在还号时统一结。' : '号钱按本单计费方式结算。'}` : entryLeaseIds.length > 1 ? '这笔包含多个租号；请在各个使用记录里保留原关联。' : '打完补记时也可以选择这次实际租用的账号。'}</small></label>
+        <div class="quick-detail-toggles" aria-label="可选记账内容">
+          ${togglePill('commission', Number(entry.commissionRate) > 0 ? `俱乐部抽成 ${money(D.commissionBreakdown(entry.income, entry.commissionRate).commissionAmount)}` : '俱乐部抽成', advanced.commission)}
+          ${togglePill('expenses', Number(entry.otherExpenses) > 0 ? `其他支出 ${money(entry.otherExpenses)}` : '其他支出', advanced.expenses)}
+          ${togglePill('note', entry.note ? '备注已填写' : '备注', advanced.note)}
+          ${togglePill('details', detailSegmentCount ? `换号段 / 截图 ${detailSegmentCount}` : '添加换号段 / 补截图', advanced.details)}
+          ${togglePill('more', '更多选项', advanced.more)}
+        </div>
+        <div class="qc-collapse${advanced.commission ? ' is-open' : ''}" data-quick-detail-collapse="commission" aria-hidden="${!advanced.commission}">
+          <div><label class="quick-field quick-advanced-field quick-commission-field"><span>俱乐部抽成（%）</span><input id="quick-commission-rate" data-quick-field="commissionRate" type="number" min="0" max="100" step="0.1" value="${esc(D.normalizeCommissionRate(entry.commissionRate) ?? 0)}"><small id="quick-commission-preview">${esc(quickCommissionText(entry.income, entry.commissionRate))}</small></label></div>
+        </div>
+        <div class="qc-collapse${advanced.expenses ? ' is-open' : ''}" data-quick-detail-collapse="expenses" aria-hidden="${!advanced.expenses}">
+          <div><label class="quick-field quick-advanced-field"><span>其他支出</span><input id="quick-other-expenses" data-quick-field="otherExpenses" type="number" step="0.01" min="0" value="${esc(entry.otherExpenses ?? 0)}"><small>默认 0；不是租号费的支出记在这里。</small></label></div>
         </div>
       </section>
       <section class="quick-form-section">
-        <div class="quick-form-section-head"><div><h3>租号费</h3><p>按这次实际约定选择一种计费方式。</p></div><span class="pill">${esc(modeLabel(mode))}</span></div>
-        <div class="quick-mode-options quick-mode-primary">
-          ${modeOption('none', '不计租号费', '明确没有租号费')}
-          ${modeOption('manual', '直接填写', '按实际支付填写')}
-          ${modeOption('balance-items', '截图记账', '填六套 / AW 子弹，软件算费用')}
-        </div>
-        <details class="quick-legacy-modes" ${legacyMode ? 'open' : ''}>
-          <summary>使用旧版计费方式（历史记录）</summary>
-          <div class="quick-mode-options">
-            ${modeOption('asset', '按总资产截图估算', '旧版：只用总资产差额')}
-            ${modeOption('cash-items', '旧版截图核对', '历史记录保留，不按新规则重算')}
+        <div class="quick-form-section-head"><div><h3>租号费</h3><p>${wholeLinked ? '本单只记收入，号钱在还号时统一结。' : '选择这一单实际采用的计费方式。'}</p></div><span class="pill">${wholeLinked ? '还号统一结' : esc(modeLabel(mode))}</span></div>
+        ${wholeLinked ? `<div class="quick-whole-lease-note"><span>本单只记收入，号钱在还号时统一结</span><button type="button" class="quick-detail-toggle${wholeCostOpen ? ' is-open' : ''}" data-act="quick-toggle-detail" data-quick-detail="whole-cost" aria-expanded="${wholeCostOpen}">记录本单消耗（可选）</button></div>` : ''}
+        <div class="qc-collapse quick-single-cost${wholeCostOpen ? ' is-open' : ''}" data-quick-detail-collapse="whole-cost" aria-hidden="${!wholeCostOpen}">
+          <div>
+            ${billingChoiceCards({
+              name:'quick-rental-mode',
+              label:'本单租号计费方式',
+              selected:selectedBillingKey,
+              values:{coin:coinMode,asset:'asset',actual:'manual',none:'none'}
+            })}
+            <div class="quick-fill-method" data-quick-fill-method-wrap ${billingOption === 'coin' ? '' : 'hidden'}>
+              <div class="quick-fill-method-copy"><span>纯币数字怎么填</span><small>截图和手填只是录数方式，费用都按纯币规则计算。</small></div>
+              <div class="qc-segment quick-fill-segment" role="radiogroup" aria-label="纯币数字怎么填">
+                <label class="qc-segment-option${fillMethod !== 'manual' ? ' is-selected' : ''}"><input type="radio" name="quick-fill-method" value="screenshot" ${fillMethod !== 'manual' ? 'checked' : ''}><span>截图识别</span></label>
+                <label class="qc-segment-option${fillMethod === 'manual' ? ' is-selected' : ''}"><input type="radio" name="quick-fill-method" value="manual" ${fillMethod === 'manual' ? 'checked' : ''}><span>手填数字</span></label>
+              </div>
+            </div>
+            <details class="quick-legacy-modes" ${legacyMode ? 'open' : ''}>
+              <summary>查看旧版计费记录</summary>
+              <div class="quick-mode-options">
+                <label class="quick-mode-option${legacyMode ? ' is-selected' : ''}"><input type="radio" name="quick-rental-mode" value="cash-items" ${legacyMode ? 'checked' : ''}><span><b>旧版截图核对</b><small>历史记录保留，不按新规则重算</small></span></label>
+              </div>
+            </details>
+            <div class="quick-fee-row${cashFeeNeeded && !overrideActive ? ' is-required' : ''}" data-quick-fee-row ${feeRowVisible ? '' : 'hidden'}>
+              <label class="quick-field"><span>实际租号费</span><input id="quick-actual-fee" data-quick-field="actualRentalFee" type="number" step="0.01" min="0" value="${entry.actualRentalFee == null ? '' : esc(entry.actualRentalFee)}" placeholder="例如 80"><small id="quick-fee-help">${esc(feeHelpText(mode, overrideActive, cashFeeNeeded && !overrideActive ? cashBreakdown.estimateBlockedReason : ''))}</small></label>
+            </div>
+            <div class="quick-mode-panel" data-quick-mode-panel="none" ${mode === 'none' ? '' : 'hidden'}>
+              <div class="quick-zero-fee"><span>本次不计租号费</span><b>¥0.00</b></div>
+              ${segments.length ? '<p class="quick-preserve-note">截图和自动读数仍保留；切换计费方式不会删除它们。</p>' : ''}
+            </div>
+            <div class="quick-mode-panel" data-quick-mode-panel="manual" ${mode === 'manual' ? '' : 'hidden'}>
+              <p class="quick-mode-hint">直接填写实际支付的租号费；没有截图也可以正常记账。</p>
+            </div>
+            <div class="quick-mode-panel" data-quick-mode-panel="balance-manual" ${balanceManual ? '' : 'hidden'}>
+              ${manualBalancePanel(entry, state)}
+            </div>
+            <div class="quick-mode-panel" data-quick-mode-panel="balance-items" ${balanceItems ? '' : 'hidden'}>
+              ${balancePanel(entry)}
+            </div>
+            <div class="quick-mode-panel" data-quick-mode-panel="asset" ${mode === 'asset' ? '' : 'hidden'}>
+              <div class="quick-asset-summary">
+                <div><span>截图估算</span><b id="quick-estimate-preview">${estimate == null ? '还没算好' : money(estimate)}</b></div>
+                <div><span>账号数</span><b>${segments.length}</b></div>
+                <div><span>当前采用</span><b id="quick-fee-status">${esc(feeStatus(entry))}</b></div>
+              </div>
+              <div class="quick-asset-tools"><button type="button" class="btn sm" data-act="quick-toggle-override">${overrideActive ? '恢复按截图估算' : '按实际支付修改'}</button><small>${overrideActive ? '当前使用实际支付金额' : '当前使用截图估算'}</small></div>
+              <div id="quick-asset-issues" class="quick-asset-issues">${issueMarkup}</div>
+              ${segments.length ? '' : '<p class="quick-mode-hint">这笔没有截图账号；可切换为“实付”，或关闭窗口后开始截图。</p>'}
+            </div>
+            <div class="quick-mode-panel" data-quick-mode-panel="cash-items" ${cash ? '' : 'hidden'}>
+              <div class="quick-asset-summary quick-cash-summary">
+                <div><span id="quick-cash-total-label">${cashLabels.total}</span><b id="quick-cash-total">${cashTotalsReady ? formatCoins(Math.abs(cashBreakdown.totalCoins)) : '还没填'}</b></div>
+                <div><span id="quick-cash-cash-label">${cashLabels.cash}</span><b id="quick-cash-cash">${cashCashReady ? formatCoins(Math.abs(cashBreakdown.cashCoins)) : waitingBalance ? CALC_AFTER_BALANCE : '还没填'}</b></div>
+                <div><span id="quick-cash-item-label">${cashLabels.item}</span><b id="quick-cash-item">${cashItemReady ? formatCoins(Math.abs(cashBreakdown.itemCoins)) : waitingBalance ? CALC_AFTER_BALANCE : '还没填'}</b></div>
+                <div><span>合计费用</span><b id="quick-cash-fee">${overrideActive ? '按实际支付' : cashFeeReady ? money(cashBreakdown.totalFee) : waitingBalance ? CALC_AFTER_BALANCE : cashDataReady ? '需要补费用' : '还没填'}</b></div>
+              </div>
+              <p class="quick-mode-hint">这是旧版截图核对，历史记录保持原金额和确认时间。新记录请使用“纯币”。</p>
+              <div class="quick-asset-tools"><button type="button" class="btn sm" data-act="quick-toggle-override">${overrideActive ? '恢复按截图估算' : '按实际支付修改'}</button><small>${overrideActive ? '当前使用实际支付金额' : '当前使用截图估算'}</small></div>
+              <p class="quick-cash-warning" id="quick-cash-warning" ${cashWarningText && !overrideActive ? '' : 'hidden'}>${esc(cashWarningText || '本次资产有增加，无法仅凭截图估算租号费；请填写实际租号费，确无费用请填 0')}</p>
+              <div id="quick-cash-issues" class="quick-asset-issues">${issueMarkup}</div>
+              ${segments.length ? '' : '<p class="quick-mode-hint">这笔没有截图账号段；可切换为“实付”，或关闭窗口后开始截图。</p>'}
+            </div>
           </div>
-        </details>
-        <div class="quick-fee-row${cashFeeNeeded && !overrideActive ? ' is-required' : ''}" data-quick-fee-row ${feeRowVisible ? '' : 'hidden'}>
-          <label class="quick-field"><span>实际租号费</span><input id="quick-actual-fee" data-quick-field="actualRentalFee" type="number" step="0.01" min="0" value="${entry.actualRentalFee == null ? '' : esc(entry.actualRentalFee)}" placeholder="例如 80"><small id="quick-fee-help">${esc(feeHelpText(mode, overrideActive, cashFeeNeeded && !overrideActive ? cashBreakdown.estimateBlockedReason : ''))}</small></label>
-        </div>
-        <div class="quick-mode-panel" data-quick-mode-panel="none" ${mode === 'none' ? '' : 'hidden'}>
-          <div class="quick-zero-fee"><span>本次不计租号费</span><b>¥0.00</b></div>
-          ${segments.length ? '<p class="quick-preserve-note">截图和自动读数仍保留；切换计费方式不会删除它们。</p>' : ''}
-        </div>
-        <div class="quick-mode-panel" data-quick-mode-panel="manual" ${mode === 'manual' ? '' : 'hidden'}>
-          <p class="quick-mode-hint">直接填写实际支付的租号费；没有截图也可以正常记账。</p>
-        </div>
-        <div class="quick-mode-panel" data-quick-mode-panel="balance-items" ${balance ? '' : 'hidden'}>
-          ${balancePanel(entry)}
-        </div>
-        <div class="quick-mode-panel" data-quick-mode-panel="asset" ${mode === 'asset' ? '' : 'hidden'}>
-          <div class="quick-asset-summary">
-            <div><span>截图估算</span><b id="quick-estimate-preview">${estimate == null ? '还没算好' : money(estimate)}</b></div>
-            <div><span>账号数</span><b>${segments.length}</b></div>
-            <div><span>当前采用</span><b id="quick-fee-status">${esc(feeStatus(entry))}</b></div>
-          </div>
-          <div class="quick-asset-tools"><button type="button" class="btn sm" data-act="quick-toggle-override">${overrideActive ? '恢复按截图估算' : '按实际支付修改'}</button><small>${overrideActive ? '当前使用实际支付金额' : '当前使用截图估算'}</small></div>
-          <div id="quick-asset-issues" class="quick-asset-issues">${issueMarkup}</div>
-          ${segments.length ? '' : '<p class="quick-mode-hint">这笔没有截图账号；可切换为“直接填写”，或关闭窗口后开始截图。</p>'}
-        </div>
-        <div class="quick-mode-panel" data-quick-mode-panel="cash-items" ${cash ? '' : 'hidden'}>
-          <div class="quick-asset-summary quick-cash-summary">
-            <div><span id="quick-cash-total-label">${cashLabels.total}</span><b id="quick-cash-total">${cashTotalsReady ? formatCoins(Math.abs(cashBreakdown.totalCoins)) : '还没填'}</b></div>
-            <div><span id="quick-cash-cash-label">${cashLabels.cash}</span><b id="quick-cash-cash">${cashCashReady ? formatCoins(Math.abs(cashBreakdown.cashCoins)) : waitingBalance ? CALC_AFTER_BALANCE : '还没填'}</b></div>
-            <div><span id="quick-cash-item-label">${cashLabels.item}</span><b id="quick-cash-item">${cashItemReady ? formatCoins(Math.abs(cashBreakdown.itemCoins)) : waitingBalance ? CALC_AFTER_BALANCE : '还没填'}</b></div>
-            <div><span>合计费用</span><b id="quick-cash-fee">${overrideActive ? '按实际支付' : cashFeeReady ? money(cashBreakdown.totalFee) : waitingBalance ? CALC_AFTER_BALANCE : cashDataReady ? '需要补费用' : '还没填'}</b></div>
-          </div>
-          <p class="quick-mode-hint">这是旧版截图核对，历史记录保持原金额和确认时间。新记录请使用“截图记账”。</p>
-          <div class="quick-asset-tools"><button type="button" class="btn sm" data-act="quick-toggle-override">${overrideActive ? '恢复按截图估算' : '按实际支付修改'}</button><small>${overrideActive ? '当前使用实际支付金额' : '当前使用截图估算'}</small></div>
-          <p class="quick-cash-warning" id="quick-cash-warning" ${cashWarningText && !overrideActive ? '' : 'hidden'}>${esc(cashWarningText || '本次资产有增加，无法仅凭截图估算租号费；请填写实际租号费，确无费用请填 0')}</p>
-          <div id="quick-cash-issues" class="quick-asset-issues">${issueMarkup}</div>
-          ${segments.length ? '' : '<p class="quick-mode-hint">这笔没有截图账号段；可切换为“直接填写”，或关闭窗口后开始截图。</p>'}
         </div>
       </section>
-      ${segments.length ? `<section class="quick-form-section quick-detail-section" data-quick-segment-wrap ${mode === 'none' ? 'hidden' : ''}>
-        <div class="quick-form-section-head"><div><h3>截图与消耗明细</h3><p>缩略图只用于预览；点开后在轻场内查看大图和清晰局部。</p></div><span class="pill">${segments.length} 个账号段</span></div>
-        ${segmentDetails(entry)}
-        <p class="quick-shot-edit-note">删除图片、删除本次用号或重拍会先停在当前编辑中；点底部“${entry.status === 'confirmed' ? '保存修改' : '确认记账'}”后更新金额。</p>
-      </section>` : ''}
-      <details class="quick-note-details" ${entry.note ? 'open' : ''}><summary>${entry.note ? '备注' : '添加备注（可选）'}</summary><label class="quick-field"><textarea id="quick-note" maxlength="500" placeholder="例如：今天三个号一起收工">${esc(entry.note || '')}</textarea></label></details>
+      <div class="qc-collapse${advanced.details ? ' is-open' : ''}" data-quick-detail-collapse="details" aria-hidden="${!advanced.details}">
+        <div>
+          ${segments.length && !balanceManual ? `<section class="quick-form-section quick-detail-section" data-quick-segment-wrap ${mode === 'none' ? 'hidden' : ''}>
+            <div class="quick-form-section-head"><div><h3>截图与换号明细</h3><p>缩略图只用于预览；点开后可查看大图和清晰局部。</p></div><span class="pill">${segments.length} 个账号段</span></div>
+            ${segmentDetails(entry)}
+            <p class="quick-shot-edit-note">删除图片、删除本次用号或重拍后，点底部按钮统一保存。</p>
+          </section>` : `<section class="quick-form-section quick-detail-section"><div class="quick-empty-detail"><b>这笔还没有换号段或截图</b><p>先保存或关闭窗口，再从工作台按截图快捷键开始下一个号。</p></div></section>`}
+        </div>
+      </div>
+      <div class="qc-collapse${advanced.note ? ' is-open' : ''}" data-quick-detail-collapse="note" aria-hidden="${!advanced.note}">
+        <div><details class="quick-note-details"><summary>备注</summary><label class="quick-field"><textarea id="quick-note" maxlength="500" placeholder="例如：今天三个号一起收工">${esc(entry.note || '')}</textarea></label></details></div>
+      </div>
+      <div class="qc-collapse${advanced.more ? ' is-open' : ''}" data-quick-detail-collapse="more" aria-hidden="${!advanced.more}">
+        <div><div class="quick-more-options"><b>更多选项</b><p>记账日期会在确认后自动记录；历史记录可在这里继续更正。</p></div></div>
+      </div>
     </div>`;
   }
 
-  return { home, entryModal, retakeBanner, parseAsset, formatAsset, formatCoins, unitMoney, cashDeltaLabels, modeLabel, statusLabel, setRecentFilter, setCaptureFeedback, assetIssues, feeStatus, feeHelpText, cashBreakdownMarkup, balanceChangesMarkup, balancePanel, cashConfirmState, friendlyIssue, displaySegmentIssues, endCashUnread, cashNeedsManualFee, END_CASH_HINT, CALC_AFTER_BALANCE };
+  return { home, entryModal, billingChoiceCards, hasConsumptionData, retakeBanner, parseAsset, formatAsset, formatCoins, unitMoney, cashDeltaLabels, modeLabel, statusLabel, setRecentFilter, setCaptureFeedback, assetIssues, feeStatus, feeHelpText, cashBreakdownMarkup, balanceChangesMarkup, balancePanel, manualBalancePanel, amountHelpMarkup, manualCalculationText, isBalanceMode, isManualBalanceMode, isShotBalanceMode, cashConfirmState, friendlyIssue, displaySegmentIssues, endCashUnread, cashNeedsManualFee, END_CASH_HINT, CALC_AFTER_BALANCE };
 })();

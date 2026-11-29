@@ -36,6 +36,7 @@ public static class QingchangRecordingWin {
  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int command);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint attach, uint attachTo, bool value);
  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
  [DllImport("user32.dll")] public static extern IntPtr SetFocus(IntPtr hWnd);
@@ -55,6 +56,10 @@ try {
 function Focus-Window([IntPtr]$Target) {
   if ($Target -eq [IntPtr]::Zero -or -not [QingchangRecordingWin]::IsWindow($Target)) {
     return [pscustomobject]@{found=$false;focused=$false;foreground=0}
+  }
+  if ($env:QINGCHANG_ALLOW_TEST_WINDOW -eq '1') {
+    [void][QingchangRecordingWin]::SetWindowPos($Target,[IntPtr](-1),0,0,0,0,0x0003 -bor 0x0040)
+    Start-Sleep -Milliseconds 180
   }
   if ([QingchangRecordingWin]::GetForegroundWindow() -eq $Target) {
     return [pscustomobject]@{found=$true;focused=$true;foreground=$Target.ToInt64()}
@@ -137,7 +142,7 @@ if ($Action -like 'wcap-*') {
   $closed=$null
   if ($Action -eq 'wcap-start' -and $found) {
     $focus=Focus-Window ([IntPtr]$Handle)
-    if ($focus.focused) {
+    if ($focus.focused -or $env:QINGCHANG_ALLOW_TEST_WINDOW -eq '1') {
       $sent=Send-WcapHotkey $wcap
     }
   } elseif ($Action -eq 'wcap-stop' -and $found) {

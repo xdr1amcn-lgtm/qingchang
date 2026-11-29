@@ -1,6 +1,97 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { parseCoins, parseOcrCoins, segmentCost, netIncome } = require('./domain');
+const { parseCoins, parseOcrCoins, parseAmount, formatAmount, amountPreview, amountHelpText, coinsValue, legacyCoinsValue, coinsStandardText, segmentCost, netIncome } = require('./domain');
+
+test('parseAmount accepts plain and grouped amounts with shared units', () => {
+  const cases = {
+    '0': 0,
+    '1,200,000': 1_200_000,
+    '１２００００': 120_000,
+    ' 1_200 ': 1_200,
+    '850k': 850_000,
+    '1.1M': 1_100_000,
+    '116.5M': 116_500_000,
+    '1.25亿': 125_000_000,
+    '1.2万': 12_000,
+    '0K': 0,
+    '1亿2000万': 120_000_000,
+    '1亿2000万500': 120_000_500,
+    '1M200K': 1_200_000,
+    '3M500': 3_000_500,
+    '1万2000': 12_000
+  };
+  for (const [input, expected] of Object.entries(cases)) {
+    const result = parseAmount(input);
+    assert.equal(result.ok, true, input);
+    assert.equal(result.value, expected, input);
+    assert.equal(result.error, '', input);
+  }
+});
+
+test('parseAmount distinguishes empty input from zero', () => {
+  const empty = parseAmount('   ');
+  assert.deepEqual({ ok: empty.ok, value: empty.value, normalized: empty.normalized }, { ok: true, value: null, normalized: '' });
+  assert.equal(parseAmount('0').value, 0);
+  assert.equal(parseAmount('0K').value, 0);
+});
+
+test('parseAmount rejects ambiguous or malformed composite amounts', () => {
+  for (const input of ['1万2亿', '1M1M', '1.2万3000', '1万20000', '1.2345K', 'abc', 'M', '-1万', '1M2000K']) {
+    const result = parseAmount(input);
+    assert.equal(result.ok, false, input);
+    assert.equal(result.value, null, input);
+    assert.match(result.error, /可以写 116M、850K、120万 或 1亿2000万/, input);
+  }
+});
+
+test('parseAmount explains likely shorthand for a bare tail number', () => {
+  const cases = {
+    '1万2': ['1.2万（12,000）', 10_002],
+    '3M500': ['350万（3,500,000）', 3_000_500],
+    '1亿2000万500': ['1.20005亿（120,005,000）', 120_000_500],
+    '1亿1万1千1': ['1.000111亿（100,011,100）', 100_011_001]
+  };
+  for (const [input, [suggested, value]] of Object.entries(cases)) {
+    const result = parseAmount(input);
+    assert.equal(result.ok, true, input);
+    assert.equal(result.value, value, input);
+    assert.equal(result.hint, `是不是想写 ${suggested}？`, input);
+  }
+});
+
+test('parseAmount results use the shared display formatter', () => {
+  assert.equal(formatAmount(120_000_000), '1.2亿');
+  assert.equal(formatAmount(850_000), '85万');
+  assert.equal(formatAmount(20_000_000), '2000万');
+  assert.equal(formatAmount(3_500_000), '350万');
+  assert.equal(formatAmount(120_005_000), '1.20005亿');
+  assert.equal(formatAmount(100_011_100), '1.000111亿');
+  assert.equal(amountPreview(120_000_000), '= 120,000,000 币（1.2亿）');
+  assert.equal(amountPreview(null), '');
+  assert.equal(amountPreview(undefined), '');
+  assert.equal(amountPreview(''), '');
+  assert.equal(amountPreview('   '), '');
+  assert.equal(amountPreview(0), '= 0 币（0）');
+});
+
+test('new amount inputs stay strict while legacy saved values remain readable', () => {
+  assert.equal(coinsValue('120w'), 1_200_000);
+  assert.equal(coinsValue('1亿2000万'), 120_000_000);
+  assert.equal(coinsValue('1M200K'), 1_200_000);
+  assert.equal(coinsValue('1.5M'), 1_500_000);
+  assert.equal(coinsValue('1.5'), null);
+  assert.equal(coinsValue('1.2345K'), null);
+  assert.equal(coinsValue('-1万'), null);
+  assert.equal(coinsValue('abc'), null);
+  assert.equal(legacyCoinsValue('1.5'), 1.5);
+  assert.equal(legacyCoinsValue('1.2345K'), 1_234.5);
+  assert.equal(parseCoins('1.5'), 1.5);
+  assert.equal(coinsStandardText('120w'), '= 1,200,000 币');
+  assert.equal(coinsStandardText('1.5'), '无法识别为哈夫币余额');
+  assert.equal(coinsStandardText('1.5', { allowLegacy: true }), '= 1.5 币');
+  assert.match(amountHelpText('1万2'), /是不是想写 1\.2万（12,000）/);
+  assert.doesNotMatch(amountHelpText('12000'), /是不是想写/);
+});
 
 test('parses game balance suffixes without rounding away M', () => {
   assert.equal(parseCoins('116M'), 116_000_000);

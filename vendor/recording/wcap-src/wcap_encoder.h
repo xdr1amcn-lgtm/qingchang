@@ -13,7 +13,7 @@
 // interface
 //
 
-#define ENCODER_VIDEO_BUFFER_COUNT 8
+#define ENCODER_VIDEO_BUFFER_COUNT 16
 #define ENCODER_AUDIO_BUFFER_COUNT 16
 
 typedef struct
@@ -71,14 +71,19 @@ static void Encoder_Init(Encoder* Encoder);
 static BOOL Encoder_Start(Encoder* Encoder, ID3D11Device* Device, LPWSTR FileName, const EncoderConfig* Config);
 static void Encoder_Stop(Encoder* Encoder);
 
-static BOOL Encoder_NewFrame(Encoder* Encoder, ID3D11Texture2D* Texture, RECT Rect, UINT64 Time, UINT64 TimePeriod);
+static BOOL Encoder_NewFrame(Encoder* Encoder, ID3D11Texture2D* Texture, RECT Rect, UINT64 Time, UINT64 TimePeriod, UINT64 Duration);
 static void Encoder_NewSamples(Encoder* Encoder, LPCVOID Samples, DWORD FrameCount, UINT64 Time, UINT64 TimePeriod);
-static void Encoder_Update(Encoder* Encoder, UINT64 Time, UINT64 TimePeriod);
 static void Encoder_GetStats(Encoder* Encoder, DWORD* Bitrate, DWORD* LengthMsec, UINT64* FileSize);
 
 //
 // implementation
 //
+
+static void Encoder_LogFailure(LPCWSTR Message)
+{
+	fwprintf(stderr, L"[wcap] Encoder: %ls\n", Message);
+	fflush(stderr);
+}
 
 #include <evr.h>
 #include <cguid.h>
@@ -425,7 +430,7 @@ BOOL Encoder_Start(Encoder* Encoder, ID3D11Device* Device, LPWSTR FileName, cons
 
 		if (!Ok)
 		{
-			MessageBoxW(NULL, L"Cannot find video encoder!", WCAP_TITLE, MB_ICONERROR);
+			Encoder_LogFailure(L"Cannot find video encoder!");
 			goto bail;
 		}
 	}
@@ -459,7 +464,7 @@ BOOL Encoder_Start(Encoder* Encoder, ID3D11Device* Device, LPWSTR FileName, cons
 
 		if (FAILED(hr))
 		{
-			MessageBoxW(NULL, L"Cannot create output mp4 file!", WCAP_TITLE, MB_ICONERROR);
+			Encoder_LogFailure(L"Cannot create output mp4 file!");
 			goto bail;
 		}
 	}
@@ -487,7 +492,7 @@ BOOL Encoder_Start(Encoder* Encoder, ID3D11Device* Device, LPWSTR FileName, cons
 
 		if (FAILED(hr))
 		{
-			MessageBoxW(NULL, L"Cannot configure video encoder!", WCAP_TITLE, MB_ICONERROR);
+			Encoder_LogFailure(L"Cannot configure video encoder!");
 			goto bail;
 		}
 	}
@@ -507,7 +512,7 @@ BOOL Encoder_Start(Encoder* Encoder, ID3D11Device* Device, LPWSTR FileName, cons
 
 		if (FAILED(hr))
 		{
-			MessageBoxW(NULL, L"Cannot configure video encoder input!", WCAP_TITLE, MB_ICONERROR);
+			Encoder_LogFailure(L"Cannot configure video encoder input!");
 			goto bail;
 		}
 	}
@@ -525,16 +530,16 @@ BOOL Encoder_Start(Encoder* Encoder, ID3D11Device* Device, LPWSTR FileName, cons
 		VARIANT Bitrate = { .vt = VT_UI4, .ulVal = Config->Config->VideoBitrate * 1000 };
 		ICodecAPI_SetValue(Codec, &CODECAPI_AVEncCommonMeanBitRate, &Bitrate);
 
-		// set GOP size to 4 seconds
-		VARIANT GopSize = { .vt = VT_UI4, .ulVal = MUL_DIV_ROUND_UP(4, Config->FramerateNum, Config->FramerateDen) };
+		// set GOP size to 2 seconds
+		VARIANT GopSize = { .vt = VT_UI4, .ulVal = MUL_DIV_ROUND_UP(2, Config->FramerateNum, Config->FramerateDen) };
 		ICodecAPI_SetValue(Codec, &CODECAPI_AVEncMPVGOPSize, &GopSize);
 
-		// disable low latency, for higher quality & better performance
-		VARIANT LowLatency = { .vt = VT_BOOL, .boolVal = VARIANT_FALSE };
+		// fixed-cadence capture needs predictable low-latency encoding
+		VARIANT LowLatency = { .vt = VT_BOOL, .boolVal = VARIANT_TRUE };
 		ICodecAPI_SetValue(Codec, &CODECAPI_AVLowLatencyMode, &LowLatency);
 
-		// enable 2 B-frames, for better compression
-		VARIANT Bframes = { .vt = VT_UI4, .ulVal = 2 };
+		// B-frames delay frames and make duplicate-frame recovery less predictable
+		VARIANT Bframes = { .vt = VT_UI4, .ulVal = 0 };
 		ICodecAPI_SetValue(Codec, &CODECAPI_AVEncMPVDefaultBPictureCount, &Bframes);
 
 		ICodecAPI_Release(Codec);
@@ -595,7 +600,7 @@ BOOL Encoder_Start(Encoder* Encoder, ID3D11Device* Device, LPWSTR FileName, cons
 
 			if (FAILED(hr))
 			{
-				MessageBoxW(NULL, L"Cannot configure audio encoder output!", WCAP_TITLE, MB_ICONERROR);
+				Encoder_LogFailure(L"Cannot configure audio encoder output!");
 				goto bail;
 			}
 		}
@@ -615,7 +620,7 @@ BOOL Encoder_Start(Encoder* Encoder, ID3D11Device* Device, LPWSTR FileName, cons
 
 			if (FAILED(hr))
 			{
-				MessageBoxW(NULL, L"Cannot configure audio encoder input!", WCAP_TITLE, MB_ICONERROR);
+				Encoder_LogFailure(L"Cannot configure audio encoder input!");
 				goto bail;
 			}
 		}
@@ -624,7 +629,7 @@ BOOL Encoder_Start(Encoder* Encoder, ID3D11Device* Device, LPWSTR FileName, cons
 	hr = IMFSinkWriter_BeginWriting(Writer);
 	if (FAILED(hr))
 	{
-		MessageBoxW(NULL, L"Cannot start writing to mp4 file!", WCAP_TITLE, MB_ICONERROR);
+		Encoder_LogFailure(L"Cannot start writing to mp4 file!");
 		goto bail;
 	}
 
@@ -776,17 +781,14 @@ void Encoder_Stop(Encoder* Encoder)
 	ID3D11DeviceContext_Release(Encoder->Context);
 }
 
-BOOL Encoder_NewFrame(Encoder* Encoder, ID3D11Texture2D* Texture, RECT Rect, UINT64 Time, UINT64 TimePeriod)
+BOOL Encoder_NewFrame(Encoder* Encoder, ID3D11Texture2D* Texture, RECT Rect, UINT64 Time, UINT64 TimePeriod, UINT64 Duration)
 {
 	Encoder->VideoLastTime = Time;
 
 	uint64_t Available = atomic_load(&Encoder->VideoSampleAvailable);
 	if (Available == 0)
 	{
-		// dropped frame
-		LONGLONG Timestamp = MFllMulDiv(Time - Encoder->StartTime, MF_UNITS_PER_SECOND, TimePeriod, 0);
-		HR(IMFSinkWriter_SendStreamTick(Encoder->Writer, Encoder->VideoStreamIndex, Timestamp));
-		Encoder->VideoDiscontinuity = TRUE;
+		// The caller owns pacing and reports this as a dropped encoded frame.
 		return FALSE;
 	}
 
@@ -838,7 +840,7 @@ BOOL Encoder_NewFrame(Encoder* Encoder, ID3D11Texture2D* Texture, RECT Rect, UIN
 	}
 
 	IMFSample* Sample = Encoder->VideoSample[Index];
-	HR(IMFSample_SetSampleDuration(Sample, MFllMulDiv(Encoder->FramerateDen, MF_UNITS_PER_SECOND, Encoder->FramerateNum, 0)));
+	HR(IMFSample_SetSampleDuration(Sample, Duration));
 	HR(IMFSample_SetSampleTime(Sample, MFllMulDiv(Time - Encoder->StartTime, MF_UNITS_PER_SECOND, TimePeriod, 0)));
 
 	if (Encoder->VideoDiscontinuity)
@@ -973,18 +975,6 @@ void Encoder_NewSamples(Encoder* Encoder, LPCVOID Samples, DWORD FrameCount, UIN
 
 	HR(IMFSample_RemoveAllBuffers(AudioSample));
 	Assert(Input.References == 0);
-}
-
-void Encoder_Update(Encoder* Encoder, UINT64 Time, UINT64 TimePeriod)
-{
-	// if there was no frame during last second, add discontinuity
-	if ((int64_t)(Time - Encoder->VideoLastTime) >= (int64_t)TimePeriod)
-	{
-		Encoder->VideoLastTime = Time;
-		LONGLONG Timestamp = MFllMulDiv(Time - Encoder->StartTime, MF_UNITS_PER_SECOND, TimePeriod, 0);
-		HR(IMFSinkWriter_SendStreamTick(Encoder->Writer, Encoder->VideoStreamIndex, Timestamp));
-		Encoder->VideoDiscontinuity = TRUE;
-	}
 }
 
 void Encoder_GetStats(Encoder* Encoder, DWORD* Bitrate, DWORD* LengthMsec, UINT64* FileSize)

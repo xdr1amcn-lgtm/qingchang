@@ -1,7 +1,7 @@
 const fs=require('node:fs');
 
 const CONTAINERS=new Set(['moov','trak','mdia','minf','stbl','mvex','moof','traf']);
-function boxHeader(buffer,offset,end){if(offset+8>end)return null;let size=buffer.readUInt32BE(offset),header=8;const type=buffer.toString('ascii',offset+4,offset+8);if(size===1){if(offset+16>end)return null;size=Number(buffer.readBigUInt64BE(offset+8));header=16;}else if(size===0)size=end-offset;if(size<header||offset+size>end)return null;return {type,start:offset,size,header,bodyStart:offset+header,bodyEnd:offset+size};}
+function boxHeader(buffer,offset,end,{headerOnly=false}={}){if(offset+8>end)return null;let size=buffer.readUInt32BE(offset),header=8;const type=buffer.toString('ascii',offset+4,offset+8);if(size===1){if(offset+16>end)return null;size=Number(buffer.readBigUInt64BE(offset+8));header=16;}else if(size===0)size=end-offset;if(size<header||(!headerOnly&&offset+size>end))return null;return {type,start:offset,size,header,bodyStart:offset+header,bodyEnd:offset+size};}
 function boxes(buffer,start=0,end=buffer.length){const rows=[];for(let offset=start;offset+8<=end;){const box=boxHeader(buffer,offset,end);if(!box)break;rows.push(box);offset+=box.size;}return rows;}
 function childBoxes(buffer,parent,type){return parent?boxes(buffer,parent.bodyStart,parent.bodyEnd).filter(box=>!type||box.type===type):[];}
 function descendants(buffer,parent,type,output=[]){if(!parent)return output;for(const box of boxes(buffer,parent.bodyStart,parent.bodyEnd)){if(box.type===type)output.push(box);if(CONTAINERS.has(box.type))descendants(buffer,box,type,output);}return output;}
@@ -62,6 +62,35 @@ function parseFragment(buffer,moof,parsed){
   }
  }
 }
+function trackDurationMs(track){
+ if(!track?.timescale)return 0;
+ const ticks=(track.sampleDuration||0)+(track.fragmentDuration||0);
+ if(ticks>0)return Math.round(ticks/track.timescale*1000);
+ return track.duration>0?Math.round(track.duration/track.timescale*1000):0;
+}
+function hasFirstFrame(file){
+ let stat;
+ try{stat=fs.statSync(file);}catch{return false;}
+ if(!stat.size)return false;
+ const fd=fs.openSync(file,'r');
+ try{
+  const header=Buffer.alloc(16);
+  let offset=0,moov=false,media=false;
+  while(offset<stat.size){
+   const read=fs.readSync(fd,header,0,Math.min(header.length,stat.size-offset),offset);
+   if(read<8)return false;
+   const box=boxHeader(header,0,read,{headerOnly:true});
+   if(!box)return false;
+   const size=header.readUInt32BE(0)===0?stat.size-offset:box.size;
+   if(size<box.header||offset+size>stat.size)return false;
+   if(box.type==='moov')moov=true;
+   if(box.type==='moof'||box.type==='mdat')media=true;
+   if(moov&&media)return true;
+   offset+=size;
+  }
+  return false;
+ }finally{fs.closeSync(fd);}
+}
 function inspectRecording(file){
  const stat=fs.statSync(file);
  const fd=fs.openSync(file,'r');
@@ -92,16 +121,15 @@ function inspectRecording(file){
  const audio=parsed.tracks.find(track=>track.type==='audio');
  const videoSamples=(video?.sampleCount||0)+(video?.fragmentSampleCount||0);
  const videoTicks=(video?.sampleDuration||0)+(video?.fragmentDuration||0);
- const durationSeconds=Math.max(
-  parsed.movie?.timescale?parsed.movie.duration/parsed.movie.timescale:0,
-  video?.timescale?video.duration/video.timescale:0,
-  video?.timescale&&videoTicks?videoTicks/video.timescale:0,
-  audio?.timescale&&audio.duration?audio.duration/audio.timescale:0
- );
+ const videoDurationMs=trackDurationMs(video);
+ const audioDurationMs=trackDurationMs(audio);
+ const containerDurationMs=parsed.movie?.timescale?Math.round(parsed.movie.duration/parsed.movie.timescale*1000):0;
  return {
   file,bytes:stat.size,width:video?Math.round(video.width):0,height:video?Math.round(video.height):0,
-  durationMs:Math.round(durationSeconds*1000),fps:video?.timescale&&videoTicks?videoSamples*video.timescale/videoTicks:0,
+  durationMs:videoSamples>0?videoDurationMs:containerDurationMs,
+  videoDurationMs,audioDurationMs,containerDurationMs,videoFrames:videoSamples,
+  fps:video?.timescale&&videoTicks?videoSamples*video.timescale/videoTicks:0,
   hasVideo:!!video&&videoSamples>0,hasAudio:!!audio,audioCodec:audio?.codec||'',videoCodec:video?.codec||''
  };
 }
-module.exports={inspectRecording};
+module.exports={inspectRecording,hasFirstFrame};

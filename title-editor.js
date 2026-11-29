@@ -1,17 +1,31 @@
-const TITLE_FONTS = [
-  ['得意黑 · 游戏斜体', '"Qingchang Smiley Sans"'],
-  ['思源黑体 · 厚重', '"Qingchang Noto Sans SC"'],
-  ['思源宋体 · 锐利', '"Qingchang Noto Serif SC"'],
-  ['马善政 · 题字', '"Qingchang Ma Shan Zheng"'],
-  ['龙藏 · 手写', '"Qingchang Long Cang"'],
-  ['志莽行书 · 奔放', '"Qingchang Zhi Mang Xing"'],
-  ['刘建毛草 · 动感', '"Qingchang Liu Jian Mao Cao"'],
-  ['微软雅黑 · 清晰', '"Microsoft YaHei"'],
-  ['黑体 · 硬朗', 'SimHei'],
-  ['楷体 · 书写', 'KaiTi']
+const TITLE_FONT_CATALOG = globalThis.QingchangTitleFonts;
+const TITLE_FONTS = TITLE_FONT_CATALOG.all.map(font => [font.nameLabel, font.cssFamily]);
+
+const TITLE_PRESETS = [
+  { id:'gold-red', name:'金红爆点', detail:'高对比冲榜感', colors:['#ffe066','#ffe066','#ff4d3d','#ff4d3d','#ffe066'] },
+  { id:'battle-white', name:'战损白黄', detail:'冷静但醒目', colors:['#f7f3e8','#f7f3e8','#e8bd48','#e8bd48'], outlineColor:'#4d473b', outline:3 },
+  { id:'electric-blue', name:'冷蓝电光', detail:'科技高亮', colors:['#e8fbff','#68ddff','#3e82ff','#3e82ff'], outlineColor:'#17458f', outline:2, shadowEnabled:true, shadowColor:'#2d7cff' },
+  { id:'black-gold', name:'黑金醒目', detail:'招牌榜单感', colors:['#fff2b8','#f6d36a','#c9962e'], outlineColor:'#171b22', outline:6, shadowEnabled:true, shadowColor:'#000000' },
+  { id:'toxic-green', name:'毒绿警示', detail:'战场反转感', colors:['#edffd9','#b4ff66','#49d55e'], outlineColor:'#163818', outline:2 },
+  { id:'orange-flame', name:'橙焰冲击', detail:'热血集锦感', colors:['#fff0c7','#ffb23d','#f65b2c'], outlineColor:'#6c2214', outline:3, shadowEnabled:true, shadowColor:'#8c2e18' }
 ];
 
+function presetColors(preset, length) {
+  const colors=preset?.colors?.length?preset.colors:['#2869e8'];
+  return Array.from({length:Math.max(0,Number(length)||0)},(_,index)=>colors[Math.min(colors.length-1,Math.floor(index*colors.length/Math.max(1,Number(length)||1)))]);
+}
+
 function ensureTitleSettings(title) {
+  if (!Array.isArray(title.colors)) title.colors = [];
+  if (!Array.isArray(title.charStyles)) title.charStyles = [];
+  const previousCatalogVersion = Number(title.fontCatalogVersion) || 0;
+  if (previousCatalogVersion < TITLE_FONT_CATALOG.fontCatalogVersion) {
+    title.font = TITLE_FONT_CATALOG.indexForReference(title.font, previousCatalogVersion);
+    title.charStyles = title.charStyles.map(style => style && typeof style === 'object' && style.font !== undefined
+      ? { ...style, font: TITLE_FONT_CATALOG.indexForReference(style.font, previousCatalogVersion) }
+      : style);
+    title.fontCatalogVersion = TITLE_FONT_CATALOG.fontCatalogVersion;
+  }
   if (!title.editorV2) {
     title.outline = 0;
     title.editorV2 = true;
@@ -27,15 +41,15 @@ function ensureTitleSettings(title) {
     if (title[key] === undefined || title[key] === null) title[key] = value;
   }
   if (!Number.isInteger(Number(title.font)) || Number(title.font) < 0 || Number(title.font) >= TITLE_FONTS.length) title.font = 0;
-  if (!Array.isArray(title.colors)) title.colors = [];
-  if (!Array.isArray(title.charStyles)) title.charStyles = [];
   return title;
 }
 
 function titleCharacterStyle(title, index) {
   const local = title.charStyles?.[index] || {};
+  const localFont = Number.isInteger(local.font) && TITLE_FONTS[local.font] ? local.font : null;
+  const titleFont = Number.isInteger(Number(title.font)) && TITLE_FONTS[Number(title.font)] ? Number(title.font) : 0;
   return {
-    font: Number.isInteger(local.font) && TITLE_FONTS[local.font] ? local.font : Number(title.font) || 0,
+    font: localFont ?? titleFont,
     weight: local.weight ?? Number(title.weight) ?? 900,
     italic: local.italic ?? !!title.italic,
     underline: local.underline ?? !!title.underline,
@@ -72,15 +86,43 @@ function titleColor(label, field, value) {
   return `<label class="title-control"><span>${label}</span><input type="color" data-title-field="${field}" value="${value}"></label>`;
 }
 
-function renderTitleEditor(title) {
+function titleFontStatusText(font, state) {
+  if (font.builtIn) return '内置';
+  if (state?.downloading) return `下载 ${Math.max(0, Math.min(100, Number(state.percent) || 0))}%`;
+  if (state?.error) return '重试下载';
+  if (state?.downloaded) return '已下载';
+  return `下载 · ${(font.sizeBytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function renderTitleFontCards(title, fontState = {}) {
+  const current = TITLE_FONT_CATALOG.fontAt(title.font) || TITLE_FONT_CATALOG.all[0];
+  const fallback = !current.builtIn && !fontState[current.id]?.downloaded;
+  return `<div class="title-font-grid" role="radiogroup" aria-label="直播标题字体">${TITLE_FONT_CATALOG.all.map(font => {
+    const state = fontState[font.id] || {};
+    const selected = Number(title.font) === font.index;
+    const statusText = titleFontStatusText(font, state);
+    const percent = Math.max(0, Math.min(100, Number(state.percent) || 0));
+    return `<button type="button" role="radio" aria-checked="${selected}" class="title-font-card${selected ? ' is-selected' : ''}${!font.builtIn && !state.downloaded ? ' is-remote' : ''}" data-act="title-font-select" data-font-index="${font.index}" data-title-font-card="${font.id}" title="${font.name} · ${font.style}">
+      <span class="title-font-sample" style="font-family:${font.cssFamily}">轻场直播</span>
+      <span class="title-font-footer">
+        <span class="title-font-meta"><b>${font.name}</b><small>${font.style}</small></span>
+        <span class="title-font-status">${statusText}</span>
+      </span>
+      ${state.downloading ? `<span class="title-font-progress" aria-label="下载进度 ${percent}%"><i style="transform:scaleX(${percent / 100})"></i></span>` : ''}
+      ${state.error ? `<small class="title-font-error">${esc(state.error)}</small>` : ''}
+    </button>`;
+  }).join('')}</div>${fallback ? `<p class="title-font-fallback">${esc(current.name)}尚未下载，预览暂时使用内置得意黑；点击该字体可立即下载。</p>` : ''}`;
+}
+
+function renderTitleEditor(title, fontState = {}) {
   const t = ensureTitleSettings(title);
-  return `${heading('STREAM TITLE DESIGNER', '直播标题制作', '所见即所得编辑文字，导出透明背景 PNG。', '<button class="btn primary" data-act="export-title">导出透明 PNG</button>')}
+  return `${heading('', '直播标题制作', '编辑文字并导出透明 PNG。', '<button class="btn primary" data-act="export-title">导出透明 PNG</button>')}
     <div class="title-layout title-editor-layout">
       <section class="card title-editor-panel">
         <div class="card-head"><div><h2>文字编辑</h2><p>先写标题，再调整字体与样式。</p></div></div>
         <details class="title-accordion" open><summary><span>文字与字体</span><small>常用</small></summary><div class="title-accordion-body">
           <div class="field"><label for="title-text">直播标题</label><textarea id="title-text" placeholder="输入直播标题">${esc(t.text)}</textarea></div>
-          <label class="title-control"><span>字体</span><select id="title-font" data-title-field="font">${TITLE_FONTS.map((f, i) => `<option value="${i}" ${Number(t.font) === i ? 'selected' : ''}>${esc(f[0])}</option>`).join('')}</select></label>
+          <div class="title-control"><span>字体</span>${renderTitleFontCards(t, fontState)}</div>
           <div class="title-controls-grid">
             ${titleNumber('字号', 'size', t.size, 18, 220, 1, 'px')}
             ${titleNumber('字间距', 'spacing', t.spacing, -10, 50, 1, 'px')}
@@ -93,8 +135,12 @@ function renderTitleEditor(title) {
           </div>
         </div></details>
         <details class="title-accordion"><summary><span>局部配色与效果</span><small>选填</small></summary><div class="title-accordion-body">
+          <div class="title-preset-block">
+            <div class="title-preset-head"><span>热门配色预设</span><button class="btn sm quiet" data-act="title-color-reset">一键复位</button></div>
+            <div class="title-preset-grid">${TITLE_PRESETS.map(preset=>`<button type="button" class="title-preset-card" data-act="title-color-preset" data-id="${preset.id}" title="${preset.name} · ${preset.detail}"><span>${preset.colors.map(color=>`<i style="--preset-color:${color}"></i>`).join('')}</span><b>${preset.name}</b><small>${preset.detail}</small></button>`).join('')}</div>
+          </div>
           <div class="title-control"><span>局部改色</span><div class="title-local-color"><input id="title-color" type="color" value="${t.fillColor}"><button class="btn sm" data-act="apply-title-color">应用到选中文字</button></div></div>
-          <div class="title-inline-options title-color-actions"><button class="btn sm" data-act="reset-title-colors">统一文字颜色</button><button class="btn sm" data-act="title-preset">套用游戏风配色</button></div>
+          <div class="title-inline-options title-color-actions"><button class="btn sm" data-act="reset-title-colors">统一文字颜色</button></div>
           <div class="title-controls-grid">
             ${titleNumber('描边粗细 · 0 为关闭', 'outline', t.outline, 0, 20, 1, 'px')}
             ${titleColor('描边颜色', 'outlineColor', t.outlineColor)}
@@ -117,7 +163,7 @@ function renderTitleEditor(title) {
           ${titleNumber('不透明度', 'opacity', t.opacity, 0, 100, 1, '%')}
           </div>
         </div></details>
-        <p class="title-license-note">内置 7 款开源字体，可离线预览和导出；另有 3 款 Windows 系统字体。开源字体授权文件随软件附带。</p>
+        <p class="title-license-note">内置及可下载字体均采用 SIL OFL 1.1 开源协议，免费可商用。除内置得意黑外，其余字体首次使用时从公共开源镜像下载，并校验文件大小与 SHA-256。</p>
       </section>
       <section class="card title-preview-panel"><div class="card-head"><div><h2>标题预览</h2><p>画布显示为白色；导出的 PNG 背景透明。</p></div><span class="pill blue">实时预览</span></div>
         <div class="title-preview-label"><strong>完整画布</strong><span>1400 × 500 px</span></div>

@@ -1,5 +1,5 @@
 #define MyAppName "轻场"
-#define MyAppVersion "0.14.0"
+#define MyAppVersion "0.16.1"
 #define MyAppPublisher "凡梦大王"
 #define MyAppExeName "轻场.exe"
 
@@ -9,7 +9,7 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-VersionInfoVersion=0.14.0.0
+VersionInfoVersion=0.16.1.0
 VersionInfoCompany={#MyAppPublisher}
 DefaultDirName={localappdata}\Programs\轻场
 DefaultGroupName=轻场
@@ -19,7 +19,7 @@ DisableWelcomePage=yes
 DisableDirPage=no
 PrivilegesRequired=lowest
 OutputDir=release-inno
-OutputBaseFilename=轻场-0.14.0-安装包
+OutputBaseFilename=轻场-0.16.1-安装包
 SetupIconFile=assets\qingchang.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName=轻场
@@ -31,7 +31,8 @@ WizardSizePercent=100
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
-CloseApplications=no
+CloseApplications=yes
+CloseApplicationsFilter=轻场.exe
 ChangesAssociations=no
 SetupLogging=no
 ShowLanguageDialog=no
@@ -47,6 +48,9 @@ Source: "release\win-unpacked\*"; DestDir: "{app}"; Flags: ignoreversion recurse
 Name: "{group}\轻场"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
 Name: "{autodesktop}\轻场"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
 
+[Run]
+Filename: "{app}\{#MyAppExeName}"; Parameters: ""; WorkingDir: "{app}"; Flags: nowait; Check: ShouldAutoRestart
+
 [Code]
 var
   WelcomePage: TWizardPage;
@@ -60,13 +64,24 @@ var
   ProgressFill: TPanel;
   OnFinishedPage: Boolean;
 
+function ShouldAutoRestart(): Boolean;
+var
+  RestartValue: String;
+begin
+  RestartValue := Uppercase(ExpandConstant('{param:AUTORESTART|0}'));
+  Result := (RestartValue <> '0') and (RestartValue <> 'FALSE');
+end;
+
 procedure AddBrand(Page: TWizardPage; const HeadingText, Line1Text, Line2Text: String);
 var
-  Heading, Version, Line1, Line2, Follow: TNewStaticText;
+  Heading, Version, Line1, Line2, Follow, Contact: TNewStaticText;
+  TextWidth: Integer;
 begin
+  TextWidth := Page.SurfaceWidth - ScaleX(72);
+
   Heading := TNewStaticText.Create(Page);
   Heading.Parent := Page.Surface;
-  Heading.Left := ScaleX(64);
+  Heading.Left := ScaleX(48);
   Heading.Top := ScaleY(10);
   Heading.Caption := HeadingText;
   Heading.AutoSize := True;
@@ -77,9 +92,9 @@ begin
 
   Version := TNewStaticText.Create(Page);
   Version.Parent := Page.Surface;
-  Version.Left := ScaleX(64);
+  Version.Left := ScaleX(48);
   Version.Top := ScaleY(56);
-  Version.Caption := '版本 0.14.0 · Windows x64';
+  Version.Caption := '版本 {#MyAppVersion} · Windows x64';
   Version.AutoSize := True;
   Version.Font.Name := 'Microsoft YaHei UI';
   Version.Font.Size := 10;
@@ -87,8 +102,10 @@ begin
 
   Line1 := TNewStaticText.Create(Page);
   Line1.Parent := Page.Surface;
-  Line1.Left := ScaleX(64);
+  Line1.Left := ScaleX(48);
   Line1.Top := ScaleY(84);
+  Line1.Width := TextWidth;
+  Line1.WordWrap := True;
   Line1.Caption := Line1Text;
   Line1.AutoSize := True;
   Line1.Font.Name := 'Microsoft YaHei UI';
@@ -97,8 +114,10 @@ begin
 
   Line2 := TNewStaticText.Create(Page);
   Line2.Parent := Page.Surface;
-  Line2.Left := ScaleX(64);
-  Line2.Top := ScaleY(106);
+  Line2.Left := ScaleX(48);
+  Line2.Top := ScaleY(108);
+  Line2.Width := TextWidth;
+  Line2.WordWrap := True;
   Line2.Caption := Line2Text;
   Line2.AutoSize := True;
   Line2.Font.Name := 'Microsoft YaHei UI';
@@ -107,14 +126,24 @@ begin
 
   Follow := TNewStaticText.Create(Page);
   Follow.Parent := Page.Surface;
-  Follow.Left := ScaleX(64);
-  Follow.Top := ScaleY(136);
+  Follow.Left := ScaleX(48);
+  Follow.Top := ScaleY(138);
   Follow.Caption := '我的抖音：凡梦大王 · 欢迎关注';
   Follow.AutoSize := True;
   Follow.Font.Name := 'Microsoft YaHei UI';
   Follow.Font.Size := 10;
   Follow.Font.Style := [fsBold];
   Follow.Font.Color := $EA5614;
+
+  Contact := TNewStaticText.Create(Page);
+  Contact.Parent := Page.Surface;
+  Contact.Left := ScaleX(48);
+  Contact.Top := ScaleY(162);
+  Contact.Caption := '工作/进群请联系Wechat：XDr1amCN';
+  Contact.AutoSize := True;
+  Contact.Font.Name := 'Microsoft YaHei UI';
+  Contact.Font.Size := 10;
+  Contact.Font.Color := $7A6A5B;
 end;
 
 procedure NextClick(Sender: TObject);
@@ -181,7 +210,7 @@ begin
   WelcomePage := CreateCustomPage(wpWelcome, '', '');
   WelcomePage.Surface.Color := clWhite;
   AddBrand(WelcomePage, '安装轻场',
-    '安装到当前用户目录，不需要管理员权限。',
+    '无需管理员权限即可安装，后续支持软件内一键更新。',
     '原有账号、订单和设置会保留。');
 
   FinishedPage := CreateCustomPage(wpInstalling, '', '');

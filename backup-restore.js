@@ -59,7 +59,8 @@ function defaultSettings() {
       gameSound: true,
       microphone: false,
       micDeviceId: '',
-      audioAcknowledged: false
+      audioAcknowledged: false,
+      autoWithStream: false
     },
     title: {
       text: '绝秘航天最锋利的剑',

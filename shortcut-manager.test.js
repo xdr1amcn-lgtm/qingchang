@@ -86,3 +86,39 @@ test('trigger events use the same action payload used by the renderer',async()=>
  assert.equal(sent[0].action,'recordToggle');
  assert.equal(sent[0].key,'Mouse5');
 });
+
+test('focus-changing shortcuts are rejected before persistence',async()=>{
+ const input=fakeInput();
+ let saved=false;
+ const manager=K.createShortcutManager({input,saveBindings:async()=>{saved=true;}});
+ await manager.apply({}, {});
+ const result=await manager.bind('recordToggle','Alt+Tab','global');
+ assert.equal(result.ok,false);
+ assert.equal(result.code,'blocked');
+ assert.equal(result.compatibility.level,'blocked');
+ assert.equal(saved,false);
+});
+
+test('capture results include the game conflict warning for the renderer',async()=>{
+ const input=fakeInput();
+ const manager=K.createShortcutManager({input});
+ const pending=manager.capture('quickStart');
+ input.events.emit('event',{type:'capture',key:'F5'});
+ const result=await pending;
+ assert.equal(result.ok,true);
+ assert.equal(result.compatibility.level,'warn');
+ assert.match(result.compatibility.reason,/商城|拒绝/);
+});
+
+test('stuck-key and hook recovery health events restore bound status and reach the host',async()=>{
+ const input=fakeInput();
+ const health=[];
+ const manager=K.createShortcutManager({input,onHealth:value=>health.push(value)});
+ await manager.apply({session:'F8'},{});
+ input.events.emit('event',{type:'health',state:'stuck-keys-cleared',message:'超过 5 秒没有松开',at:100});
+ assert.match(manager.status().session.message,/已自动恢复按键状态/);
+ input.events.emit('event',{type:'health',state:'hook-reinstalled',message:'已重装',at:200});
+ assert.equal(manager.isReady(),true);
+ assert.match(manager.status().session.message,/已自动恢复快捷键监听/);
+ assert.deepEqual(health.map(item=>item.state),['stuck-keys-cleared','hook-reinstalled']);
+});

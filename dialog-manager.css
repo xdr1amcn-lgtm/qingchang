@@ -1,6 +1,6 @@
 .qc-dialog-open{overflow:hidden}
-.qc-dialog-back{position:fixed;inset:0;z-index:1500;display:grid;place-items:center;padding:24px;background:#1b2e4752;backdrop-filter:blur(2px);font:13px "Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;color:#263a55}
-.qc-dialog{width:min(520px,100%);max-height:min(760px,calc(100vh - 48px));display:flex;flex-direction:column;overflow:hidden;background:#fff;border:1px solid #e0e7f0;border-radius:12px;box-shadow:0 24px 80px #172b4729;outline:none}
+.qc-dialog-back{position:fixed;inset:0;z-index:1500;display:grid;place-items:center;padding:24px;background:rgba(19,34,56,.34);font:13px "Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;color:#263a55}
+.qc-dialog{width:min(520px,100%);max-height:min(760px,calc(100vh - 48px));display:flex;flex-direction:column;overflow:hidden;background:#fff;border:1px solid #e0e7f0;border-radius:12px;box-shadow:0 24px 80px #172b4729}
 .qc-dialog-sm{width:min(420px,100%)}
 .qc-dialog-md{width:min(540px,100%)}
 .qc-dialog-lg{width:min(700px,100%)}

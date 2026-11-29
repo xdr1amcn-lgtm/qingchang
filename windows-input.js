@@ -3,19 +3,40 @@ const fs=require('node:fs');
 const path=require('node:path');
 const {EventEmitter}=require('node:events');
 
-function createWindowsInput({scriptPath,spawnProcess=spawn,powershellPath=null}={}){
+function parseEventLine(line){
+ if(!String(line).startsWith('EVENT\t'))return null;
+ const parts=String(line).split('\t');
+ if(parts[1]==='READY')return {type:'ready'};
+ if(parts[1]==='TRIGGER'&&parts[2])return {type:'trigger',action:parts[2],key:parts[3]||'',at:Number(parts[4])||Date.now()};
+ if(parts[1]==='CAPTURE'&&parts[2])return {type:'capture',key:parts[2],at:Number(parts[3])||Date.now()};
+ if(parts[1]==='CANCEL')return {type:'cancel'};
+ if(parts[1]==='HEALTH'&&parts[2]){
+  return {
+   type:'health',state:parts[2],message:parts.slice(3,-1).join('\t')||parts[3]||'',
+   at:Number(parts.at(-1))||Date.now()
+  };
+ }
+ if(parts[1]==='ERROR')return {type:'error',message:parts.slice(2).join('\t')||'输入监听失败'};
+ return null;
+}
+
+function createWindowsInput({scriptPath,spawnProcess=spawn,powershellPath=null,logPath=''}={}){
  const executable=powershellPath||path.join(process.env.WINDIR||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
  const events=new EventEmitter();
  let child=null,startPromise=null,buffer='',lastError='';
  function emit(event){try{events.emit('event',event);}catch(error){console.error('快捷键事件处理失败：',error.message);}}
+ function appendLog(line){
+  if(!logPath||!line)return;
+  try{
+   fs.mkdirSync(path.dirname(logPath),{recursive:true});
+   fs.appendFileSync(logPath,`${new Date().toISOString()} ${String(line)}\n`,'utf8');
+  }catch(error){console.error('快捷键日志写入失败：',error.message);}
+ }
  function handleLine(line){
-  if(!line.startsWith('EVENT\t'))return;
-  const parts=line.split('\t');
-  if(parts[1]==='READY')emit({type:'ready'});
-  else if(parts[1]==='TRIGGER'&&parts[2])emit({type:'trigger',action:parts[2],key:parts[3]||'',at:Number(parts[4])||Date.now()});
-  else if(parts[1]==='CAPTURE'&&parts[2])emit({type:'capture',key:parts[2],at:Number(parts[3])||Date.now()});
-  else if(parts[1]==='CANCEL')emit({type:'cancel'});
-  else if(parts[1]==='ERROR')emit({type:'error',message:parts.slice(2).join('\t')||'输入监听失败'});
+  const event=parseEventLine(line);
+  if(!event)return;
+  if(event.type==='health')appendLog(line);
+  emit(event);
  }
  function start(){
   if(child&&child.exitCode===null)return startPromise||Promise.resolve();
@@ -83,4 +104,7 @@ function createWindowsInput({scriptPath,spawnProcess=spawn,powershellPath=null}=
  return {events,start,configure,capture,cancelCapture,setPaused,stop,isRunning:()=>!!child&&child.exitCode===null,error:()=>lastError};
 }
 
-module.exports={createWindowsInput,handleLineForTest:(line,emit)=>{if(!line.startsWith('EVENT\t'))return;const parts=line.split('\t');if(parts[1]==='TRIGGER')emit({type:'trigger',action:parts[2],key:parts[3],at:Number(parts[4])});else if(parts[1]==='CAPTURE')emit({type:'capture',key:parts[2],at:Number(parts[3])});else if(parts[1]==='CANCEL')emit({type:'cancel'});else if(parts[1]==='READY')emit({type:'ready'});else if(parts[1]==='ERROR')emit({type:'error',message:parts.slice(2).join('\t')});}};
+module.exports={
+ createWindowsInput,parseEventLine,
+ handleLineForTest:(line,emit)=>{const event=parseEventLine(line);if(event)emit(event);}
+};

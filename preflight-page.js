@@ -1,14 +1,15 @@
 window.QingchangPreflightPage=(()=>{
  const V=window.QingchangPreflightView,M=window.QingchangPreflightModel,esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),num=(v,d=1)=>Number.isFinite(v)?v.toFixed(d):'—';
  function create({api,toast,repaint,onSoundResult=()=>{},onNetworkResult=()=>{},onStorageError=()=>{},getUpload=()=>({}),getSoundCheck=()=>null,getNetworkCheck=()=>null,getMicId=()=>'',onDeviceChange=()=>{},getOrigin=()=> 'tools',measureUpload=async()=>{},confirmNetwork=null,confirmMicrophone=null,clock=Date.now,wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))}){
-    let devices=[],deviceId=getMicId(),audio={phase:'idle',error:'',result:null,bytes:null,url:null,rate:0,count:0,chunks:[],level:-100,analysis:null,analysisError:'',listenState:'pending',fullRecordingPlayed:false,fullPlaybackRanges:[],fullPlaybackCursor:null,fullPlaybackTailCursor:null,fullPlaybackActive:false,fullPlaybackSeeking:false,fullRecordingCoverage:0,fullRecordingDuration:0,clips:[]},stream=null,context=null,source=null,node=null,gain=null,token=0,watchdog=null;
+    let devices=[],deviceId=getMicId(),audio={phase:'idle',error:'',result:null,bytes:null,url:null,rate:0,count:0,chunks:[],level:-100,analysis:null,analysisError:'',listenState:'pending',fullRecordingPlayed:false,fullPlaybackRanges:[],fullPlaybackCursor:null,fullPlaybackTailCursor:null,fullPlaybackActive:false,fullPlaybackSeeking:false,fullRecordingCoverage:0,fullRecordingDuration:0,clips:[]},stream=null,context=null,source=null,node=null,gain=null,token=0,watchdog=null,audioForeground=false;
   const playbackStepLimit=.75,playbackGapLimit=.1,playbackEndLimit=.12;
   const saved=getNetworkCheck();
   let net={running:false,stopping:false,target:['alibaba','cloudflare'].includes(saved?.target)?saved.target:'alibaba',seconds:[30,60].includes(saved?.seconds)?saved.seconds:30,samples:Array.isArray(saved?.samples)?saved.samples.slice(0,60):[],error:'',completed:saved?.completed===true,at:saved?.at||0,phase:'idle',progress:''},networkJob=null;
   const active=()=>['connecting','quiet','speak'].includes(audio.phase);
    function paint(){const stage=document.querySelector('[data-sound-stage-title]');if(stage&&(active()||audio.phase==='analyzing'))stage.textContent=audio.phase==='connecting'?'正在连接麦克风':audio.phase==='quiet'?'先保持安静，采集 3 秒环境声音':audio.phase==='speak'?'现在正常说话，继续 7 秒':'正在本机分析声音';const meter=document.querySelector('[data-sound-meter]');if(meter){meter.value=Math.max(0,Math.min(100,(audio.level+70)/70*100));document.querySelector('[data-sound-level]').textContent=`${num(audio.level)} dBFS`;document.querySelector('[data-sound-progress]').textContent=audio.phase==='connecting'?'正在连接麦克风…':audio.phase==='quiet'?`请保持安静 · ${num(audio.count/audio.rate,0)} / 3 秒`:audio.phase==='speak'?`请正常说话 · ${Math.min(7,Math.floor(audio.count/audio.rate)-3)} / 7 秒`:audio.phase==='analyzing'?'正在分析安静段和说话段…':'等待开始';}const network=document.querySelector('[data-network-status]');if(network){network.innerHTML=networkResult();}}
   async function refresh(){try{devices=(await navigator.mediaDevices.enumerateDevices()).filter(x=>x.kind==='audioinput');if(deviceId&&!devices.some(x=>x.deviceId===deviceId))audio.error='上次选择的麦克风不可用，请重新选择设备。';else if(audio.error.startsWith('上次选择')||audio.error.startsWith('无法读取麦克风'))audio.error='';}catch(e){audio.error=`无法读取麦克风列表：${e.message}`;}repaint();}
-  function cleanup(){clearTimeout(watchdog);watchdog=null;stream?.getTracks().forEach(t=>t.stop());stream=null;for(const n of [node,source,gain])try{n?.disconnect();}catch{}node=null;source=null;gain=null;context?.close().catch(()=>{});context=null;}
+  function setAudioForeground(active){const next=active===true;if(audioForeground===next)return;audioForeground=next;api.setForegroundAudio?.(next).catch(()=>{});}
+  function cleanup(){clearTimeout(watchdog);watchdog=null;stream?.getTracks().forEach(t=>t.stop());stream=null;for(const n of [node,source,gain])try{n?.disconnect();}catch{}node=null;source=null;gain=null;context?.close().catch(()=>{});context=null;setAudioForeground(false);}
    function clearClips(){for(const clip of audio.clips)if(clip.url)URL.revokeObjectURL(clip.url);audio.clips=[];}
    function playbackDuration(target){const declared=Number(target?.duration),fallback=Number(audio.result?.seconds);if(Number.isFinite(declared)&&declared>0)return declared;return Number.isFinite(fallback)&&fallback>0?fallback:0;}
    function playbackTime(target,value=target?.currentTime){const duration=audio.fullRecordingDuration||playbackDuration(target),time=Number(value);if(!Number.isFinite(time))return 0;return Math.max(0,Math.min(duration||time,time));}
@@ -25,7 +26,7 @@ window.QingchangPreflightPage=(()=>{
     publishSound();repaint();const all=flatten(chunks),split=Math.min(all.length,Math.round(rate*3));let timer;
     Promise.race([api.diagnoseSound({sampleRate:rate,quiet:all.slice(0,split),speech:all.slice(split)}),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('本机分析超时，请回听确认')),8000);})]).then(analysis=>{if(mine!==token)return;audio.analysis=analysis;audio.analysisError='';if(audio.listenState!=='noise')audio.listenState='pending';prepareClipUrls(all,rate,analysis?.clips);audio.phase='done';publishSound();repaint();}).catch(error=>{if(mine!==token)return;audio.analysisError=error?.message||'本机声音分析未完成';audio.analysis=null;audio.phase='done';publishSound();repaint();}).finally(()=>clearTimeout(timer));
    }else{if(completed)audio.analysisError='本机声音分析不可用，请回听确认';audio.phase='done';publishSound();repaint();}}
-  async function startSound(){if(active())return;onSoundResult({at:clock(),deviceId:'',completed:false,issues:['本次试音尚未完成，请按步骤重新检测。'],seconds:0});discard();audio.phase='connecting';audio.error='';audio.level=-100;const mine=++token;repaint();let pending;
+  async function startSound(){if(active())return;onSoundResult({at:clock(),deviceId:'',completed:false,issues:['本次试音尚未完成，请按步骤重新检测。'],seconds:0});discard();setAudioForeground(true);audio.phase='connecting';audio.error='';audio.level=-100;const mine=++token;repaint();let pending;
    try{
     let timedOut=false;const request=navigator.mediaDevices.getUserMedia({audio:{...(deviceId?{deviceId:{exact:deviceId}}:{}),channelCount:1,echoCancellation:false,noiseSuppression:false,autoGainControl:false},video:false});
     pending=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{timedOut=true;reject(Object.assign(Error('连接麦克风超时，请检查设备是否被占用'),{name:'TimeoutError'}));},12000);request.then(s=>{if(timedOut||mine!==token){s.getTracks().forEach(t=>t.stop());if(!timedOut){clearTimeout(timer);resolve(null);}return;}clearTimeout(timer);resolve(s);},e=>{clearTimeout(timer);reject(e);});});
@@ -85,6 +86,7 @@ window.QingchangPreflightPage=(()=>{
   });
   document.addEventListener('play',event=>{
    const target=event.target;
+   if(target?.dataset?.soundSource==='full'||target?.dataset?.soundClip!==undefined)setAudioForeground(true);
    if(!audio.result||target?.dataset?.soundSource!=='full')return;
    audio.fullRecordingDuration=playbackDuration(target);
    audio.fullPlaybackCursor=playbackTime(target);
@@ -128,6 +130,7 @@ window.QingchangPreflightPage=(()=>{
   },true);
   document.addEventListener('pause',event=>{
    const target=event.target;
+   if(target?.dataset?.soundSource==='full'||target?.dataset?.soundClip!==undefined)setAudioForeground(false);
    if(!audio.result||target?.dataset?.soundSource!=='full')return;
    const current=playbackTime(target),wasActive=audio.fullPlaybackActive;
    if(audio.fullPlaybackActive&&audio.fullPlaybackCursor!==null){const delta=current-audio.fullPlaybackCursor;if(delta>=0&&delta<=playbackStepLimit)appendPlaybackRange(audio.fullPlaybackCursor,current);}
@@ -139,6 +142,7 @@ window.QingchangPreflightPage=(()=>{
   },true);
   document.addEventListener('ended',event=>{
    const target=event.target;
+   if(target?.dataset?.soundSource==='full'||target?.dataset?.soundClip!==undefined)setAudioForeground(false);
    if(!audio.result||target?.dataset?.soundSource!=='full'||target?.ended!==true)return;
    const end=audio.fullRecordingDuration||playbackDuration(target),cursor=audio.fullPlaybackCursor??audio.fullPlaybackTailCursor;
    if(cursor!==null){const delta=end-cursor;if(delta>=0&&delta<=playbackStepLimit)appendPlaybackRange(cursor,end);}

@@ -21,10 +21,14 @@ window.QingchangDialogs=(()=>{
   entry.settled=true;
   const index=stack.indexOf(entry);
   if(index>=0)stack.splice(index,1);
-  entry.back.remove();
-  if(!stack.length)document.body.classList.remove('qc-dialog-open');
-  restoreFocus(entry.opener);
-  entry.resolve(value);
+  const finish=()=>{
+   entry.back.remove();
+   if(!stack.length)document.body.classList.remove('qc-dialog-open');
+   restoreFocus(entry.opener);
+   entry.resolve(value);
+  };
+  if(window.QingchangMotion?.animateExit)window.QingchangMotion.animateExit(entry.back,finish);
+  else queueMicrotask(finish);
  }
  function buildContent(body,options){
   if(options.message){
@@ -123,6 +127,7 @@ window.QingchangDialogs=(()=>{
    stack.push(entry);
    document.body.append(back);
    document.body.classList.add('qc-dialog-open');
+   window.QingchangMotion?.enterSurface?.(back);
    setTimeout(()=>{
     if(entry.settled)return;
     focusEpoch++;

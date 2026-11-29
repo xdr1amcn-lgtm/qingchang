@@ -104,7 +104,9 @@ test('导入登记新一轮租用会生成新 ID，不改旧记录',()=>{
  assert.equal(result.ok,true);
  assert.equal(result.added,1);
  assert.equal(result.state.rentalLeases.length,2);
- assert.equal(result.state.rentalLeases.find(x=>x.id==='l2').password,'round-2');
+ const created=result.state.rentalLeases.find(x=>x.id==='l2');
+ assert.equal(created.password,'round-2');
+ assert.equal(created.cycleId,'cycle-l2');
  assert.equal(result.state.rentalLeases.find(x=>x.id==='l1').password,'pass-l1');
 });
 

@@ -36,6 +36,80 @@ test('总资产差额模式只按总资产差额估算，不再叠加物品费�
   assert.equal(D.orderRentalCost(order).cost, cost.total);
 });
 
+test('订单两种计费路径统一识别组合金额，并与纯数字写法算出相同费用', () => {
+  const cases = [
+    ['120w', '100w', '1200000', '1000000'],
+    ['1亿2000万', '1亿', '120000000', '100000000'],
+    ['1M200K', '1M', '1200000', '1000000']
+  ];
+  for (const basis of ['asset', 'cash-items']) {
+    const startKey = basis === 'asset' ? 'startTotal' : 'startBalance';
+    const endKey = basis === 'asset' ? 'endTotal' : 'endBalance';
+    for (const [start, end, numericStart, numericEnd] of cases) {
+      const segment = (startValue, endValue) => ({
+        coinPerYuan: ratio,
+        [startKey]: startValue,
+        [endKey]: endValue,
+        suitUnused: true,
+        ammoUnused: true
+      });
+      const order = { billingMode: 'rental', billingBasis: basis, income: 0, expenses: 0 };
+      const parsed = D.segmentCost(segment(start, end), order);
+      const numeric = D.segmentCost(segment(numericStart, numericEnd), order);
+      assert.equal(parsed.complete, true, `${basis} ${start}→${end}`);
+      assert.equal(parsed.usedCoins, numeric.usedCoins, `${basis} ${start}→${end}`);
+      assert.equal(parsed.total, numeric.total, `${basis} ${start}→${end}`);
+      assert.ok(parsed.total > 0, `${basis} ${start}→${end}`);
+    }
+  }
+});
+
+test('订单旧写法费用保持不变', () => {
+  const cases = [
+    ['1200000', 1_200_000],
+    ['116.5M', 116_500_000],
+    ['850K', 850_000],
+    ['120万', 1_200_000]
+  ];
+  for (const basis of ['asset', 'cash-items']) {
+    const startKey = basis === 'asset' ? 'startTotal' : 'startBalance';
+    const endKey = basis === 'asset' ? 'endTotal' : 'endBalance';
+    for (const [input, expectedCoins] of cases) {
+      const segment = { coinPerYuan: ratio, [startKey]: input, [endKey]: '0', suitUnused: true, ammoUnused: true };
+      const cost = D.segmentCost(segment, { billingMode: 'rental', billingBasis: basis });
+      assert.equal(cost.usedCoins, expectedCoins, `${basis} ${input}`);
+      assert.equal(cost.total, expectedCoins / ratio, `${basis} ${input}`);
+    }
+  }
+});
+
+test('含小数的旧订单记录继续按原值估算，显式租号费不改写', () => {
+  for (const basis of ['asset', 'cash-items']) {
+    const startKey = basis === 'asset' ? 'startTotal' : 'startBalance';
+    const endKey = basis === 'asset' ? 'endTotal' : 'endBalance';
+    const segment = {
+      [startKey]: '10.5',
+      [endKey]: '9.5',
+      coinPerYuan: 1,
+      suitUnused: true,
+      ammoUnused: true
+    };
+    const order = { billingMode: 'rental', billingBasis: basis, income: 20, expenses: 0, segments: [segment] };
+    const cost = D.segmentCost(segment, order);
+    assert.equal(cost.complete, true, basis);
+    assert.equal(cost.usedCoins, 1, basis);
+    assert.equal(cost.total, 1, basis);
+    assert.equal(D.coinsDisplayValue('1.5'), 1.5);
+    assert.equal(D.coinsStandardText('1.5', { allowLegacy: true }), '= 1.5 币');
+  }
+
+  const segment = { startTotal: '10.5', endTotal: '9.5', coinPerYuan: 1 };
+  const order = { billingMode: 'rental', billingBasis: 'asset', actualRentalFee: '7.25', income: 20, expenses: 0, segments: [segment] };
+  const before = structuredClone(order);
+  assert.equal(D.orderRentalCost(order).cost, 7.25);
+  assert.deepEqual(order, before);
+});
+
 test('现金余额＋物品模式按明确单位分别计费，游戏币单价除以兑换比例', () => {
   const order = {
     billingMode: 'rental', billingBasis: 'cash-items', income: '', expenses: 0,
@@ -167,7 +241,8 @@ test('比例单位对照：45 万/元和把 450000 填进万字段会产生不�
   assert.equal(mistaken.coinPerYuan, 4_500_000_000);
   assert.ok(Math.abs(D.segmentCost(mistaken).coinCost - 102000000 / 4_500_000_000) < 1e-12);
   assert.match(D.ratioStandardText(mistaken.coinPerYuan), /4,500,000,000/);
-  assert.equal(D.coinsStandardText('0.1'), '= 0.1 币');
+  assert.equal(D.coinsStandardText('0.1'), '无法识别为哈夫币余额');
+  assert.equal(D.coinsStandardText('0.1', { allowLegacy: true }), '= 0.1 币');
 });
 
 test('旧版订单没有 billingBasis 时保持原计算和校验行为', () => {

@@ -43,7 +43,8 @@ test('quick ledger migration preserves old data and leaves new shortcuts unset',
   const state = { version: 1, accounts: [], orders: [], settings: {} };
   assert.equal(Q.migrate(state), true);
   assert.deepEqual(state.quickEntries, []);
-  assert.equal(state.settings.quick.defaultBillingMode, 'none');
+  assert.equal(state.settings.quick.defaultBillingMode, '');
+  assert.equal(state.settings.quick.defaultBillingOption, 'unset');
   assert.deepEqual(state.settings.shortcuts, {});
   assert.equal(state.settings.quick.shortcutSound, true);
   assert.equal(Q.migrate(state), false);

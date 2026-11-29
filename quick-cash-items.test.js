@@ -169,7 +169,7 @@ test('哈夫币解析支持 M / 万 / 带逗号原始币值，并拒绝单位不
   assert.equal(decimalShort.value, 1200000);
 });
 
-test('哈夫币解析不会因为右侧数值更大就选右侧，也不会选画面中间的总资产', () => {
+test('哈夫币解析不会因为右侧数值更大就选右侧，也不会在多个金额之间猜一个', () => {
   const reversed = Q.parseHaufcoinBalance(ocr([
     line('794', 2010, 60, [['794', 2010, 40]]),
     line('3,319K', 2080, 60, [['3,319K', 2080, 76]])
@@ -179,16 +179,47 @@ test('哈夫币解析不会因为右侧数值更大就选右侧，也不会选�
   assert.match(reversed.reason, /无法确认/);
 
   const middle = Q.parseHaufcoinBalance(ocr([
-    line('3,319K', 1200, 700, [['3,319K', 1200, 80]])
+    line('2.5M', 1180, 700, [['2.5M', 1180, 60]]),
+    line('3,319K', 1300, 700, [['3,319K', 1300, 80]])
   ]));
   assert.equal(middle.ok, false);
-  assert.match(middle.reason, /右上角/);
+  assert.match(middle.reason, /无法确认/);
 
   const onlyCoupon = Q.parseHaufcoinBalance(ocr([
     line('794 +', 2150, 60, [['794', 2150, 40], ['+', 2200, 16]])
   ]));
   assert.equal(onlyCoupon.ok, false);
   assert.match(onlyCoupon.reason, /三角券/);
+});
+
+test('哈夫币按相邻关系定位，不依赖固定右上角比例，覆盖常见画面比例', () => {
+  for (const [width, height] of [[2560, 1440], [1920, 1200], [1920, 1440], [3440, 1440]]) {
+    const x = Math.round(width * 0.62);
+    const couponX = x + 150;
+    const row = {
+      width,
+      height,
+      lines: [
+        line('6,930K', x, Math.round(height * 0.05), [['6,930K', x, 90]]),
+        line('794 +', couponX, Math.round(height * 0.05), [['794', couponX, 40], ['+', couponX + 49, 16]])
+      ]
+    };
+    const result = Q.parseHaufcoinBalance(row);
+    assert.equal(result.ok, true, `${width}x${height}`);
+    assert.equal(result.value, 6930000);
+    assert.equal(result.excluded.valueText, '794+');
+  }
+});
+
+test('二次识别只从放大后的金额框里取唯一带单位值', () => {
+  const result = Q.parseHaufcoinCrop({
+    width: 320,
+    height: 100,
+    lines: [line('6,930K', 35, 25, [['6,930K', 35, 110]])]
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.value, 6930000);
+  assert.equal(result.valueText, '6,930K');
 });
 
 test('现金与物品同时减少、仅现金减少、仅物品减少分别计算且合计一致', () => {

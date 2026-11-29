@@ -30,15 +30,64 @@ const context = {
   shortcutScopes: { recordToggle: 'game', monitorToggle: 'game' }
 };
 
-test('role tabs keep accounting for escort only and fall back to an effective tab', () => {
+test('settings keeps the same five tabs for both roles', () => {
   assert.deepEqual(S.tabsFor('打手').map(tab => tab.key), ['general', 'shortcuts', 'accounting', 'data', 'privacy']);
-  assert.deepEqual(S.tabsFor('主播').map(tab => tab.key), ['general', 'shortcuts', 'data', 'privacy']);
-  assert.equal(S.effectiveTab('accounting', '主播'), 'general');
+  assert.deepEqual(S.tabsFor('主播').map(tab => tab.key), ['general', 'shortcuts', 'accounting', 'data', 'privacy']);
+  assert.equal(S.effectiveTab('accounting', '主播'), 'accounting');
   assert.equal(S.effectiveTab('accounting', '打手'), 'accounting');
   assert.equal(S.effectiveTab('data', '主播'), 'data');
 });
 
-test('accounting renders for escort and role fallback removes it without a broken active panel', () => {
+test('privacy settings includes update discovery, progress and safe restart states', () => {
+  S.setTab('privacy', '打手');
+  const available = S.render(fixture('打手'), {
+    ...context,
+    updaterStatus: {
+      phase: 'available',
+      currentVersion: '0.15.2',
+      availableVersion: '0.16.0',
+      releasedAt: '2026-11-29',
+      notes: ['修复录制稳定性'],
+      feedsConfigured: true
+    }
+  });
+  assert.match(available, /软件更新/);
+  assert.match(available, /v0\.16\.0/);
+  assert.match(available, /data-act="update-download"/);
+  const ready = S.render(fixture('打手'), {
+    ...context,
+    updaterStatus: {
+      phase: 'ready',
+      currentVersion: '0.15.2',
+      availableVersion: '0.16.0',
+      releasedAt: '2026-11-29',
+      notes: ['修复录制稳定性'],
+      percent: 100,
+      downloadedBytes: 1024,
+      totalBytes: 1024,
+      installBlockReason: '当前正在录屏，请先停止并保存录像后再重启更新'
+    }
+  });
+  assert.match(ready, /data-updater-progress-fill/);
+  assert.match(ready, /data-act="update-install" disabled/);
+  assert.match(ready, /当前正在录屏/);
+});
+
+test('privacy settings exposes diagnostic export actions and a busy state', () => {
+  S.setTab('privacy', '打手');
+  const ready = S.render(fixture('打手'), { ...context, diagnosticExportBusy: false });
+  assert.match(ready, /问题排查与日志/);
+  assert.match(ready, /仅含运行与错误日志，不含账本、账号密码、截图和录像，绝不自动上传/);
+  assert.match(ready, /data-act="export-diagnostic-logs"/);
+  assert.match(ready, /data-act="open-logs-folder"/);
+  assert.doesNotMatch(ready, /data-act="export-diagnostic-logs" disabled/);
+
+  const busy = S.render(fixture('打手'), { ...context, diagnosticExportBusy: true });
+  assert.match(busy, /data-act="export-diagnostic-logs" disabled>正在导出…/);
+  assert.match(busy, /data-act="open-logs-folder" disabled/);
+});
+
+test('accounting renders for both roles without a broken active panel', () => {
   S.setTab('accounting', '打手');
   const escort = S.render(fixture('打手'), context);
   assert.match(escort, /data-settings-tab="accounting"/);
@@ -46,15 +95,57 @@ test('accounting renders for escort and role fallback removes it without a broke
   assert.match(escort, /只影响后续新记录，不改变历史账目/);
   S.setTab('accounting', '主播');
   const streamer = S.render(fixture('主播'), context);
-  assert.match(streamer, /data-settings-tab="general"/);
-  assert.doesNotMatch(streamer, /data-tab="accounting"/);
-  assert.match(streamer, /窗口与提示/);
+  assert.match(streamer, /data-settings-tab="accounting"/);
+  assert.match(streamer, /data-tab="accounting"/);
+  assert.match(streamer, /默认计费、比例与单价/);
 });
 
 test('ratio preview uses the standardized yuan to coin conversion and rejects invalid units', () => {
   assert.equal(S.ratioPreview(''), '填写后显示：1 元兑换多少哈夫币');
   assert.equal(S.ratioPreview('45'), '1 元 = 450,000 哈夫币（45 万）');
   assert.match(S.ratioPreview('-1'), /请输入有效比例/);
+});
+
+test('accounting settings include six-set, split head-armor prices and rental settlement defaults', () => {
+  S.setTab('accounting', '打手');
+  const base = fixture('打手');
+  const state = {
+    ...base,
+    settings: {
+      ...base.settings,
+      quick: {
+        ...base.settings.quick,
+        defaultSuitPrice: 6,
+        defaultSuitPriceUnit: 'cny',
+        defaultHelmetPrice: 2,
+        defaultHelmetPriceUnit: 'cny',
+        defaultArmorPrice: 3,
+        defaultArmorPriceUnit: 'cny',
+        defaultAmmoPrice: 4000,
+        defaultAmmoPriceUnit: 'game',
+        defaultSuitBillingMode: 'split',
+        defaultRentalSettlementMode: 'whole',
+        defaultCommissionRate: 12.5
+      }
+    }
+  };
+  const html = S.render(state, context);
+  assert.match(html, /每日净赚目标/);
+  assert.match(html, /id="quick-default-goal"/);
+  const modeStart = html.indexOf('id="quick-default-mode"');
+  const modeEnd = html.indexOf('</select>', modeStart);
+  const modeOptions = html.slice(modeStart, modeEnd);
+  assert.ok(modeOptions.indexOf('value="none"') < modeOptions.indexOf('value="asset"'));
+  assert.ok(modeOptions.indexOf('value="asset"') < modeOptions.indexOf('value="coin"'));
+  assert.ok(modeOptions.indexOf('value="coin"') < modeOptions.indexOf('value="actual"'));
+  assert.match(html, /id="quick-default-fill"/);
+  assert.match(html, /六头/);
+  assert.match(html, /六甲/);
+  assert.match(html, /六头、六甲分开计费/);
+  assert.match(html, /<option value="whole"\s+selected>还号统一结<\/option>/);
+  assert.match(html, /id="quick-default-commission"[^>]*value="12\.5"/);
+  assert.match(html, /默认俱乐部抽成（%）/);
+  assert.match(html, /只影响后续新记录，不改变历史账目/);
 });
 
 test('all eight shortcut actions are checked together, including hidden streamer actions', () => {
@@ -85,7 +176,9 @@ test('new users see unset bindings and the shortcut page uses direct key capture
   assert.match(html, /截图记账/);
   assert.match(html, /主播计时与精彩标记/);
   assert.match(html, /显示 \/ 隐藏监测条/);
-  assert.equal((html.match(/>未设置<\/button>/g) || []).length, 8);
+  assert.match(html, /全屏切换黑屏一下是游戏本身表现/);
+  assert.match(html, /截图仍会尽量读取游戏所在的整块屏幕/);
+  assert.equal((html.match(/>设快捷键<\/span>/g) || []).length, 8);
   assert.equal((html.match(/data-act="shortcut-capture"/g) || []).length, 8);
   assert.doesNotMatch(html, /<select data-shortcut=/);
 });
@@ -109,6 +202,47 @@ test('capture review names the recognized mouse key and shows conflict and foreg
   assert.match(html, /仅游戏在前台时生效/);
   assert.match(html, /确认换绑并保存/);
   assert.match(html, /data-act="shortcut-unbind"/);
+});
+
+test('shortcut review explains game conflicts and refuses focus-changing keys', () => {
+  S.setTab('shortcuts', '打手');
+  const warning = {
+    action: 'quickStart',
+    label: '开始总资产',
+    display: 'F5',
+    key: 'F5',
+    phase: 'ready',
+    gameOnly: true,
+    dangerous: false,
+    compatibility: { level: 'warn', reason: 'F5 会打开商城。按了会同时触发，建议换成 F6 到 F11。' },
+    conflict: null,
+    error: ''
+  };
+  let html = S.render(fixture('打手'), { ...context, shortcutBinder: warning });
+  assert.match(html, /F5 会打开商城/);
+  assert.match(html, /如果你在游戏里给这个键绑过功能，请换一个/);
+  assert.match(html, /推荐使用 F6 到 F11/);
+
+  html = S.render(fixture('打手'), {
+    ...context,
+    shortcutBinder: {
+      ...warning,
+      display: 'Alt + Tab',
+      key: 'Alt+Tab',
+      compatibility: { level: 'blocked', reason: 'Alt+Tab 会切到其他窗口，不能设为快捷键。' }
+    }
+  });
+  assert.match(html, /不能设为快捷键/);
+  assert.match(html, /data-act="shortcut-bind-save" disabled/);
+});
+
+test('shortcut page shows the administrator hint when Windows input never reaches the hook', () => {
+  S.setTab('shortcuts', '打手');
+  const html = S.render(fixture('打手'), {
+    ...context,
+    shortcutHealth: { state: 'game-no-input', message: '系统收到输入，但监听没有收到' }
+  });
+  assert.match(html, /游戏里的快捷键没生效，请用管理员身份打开轻场/);
 });
 
 test('data tab shows the unified storage folders and safe cleanup entry', () => {
@@ -163,4 +297,46 @@ test('an unavailable storage root puts the folder picker on the error card', () 
   });
   assert.match(html, /这个位置存不了文件，请选一个文件夹。/);
   assert.match(html, /class="btn primary sm" type="button" data-act="storage-choose-root">选择文件夹/);
+});
+
+test('data settings exposes a backed-up one-click import when both ledgers exist', () => {
+  S.setTab('data', '打手');
+  const html = S.render(fixture('打手'), {
+    ...context,
+    appInfo: {
+      ...context.appInfo,
+      trialLedgerImport: {
+        available: true,
+        targetLedgerExists: true,
+        trialLedgerExists: true,
+        trialLedgerPath: 'C:/Users/demo/AppData/Roaming/轻场-快速记账试用/qingchang-local.enc',
+        lastImport: null
+      }
+    },
+    storage: {}
+  });
+  assert.match(html, /<details class="settings-details settings-legacy-migration" open>/);
+  assert.match(html, /正式账本和 0\.15 试用版账本同时存在/);
+  assert.match(html, /导入前会先自动备份当前正式账本/);
+  assert.match(html, /试用目录里的原件只读保留/);
+  assert.match(html, /data-act="import-trial-ledger">导入 0\.15 试用版账本/);
+});
+
+test('data settings does not offer the import button when no trial ledger exists', () => {
+  S.setTab('data', '打手');
+  const html = S.render(fixture('打手'), {
+    ...context,
+    appInfo: {
+      ...context.appInfo,
+      trialLedgerImport: {
+        available: false,
+        targetLedgerExists: true,
+        trialLedgerExists: false,
+        trialLedgerPath: 'C:/Users/demo/AppData/Roaming/轻场-快速记账试用/qingchang-local.enc'
+      }
+    },
+    storage: {}
+  });
+  assert.match(html, /当前没有检测到 0\.15 试用版账本/);
+  assert.doesNotMatch(html, /data-act="import-trial-ledger"/);
 });

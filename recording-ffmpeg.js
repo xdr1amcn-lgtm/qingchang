@@ -1,33 +1,76 @@
 const fs=require('node:fs');
 
-function muxArguments({video,systemAudio='',microphone='',audioOffsetSeconds=0,output}){
+function durationSeconds(value){const n=Number(value);return Number.isFinite(n)&&n>0?n:0;}
+function audioTimelineDuration(audioSeconds,offsetSeconds=0){
+  const audio=durationSeconds(audioSeconds),offset=Number(offsetSeconds)||0;
+  if(!audio)return 0;
+  return Math.max(0,audio-Math.max(0,offset)+Math.max(0,-offset));
+}
+function audioTempo(audioSeconds,videoSeconds){
+  const audio=durationSeconds(audioSeconds),video=durationSeconds(videoSeconds);
+  if(!audio||!video||Math.abs(audio-video)<=0.1)return 0;
+  return Math.max(0.5,Math.min(2,audio/video));
+}
+function muxArguments({video,systemAudio='',microphone='',audioOffsetSeconds=0,audioDurations=[],videoDurationSeconds=0,chaptersFile='',output,progress=false}){
   const args=['-hide_banner','-loglevel','error','-y','-i',video];
+  if(progress)args.unshift('-progress','pipe:1','-nostats');
   const audio=[];
-  const offset=Number(audioOffsetSeconds)||0;
-  const skip=Math.max(0,offset),delay=Math.max(0,-offset);
+  const offsets=Array.isArray(audioOffsetSeconds)
+    ?audioOffsetSeconds.map(value=>Number(value)||0)
+    :[Number(audioOffsetSeconds)||0];
+  let nextOffset=0;
   let nextInput=1;
   function addAudio(file){
-    if(skip>0)args.push('-ss',String(skip));
-    if(delay>0)args.push('-itsoffset',String(delay));
+    nextOffset+=1;
     args.push('-i',file);
     audio.push(nextInput++);
   }
   if(systemAudio)addAudio(systemAudio);
   if(microphone)addAudio(microphone);
+  const needsCalibration=audio.map((_stream,index)=>{
+    const timeline=audioTimelineDuration(audioDurations[index],offsets[index]??0);
+    return timeline>0&&durationSeconds(videoDurationSeconds)>0&&Math.abs(timeline-videoDurationSeconds)>0.1;
+  });
+  const audioFilter=index=>{
+    const filters=['aresample=async=1:first_pts=0'];
+    const offset=offsets[index]??0;
+    if(offset>0){
+      filters.push(`atrim=start=${Number(offset).toFixed(6)}`,'asetpts=PTS-STARTPTS');
+    }else if(offset<0){
+      filters.push(`adelay=${Math.max(1,Math.round(-offset*1000))}:all=1`,'asetpts=PTS-STARTPTS');
+    }
+    if(needsCalibration[index]){
+      filters.push(`apad=whole_dur=${Number(videoDurationSeconds).toFixed(6)}`,
+        `atrim=duration=${Number(videoDurationSeconds).toFixed(6)}`,
+        'asetpts=PTS-STARTPTS');
+    }
+    return filters.join(',');
+  };
+  let chapterInput=0;
+  if(chaptersFile){args.push('-i',chaptersFile);chapterInput=nextInput++;}
   args.push('-map','0:v:0');
+  let copyAudio=false;
   if(audio.length===1){
     args.push('-map',`${audio[0]}:a:0`);
+    if(needsCalibration[0]||Math.abs(offsets[0]??0)>1e-6){
+      args.push('-filter:a',audioFilter(0));
+    }else{
+      copyAudio=true;
+    }
   }else if(audio.length>1){
-    args.push('-filter_complex',audio.map((index,position)=>`[${index}:a]`).join('')+`amix=inputs=${audio.length}:duration=longest:dropout_transition=0[aout]`);
+    const chains=audio.map((index,position)=>`[${index}:a]${audioFilter(position)}[a${position}]`);
+    args.push('-filter_complex',chains.join(';')+`;${audio.map((_index,position)=>`[a${position}]`).join('')}amix=inputs=${audio.length}:duration=longest:dropout_transition=0[aout]`);
     args.push('-map','[aout]');
   }
   args.push('-c:v','copy');
   if(audio.length){
-    args.push('-c:a','aac','-b:a','192k','-ar','48000','-ac','2');
+    if(copyAudio)args.push('-c:a','copy','-bsf:a','aac_adtstoasc');
+    else args.push('-c:a','aac','-b:a','192k','-ar','48000','-ac','2');
   }else{
     args.push('-an');
   }
-  args.push('-shortest','-movflags','+faststart',output);
+  if(chaptersFile){args.push('-map_metadata',String(chapterInput),'-map_chapters',String(chapterInput));}
+  args.push('-movflags','+faststart',output);
   return args;
 }
 
@@ -43,6 +86,22 @@ function parseProgress(text=''){
     dropped:drop?Number(drop[1]):0,
     speed:speed?Number(speed[1]):0
   };
+}
+
+function parseMuxProgress(text=''){
+  const source=String(text);
+  const timeUs=[...source.matchAll(/^out_time_us=(\d+)\s*$/gm)].map(match=>Number(match[1])).filter(Number.isFinite).at(-1);
+  const timeMs=[...source.matchAll(/^out_time_ms=(\d+)\s*$/gm)].map(match=>Number(match[1])).filter(Number.isFinite).at(-1);
+  const clock=[...source.matchAll(/^out_time=(\d+):(\d+):([\d.]+)\s*$/gm)].at(-1);
+  const micros=timeUs??timeMs??(clock?Math.round((Number(clock[1])*3600+Number(clock[2])*60+Number(clock[3]))*1e6):0);
+  const state=[...source.matchAll(/^progress=(\w+)\s*$/gm)].at(-1)?.[1]||'';
+  return {outTimeMs:Math.max(0,micros/1000),done:state==='end'};
+}
+
+function durationFromFfmpegOutput(text=''){
+  const match=/Duration:\s*(\d+):(\d+):([\d.]+)/.exec(String(text));
+  if(!match)return 0;
+  return Number(match[1])*3600+Number(match[2])*60+Number(match[3]);
 }
 
 function inspectBmp(buffer){
@@ -84,4 +143,4 @@ function snapshotStats(file){
   return inspectBmp(fs.readFileSync(file));
 }
 
-module.exports={muxArguments,parseProgress,inspectBmp,snapshotStats};
+module.exports={muxArguments,parseProgress,parseMuxProgress,durationFromFfmpegOutput,audioTimelineDuration,audioTempo,inspectBmp,snapshotStats};

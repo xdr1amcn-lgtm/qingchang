@@ -18,9 +18,10 @@
  function swapAccount(segment,input,basis='legacy'){
   const balance=(value,label)=>{const text=String(value??'').trim();if(!/^(?:\d+(?:\.\d+)?)(?:[MK万亿])?$/i.test(text))throw Error(`请填写有效的${label}，例如 116M 或 0`);return text;};
   const positive=(value,label)=>{if(String(value??'').trim()===''||!Number.isFinite(Number(value))||Number(value)<=0)throw Error(`请填写${label}`);return String(value);};
-  const itemLabel=prefix=>prefix==='suit'?'六套':'AWM 子弹';
-  const previous={...segment,coinPerYuan:positive(input.coinPerYuan,'当前账号租号比例')};
-  const next={accountName:String(input.nextName||'').trim(),startBalance:'',endBalance:'',startTotal:'',endTotal:'',suitStart:'',suitEnd:'',suitPrice:'',suitPriceUnit:'',suitUnused:true,suitCashTreatment:'',ammoStart:'',ammoEnd:'',ammoPrice:'',ammoPriceUnit:'',ammoUnused:true,ammoCashTreatment:'',itemCashTreatment:'',beforeShot:'',afterShot:'',checkpoints:[],coinPerYuan:positive(input.nextRatio,'下一个账号租号比例')};
+  const itemLabel=prefix=>prefix==='suit'?'六套':prefix==='helmet'?'六头':prefix==='armor'?'六甲':'AWM 子弹';
+  const previous={...segment,coinPerYuan:positive(input.coinPerYuan,'当前账号租号比例'),itemCashRule:basis==='cash-items'?'asset-only':segment.itemCashRule||''};
+  const nextSuitMode=input.suitBillingMode==='split'?'split':'suit';
+  const next={accountName:String(input.nextName||'').trim(),startBalance:'',endBalance:'',startTotal:'',endTotal:'',itemCashRule:basis==='cash-items'?'asset-only':'',suitBillingMode:nextSuitMode,suitStart:'',suitEnd:'',suitPrice:'',suitPriceUnit:'',suitUnused:true,suitCashTreatment:'',helmetStart:'',helmetEnd:'',helmetPrice:'',helmetPriceUnit:'',helmetUnused:true,helmetCashTreatment:'',armorStart:'',armorEnd:'',armorPrice:'',armorPriceUnit:'',armorUnused:true,armorCashTreatment:'',ammoStart:'',ammoEnd:'',ammoPrice:'',ammoPriceUnit:'',ammoUnused:true,ammoCashTreatment:'',itemCashTreatment:'',beforeShot:'',afterShot:'',checkpoints:[],coinPerYuan:positive(input.nextRatio,'下一个账号租号比例')};
   if(!next.accountName)throw Error('请填写下一个账号的备注名');
   if(basis==='asset'){
    previous.startTotal=balance(input.startTotal,'当前账号开始总资产');
@@ -30,7 +31,9 @@
    previous.startBalance=balance(input.startBalance,'当前账号开始余额');
    previous.endBalance=balance(input.endBalance,'退出余额');
    next.startBalance=balance(input.nextStart,'下一个账号开始余额');
-   for(const prefix of ['suit','ammo']){
+    previous.suitBillingMode=nextSuitMode;
+    const currentPrefixes=nextSuitMode==='split'?['helmet','armor']:['suit'];
+    for(const prefix of [...currentPrefixes,'ammo']){
     if(input[prefix+'Unused']===true){previous[prefix+'Unused']=true;continue;}
     const a=String(input[prefix+'Start']??'').trim(),b=String(input[prefix+'End']??'').trim(),price=String(input[prefix+'Price']??'').trim();
     if([a,b,price].every(v=>v==='')){previous[prefix+'Unused']=true;continue;}

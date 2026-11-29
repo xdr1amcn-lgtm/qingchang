@@ -5,81 +5,173 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
   <title>关闭轻场</title>
   <style>
+    :root{color-scheme:light;font-family:"Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;color:#202b3d;background:#fff}
     *{box-sizing:border-box}
     [hidden]{display:none!important}
-    html,body{background:#fff}
-    body{margin:0;color:#202b3d;font:14px "Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;overflow:hidden}
-    main{padding:18px 20px 16px;display:flex;flex-direction:column;background:#fff;outline:none}
-    .dialog-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;margin-bottom:6px}
-    h1{font-size:18px;font-weight:600;line-height:1.35;letter-spacing:-.2px;margin:0;color:#202b3d}
-    .close-x{width:30px;height:30px;flex:none;border:0;border-radius:7px;background:transparent;color:#8190a4;font:24px/1 "Microsoft YaHei UI","Microsoft YaHei",sans-serif;cursor:pointer}
+    html,body{margin:0;background:#fff}
+    body{font:13px/1.5 "Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;overflow:hidden}
+    main{width:100%;padding:18px 20px 16px;border:1px solid #d8e2ef;background:#fff;outline:none}
+    .dialog-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;-webkit-app-region:drag;user-select:none}
+    .title-copy{min-width:0}
+    h1{margin:0;color:#202b3d;font-size:16px;font-weight:700;line-height:1.45;letter-spacing:-.15px}
+    .subtitle{margin:3px 0 0;color:#64748b;font-size:12px;line-height:1.5}
+    .close-x{width:30px;height:30px;flex:none;display:grid;place-items:center;border:0;border-radius:7px;background:transparent;color:#7e8da1;font:22px/1 "Microsoft YaHei UI","Microsoft YaHei",sans-serif;cursor:pointer;-webkit-app-region:no-drag}
     .close-x:hover{background:#f2f5f9;color:#425a78}
-    .lead{font-size:13px;line-height:1.55;color:#64748b;margin:0 0 16px}
-    .remember{display:flex;align-items:center;gap:8px;margin:0;font-size:13px;line-height:1.6;color:#334963;cursor:pointer;width:max-content;max-width:100%}
-    .remember input{width:16px;height:16px;margin:0;accent-color:#245ceb;flex:none}
-    .note{margin:10px 0 0;font-size:12px;line-height:1.55;color:#8b611a}
-    .impact{margin:8px 0 0;font-size:12px;line-height:1.55;color:#64748b}
-    .actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:18px}
-    button{width:100%;height:34px;padding:0 14px;border-radius:7px;font:inherit;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap}
-    button:focus-visible,input:focus-visible{outline:3px solid #245ceb;outline-offset:2px}
-    .outline{border:1px solid #d8e0eb;background:#fff;color:#526279}
-    .outline:hover{background:#f7f9fd;border-color:#bccde8}
-    .danger{border:1px solid #c94c50;background:#c94c50;color:#fff}
-    .danger:hover{background:#b83d42;border-color:#b83d42}
-    .primary{border:1px solid #245ceb;background:#245ceb;color:#fff}
+    .recording-hint{margin:14px 0 0;padding:9px 11px;border:1px solid #d8e5fb;border-radius:8px;background:#f5f8ff;color:#3f65a5;font-size:12px;line-height:1.55}
+    .choice-list{display:grid;gap:10px;margin-top:16px}
+    .choice-card{position:relative;display:grid;grid-template-columns:18px minmax(0,1fr);gap:10px;align-items:start;padding:13px 14px;border:1px solid #e4ebf5;border-radius:10px;background:#fff;cursor:pointer}
+    .choice-card:hover{border-color:#bdcce2}
+    #tray-card.is-selected{border-color:#90b4f8;background:#f4f7ff;box-shadow:0 0 0 1px #90b4f825}
+    #quit-card.is-selected{border-color:#dfaaa9;background:#fff8f7;box-shadow:0 0 0 1px #dfaaa91f}
+    .choice-card:has(.choice-input:focus-visible){outline:3px solid #245ce82b;outline-offset:2px}
+    .choice-card.is-disabled{border-color:#e8edf4;background:#f8fafc;color:#8b98aa;cursor:not-allowed;box-shadow:none}
+    .choice-card.is-disabled:hover{border-color:#e8edf4}
+    .choice-input{position:absolute;width:1px;height:1px;margin:0;opacity:0;pointer-events:none}
+    .radio-mark{width:16px;height:16px;margin-top:2px;border:1.5px solid #aab8ca;border-radius:50%;background:#fff;position:relative;display:inline-block}
+    .choice-input:checked + .radio-mark{border-color:#245ce8;background:#fff}
+    .choice-input:checked + .radio-mark::after{content:"";position:absolute;inset:3px;border-radius:50%;background:#245ce8}
+    .choice-input[value="quit"]:checked + .radio-mark{border-color:#bb6264}
+    .choice-input[value="quit"]:checked + .radio-mark::after{background:#bb6264}
+    .choice-input:disabled + .radio-mark{border-color:#cbd4df;background:#eef2f6}
+    .choice-copy{min-width:0}
+    .choice-title-line{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+    .choice-title{color:#202b3d;font-size:13px;font-weight:700;line-height:1.5}
+    .choice-card.is-disabled .choice-title{color:#7e8b9d}
+    .recommend{padding:1px 6px;border-radius:999px;background:#eaf1ff;color:#356bd1;font-size:10px;font-weight:650;line-height:1.6}
+    .choice-description{display:block;margin-top:3px;color:#64748b;font-size:11px;line-height:1.6}
+    .choice-card.is-disabled .choice-description{color:#8b98aa}
+    .remember-row{display:grid;grid-template-columns:16px minmax(0,1fr);gap:8px;align-items:start;margin:13px 0 0;color:#334963;font-size:12px;line-height:1.55;cursor:pointer}
+    .remember-row input{width:15px;height:15px;margin:2px 0 0;accent-color:#245ce8}
+    .remember-copy{display:block}
+    .remember-copy small{display:block;margin-top:1px;color:#8794a6;font-size:10px;line-height:1.5}
+    .remember-row.is-disabled{color:#9aa6b5;cursor:not-allowed}
+    .remember-row.is-disabled input{opacity:.5}
+    .actions{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
+    .dialog-button{min-width:92px;height:34px;padding:0 15px;border-radius:7px;font:inherit;font-size:12px;font-weight:650;line-height:1;cursor:pointer;white-space:nowrap}
+    .dialog-button:focus-visible,.close-x:focus-visible,input:focus-visible{outline:3px solid #245ce82e;outline-offset:2px}
+    .cancel{border:1px solid #d8e0eb;background:#fff;color:#526279}
+    .cancel:hover{background:#f7f9fd;border-color:#bccde8}
+    .primary{border:1px solid #245ce8;background:#245ce8;color:#fff}
     .primary:hover{background:#194ed1;border-color:#194ed1}
+    .primary.warning{border-color:#dfaaa9;background:#fff8f7;color:#b94347}
+    .primary.warning:hover{border-color:#cb7779;background:#fff3f2;color:#a9363a}
     button:disabled{opacity:.45;cursor:not-allowed}
-    button:disabled:hover{background:#245ceb;border-color:#245ceb}
   </style>
 </head>
 <body>
-  <main tabindex="-1" aria-labelledby="close-title">
-    <div class="dialog-head"><h1 id="close-title">关闭轻场？</h1><button type="button" class="close-x" aria-label="返回轻场" title="返回轻场">×</button></div>
-    <p class="lead">后台运行只会隐藏窗口。已启用的快捷键、直播计时和正在进行的录屏会继续工作。</p>
-    <label class="remember" id="remember-row">
+  <main role="dialog" aria-modal="true" aria-labelledby="close-title" tabindex="-1">
+    <header class="dialog-head">
+      <div class="title-copy">
+        <h1 id="close-title">关闭轻场</h1>
+        <p class="subtitle">选择关闭窗口后的动作</p>
+      </div>
+      <button type="button" class="close-x" aria-label="返回轻场" title="返回轻场">×</button>
+    </header>
+
+    <p class="recording-hint" id="recording-hint" hidden>当前正在录屏，后台运行不会中断录制</p>
+
+    <section class="choice-list" aria-label="关闭窗口后的动作">
+      <label class="choice-card" id="tray-card">
+        <input class="choice-input" type="radio" name="close-choice" value="tray" checked>
+        <span class="radio-mark" aria-hidden="true"></span>
+        <span class="choice-copy">
+          <span class="choice-title-line"><span class="choice-title">后台运行（最小化到托盘）</span><span class="recommend" id="recommend-pill">推荐</span></span>
+          <span class="choice-description" id="tray-description">隐藏窗口，快捷键、直播计时和正在进行的录屏继续工作</span>
+        </span>
+      </label>
+
+      <label class="choice-card" id="quit-card">
+        <input class="choice-input" type="radio" name="close-choice" value="quit">
+        <span class="radio-mark" aria-hidden="true"></span>
+        <span class="choice-copy">
+          <span class="choice-title-line"><span class="choice-title">直接退出轻场</span></span>
+          <span class="choice-description">停止快捷键和计时；正在录制的录像会先保存</span>
+        </span>
+      </label>
+    </section>
+
+    <label class="remember-row" id="remember-row">
       <input type="checkbox" id="remember-background">
-      <span>以后关闭时直接后台运行</span>
+      <span class="remember-copy">以后关闭时直接后台运行<small>可在 设置 → 通用 修改</small></span>
     </label>
-    <p class="impact">退出软件会停止快捷键和计时；正在录制的录像会先保存。返回轻场不会改变当前任务。</p>
-    <p class="note" id="tray-note" hidden>系统托盘不可用，不能放到后台。你可以返回轻场，或退出软件。</p>
+
     <div class="actions">
-      <button type="button" class="outline" data-action="cancel">返回轻场</button>
-      <button type="button" class="danger" data-action="quit">退出软件</button>
-      <button type="button" class="primary" data-action="tray">后台运行</button>
+      <button type="button" class="dialog-button cancel" id="cancel-action">取消</button>
+      <button type="button" class="dialog-button primary" id="primary-action" data-action="tray">后台运行</button>
     </div>
   </main>
+
   <script>
     (() => {
-      const trayAvailable = new URLSearchParams(location.search).get('tray') === '1';
+      const params = new URLSearchParams(location.search);
+      const trayAvailable = params.get('tray') === '1';
+      const recordingActive = params.get('recording') === '1';
+      const trayCard = document.querySelector('#tray-card');
+      const quitCard = document.querySelector('#quit-card');
+      const trayChoice = document.querySelector('input[name="close-choice"][value="tray"]');
+      const quitChoice = document.querySelector('input[name="close-choice"][value="quit"]');
+      const choices = document.querySelectorAll('input[name="close-choice"]');
+      const recommendPill = document.querySelector('#recommend-pill');
+      const trayDescription = document.querySelector('#tray-description');
+      const recordingHint = document.querySelector('#recording-hint');
       const rememberRow = document.querySelector('#remember-row');
       const remember = document.querySelector('#remember-background');
-      const trayButton = document.querySelector('[data-action="tray"]');
-      const cancelButton = document.querySelector('[data-action="cancel"]');
-      const note = document.querySelector('#tray-note');
-      const dialog = document.querySelector('main');
       const closeButton = document.querySelector('.close-x');
-      if (!trayAvailable) {
-        rememberRow.hidden = true;
-        trayButton.disabled = true;
-        note.hidden = false;
-      }
+      const cancelButton = document.querySelector('#cancel-action');
+      const primaryButton = document.querySelector('#primary-action');
+      let currentAction = 'tray';
       let sent = false;
+
+      if (recordingActive) recordingHint.hidden = false;
+      if (!trayAvailable) {
+        trayChoice.disabled = true;
+        trayCard.classList.add('is-disabled');
+        trayDescription.textContent = '当前系统托盘不可用，无法放到后台';
+        recommendPill.hidden = true;
+        quitChoice.checked = true;
+        rememberRow.hidden = true;
+      }
+
+      const syncSelection = () => {
+        currentAction = trayAvailable && trayChoice.checked ? 'tray' : 'quit';
+        trayCard.classList.toggle('is-selected', currentAction === 'tray');
+        quitCard.classList.toggle('is-selected', currentAction === 'quit');
+        const canRemember = currentAction === 'tray' && trayAvailable;
+        remember.disabled = !canRemember;
+        rememberRow.classList.toggle('is-disabled', !canRemember);
+        if (!canRemember) remember.checked = false;
+        primaryButton.dataset.action = currentAction;
+        primaryButton.textContent = currentAction === 'tray' ? '后台运行' : '确认退出';
+        primaryButton.classList.toggle('warning', currentAction === 'quit');
+      };
+
       const send = action => {
         if (sent) return;
         sent = true;
         window.closeDialog.choose(action, action === 'tray' && remember.checked === true);
       };
-      cancelButton.addEventListener('click', () => window.close());
-      document.querySelector('[data-action="quit"]').addEventListener('click', () => send('quit'));
+
+      choices.forEach(choice => choice.addEventListener('change', syncSelection));
       closeButton.addEventListener('click', () => window.close());
-      trayButton.addEventListener('click', () => send('tray'));
+      cancelButton.addEventListener('click', () => window.close());
+      primaryButton.addEventListener('click', () => send(currentAction));
       document.addEventListener('keydown', event => {
         if (event.key === 'Escape') {
           event.preventDefault();
           window.close();
+          return;
         }
+        if (event.key !== 'Enter' || event.defaultPrevented) return;
+        if (event.target === cancelButton || event.target === closeButton || event.target === primaryButton) return;
+        event.preventDefault();
+        send(currentAction);
       });
-      requestAnimationFrame(() => cancelButton.focus({preventScroll:true}));
+
+      syncSelection();
+      requestAnimationFrame(() => {
+        const selected = currentAction === 'tray' ? trayChoice : quitChoice;
+        selected.focus({ preventScroll: true });
+      });
     })();
   </script>
 </body>

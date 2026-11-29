@@ -8,6 +8,14 @@ test('recording quality presets expose six choices and default to 1080p30', () =
   assert.deepEqual(M.PRESETS.filter(item => item.fps === 60).map(item => item.id), ['720p60', '1080p60', '1440p60']);
   assert.equal(M.normalizeSettings({ quality: 'bad' }).quality, '1080p30');
   assert.equal(M.normalizeSettings({ microphone: true }).microphone, true);
+  assert.equal(M.normalizeSettings({ autoWithStream: true }).autoWithStream, true);
+  assert.equal(M.normalizeSettings({}).autoWithStream, false);
+  assert.equal(M.normalizeSettings({ autoAdjustedFrom:'1080p60' }).autoAdjustedFrom,'1080p60');
+  assert.equal(M.nextQuality('1440p60'),'1440p30');
+  assert.equal(M.nextQuality('1440p30'),'1080p60');
+  assert.equal(M.nextQuality('1080p60'),'1080p30');
+  assert.equal(M.nextQuality('1080p30'),'720p30');
+  assert.equal(M.nextQuality('720p30'),'720p30');
 });
 
 test('target size keeps aspect ratio, uses even dimensions, and never upscales the game window', () => {
@@ -28,16 +36,51 @@ test('file names are timestamped, removable, and safe for Chinese save folders',
 test('recording records normalize and sort newest first without losing actual media specs', () => {
   const list = M.normalizeRecordingList([
     { id: 'older', path: 'C:/录像/旧.mp4', createdAt: '2026-11-18T10:00:00.000Z', width: 1280, height: 720, fps: 30 },
-    { id: 'newer', path: 'C:/录像/新.mp4', createdAt: '2026-11-19T10:00:00.000Z', width: 2560, height: 1440, fps: 59.5, fileSize: 1024, hasAudio: true },
+    { id: 'newer', path: 'C:/录像/新.mp4', createdAt: '2026-11-19T10:00:00.000Z', videoStartedAt: '2026-11-19T09:00:00.000Z', sessionId: 'stream-1', width: 2560, height: 1440, fps: 59.5, fileSize: 1024, hasAudio: true },
     { id: 'bad' }
   ]);
   assert.deepEqual(list.map(item => item.id), ['newer', 'older']);
   assert.equal(list[0].width, 2560);
   assert.equal(list[0].fps, 59.5);
   assert.equal(list[0].hasAudio, true);
+  assert.equal(list[0].videoStartedAt, '2026-11-19T09:00:00.000Z');
+  assert.equal(list[0].sessionId, 'stream-1');
 });
 
 test('status labels distinguish a failed recording from an idle recorder', () => {
   assert.equal(M.statusLabel({ phase: 'error' }), '录制失败');
   assert.equal(M.statusLabel({ phase: 'idle' }), '准备录制');
+});
+
+test('active recording timer, save progress and metrics patch the mounted page without rebuilding the video viewer', () => {
+  const recording = {
+    phase: 'recording', elapsedMs: 1000, message: '', metrics: { encoded: 30 },
+    recordings: [{ id: 'video-1', path: 'C:/录像/一局.mp4' }], warning: null
+  };
+  assert.equal(M.shouldPatchRecordingStatus(recording, {
+    ...recording, elapsedMs: 1500, metrics: { encoded: 60 }
+  }), true);
+  assert.equal(M.shouldPatchRecordingStatus(recording, {
+    ...recording, warning: { code: 'frozen', message: '画面停住' }
+  }), false);
+  assert.equal(M.shouldPatchRecordingStatus(recording, {
+    ...recording, recordings: [...recording.recordings, { id: 'video-2' }]
+  }), false);
+  assert.equal(M.shouldPatchRecordingStatus(recording, {
+    ...recording, phase: 'saving', saveProgress: { percent: 40 }
+  }), false);
+  const saving = {...recording, phase: 'saving', saveProgress: { percent: 20 }, message: '正在保存'};
+  assert.equal(M.shouldPatchRecordingStatus(saving, {
+    ...saving, elapsedMs: 2000, saveProgress: { percent: 45 }, message: '正在合并声音'
+  }), true);
+});
+
+test('duration mismatch uses the requested two percent limit', () => {
+  assert.deepEqual(M.durationMismatch({ wallMs: 180000, videoMs: 176400 }), { mismatch: false, diffMs: 3600, limitMs: 3600 });
+  assert.equal(M.durationMismatch({ wallMs: 180000, videoMs: 176300 }).mismatch, true);
+  assert.deepEqual(M.durationMismatch({ wallMs: 20000, videoMs: 19600 }), { mismatch: false, diffMs: 400, limitMs: 400 });
+  assert.equal(M.durationMismatch({ wallMs: 20000, videoMs: 19500 }).mismatch, true);
+  assert.equal(M.durationMismatch({ wallMs: 180000, videoMs: 3470 }).mismatch, true);
+  assert.equal(M.durationMismatch({ wallMs: 0, videoMs: 3470 }).mismatch, false);
+  assert.equal(M.durationMismatch({ wallMs: 180000, videoMs: 0 }).mismatch, false);
 });

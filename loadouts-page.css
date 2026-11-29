@@ -124,3 +124,6 @@
   .loadout-more>summary{width:27px}
   .loadouts-records{padding:16px 13px}
 }
+
+.loadout-copy.is-copied{border-color:#b8dfcd;background:#eef9f3;color:#177b58}
+@media(prefers-reduced-motion:reduce){.loadout-copy{transition:none}}

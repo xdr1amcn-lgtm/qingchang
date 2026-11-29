@@ -1,5 +1,8 @@
 (function attachQuickLedger(root) {
-  const VALID_MODES = ['none', 'manual', 'asset', 'cash-items', 'balance-items'];
+  const VALID_MODES = ['none', 'manual', 'asset', 'cash-items', 'balance-items', 'balance-manual'];
+  const BALANCE_MODES = ['balance-items', 'balance-manual'];
+  const BILLING_OPTIONS = ['unset', 'none', 'asset', 'coin', 'actual'];
+  const FILL_METHODS = ['screenshot', 'manual'];
   const SHOT_KINDS = ['startAsset', 'startCash', 'endAsset', 'endCash'];
   const domain = typeof qingchangDomain !== 'undefined' ? qingchangDomain : (typeof require === 'function' ? require('./domain.js') : null);
   const SHOT_DEFS = {
@@ -35,12 +38,22 @@
   function defaultQuickSettings() {
     return {
       defaultCoinPerYuan: 0,
-      defaultBillingMode: 'none',
+      defaultBillingMode: '',
+      defaultBillingOption: 'unset',
+      defaultFillMethod: 'manual',
+      defaultCommissionRate: 0,
       shortcutSound: true,
       defaultSuitPrice: null,
       defaultSuitPriceUnit: '',
+      defaultHelmetPrice: null,
+      defaultHelmetPriceUnit: '',
+      defaultArmorPrice: null,
+      defaultArmorPriceUnit: '',
+      defaultSuitBillingMode: 'suit',
+      defaultRentalSettlementMode: 'per-order',
       defaultAmmoPrice: null,
-      defaultAmmoPriceUnit: ''
+      defaultAmmoPriceUnit: '',
+      balanceManualActualOpen: false
     };
   }
 
@@ -48,6 +61,8 @@
   const CASH_TREATMENTS = ['separate', 'included', 'manual'];
   const ITEM_LABELS = {
     suit: { name: '六套', unit: '套' },
+    helmet: { name: '六头', unit: '顶' },
+    armor: { name: '六甲', unit: '件' },
     ammo: { name: 'AW子弹', unit: '发' }
   };
 
@@ -59,8 +74,32 @@
     return CASH_TREATMENTS.includes(value) ? value : '';
   }
 
+  function billingOptionForMode(mode) {
+    if (mode === 'manual') return 'actual';
+    if (mode === 'asset') return 'asset';
+    if (mode === 'cash-items' || mode === 'balance-items' || mode === 'balance-manual') return 'coin';
+    if (mode === 'none') return 'none';
+    return 'unset';
+  }
+
+  function fillMethodForMode(mode) {
+    return mode === 'balance-manual' || mode === 'manual' ? 'manual' : 'screenshot';
+  }
+
+  function modeForBilling(option, fillMethod = 'manual') {
+    if (option === 'none') return 'none';
+    if (option === 'asset') return 'asset';
+    if (option === 'actual' || option === 'manual') return 'manual';
+    if (option === 'coin') return fillMethod === 'manual' ? 'balance-manual' : 'balance-items';
+    return '';
+  }
+
+  function storedBillingOption(mode) {
+    return billingOptionForMode(mode);
+  }
+
   function tracksReview(mode) {
-    return mode === 'asset' || mode === 'cash-items' || mode === 'balance-items';
+    return mode === 'asset' || mode === 'cash-items' || BALANCE_MODES.includes(mode);
   }
 
   function defaultShortcuts() {
@@ -82,7 +121,11 @@
       confirmedAt: null,
       accountingDate: '',
       income: null,
+      commissionRate: 0,
       rentalMode: 'none',
+      billingOption: 'unset',
+      fillMethod: 'manual',
+      rentalLeaseId: '',
       actualRentalFee: null,
       otherExpenses: 0,
       note: '',
@@ -182,6 +225,11 @@
     const estimatedFee = finiteNumber(next.estimatedFee);
     return {
       id: String(next.id || idFactory()),
+      rentalLeaseId: String(next.rentalLeaseId || '').slice(0, 120),
+      rentalPlatform: String(next.rentalPlatform || '').slice(0, 80),
+      rentalRegion: String(next.rentalRegion || '').slice(0, 80),
+      rentalLoginAccount: String(next.rentalLoginAccount || '').slice(0, 160),
+      rentalRemark: String(next.rentalRemark || '').slice(0, 80),
       accountLabel: String(next.accountLabel || '').slice(0, 80),
       startedAt: next.startedAt || now,
       endedAt: next.endedAt || '',
@@ -207,6 +255,8 @@
       endOcr: normalizeOcr(next.endOcr),
       startTotalManual,
       endTotalManual,
+      startTotalText: String(next.startTotalText || '').slice(0, 80),
+      endTotalText: String(next.endTotalText || '').slice(0, 80),
       startTotalAt: next.startTotalAt || next.startedAt || null,
       endTotalAt: next.endTotalAt || next.endedAt || null,
       startTotalSource: ['hotkey', 'import', 'manual', 'legacy'].includes(next.startTotalSource) ? next.startTotalSource : (next.startShot || next.startTotal != null ? 'legacy' : ''),
@@ -229,6 +279,8 @@
       endCashBalance,
       startCashManual,
       endCashManual,
+      startCashText: String(next.startCashText || '').slice(0, 80),
+      endCashText: String(next.endCashText || '').slice(0, 80),
       startCashOcr: normalizeOcr(next.startCashOcr),
       endCashOcr: normalizeOcr(next.endCashOcr),
       startCashAt: next.startCashAt || null,
@@ -247,6 +299,13 @@
       suitQty: nonNegative(next.suitQty),
       suitPrice: nonNegative(next.suitPrice),
       suitPriceUnit: normalizePriceUnit(next.suitPriceUnit),
+      suitBillingMode: next.suitBillingMode === 'split' ? 'split' : next.suitBillingMode === 'suit' ? 'suit' : '',
+      helmetQty: nonNegative(next.helmetQty),
+      helmetPrice: nonNegative(next.helmetPrice),
+      helmetPriceUnit: normalizePriceUnit(next.helmetPriceUnit),
+      armorQty: nonNegative(next.armorQty),
+      armorPrice: nonNegative(next.armorPrice),
+      armorPriceUnit: normalizePriceUnit(next.armorPriceUnit),
       itemCashRule: next.itemCashRule === 'asset-only' ? 'asset-only' : '',
       suitCashTreatment: normalizeTreatment(next.suitCashTreatment),
       suitManualFee: nonNegative(next.suitManualFee),
@@ -257,6 +316,42 @@
       ammoManualFee: nonNegative(next.ammoManualFee),
       cashBillableCoins: nonNegative(next.cashBillableCoins)
     };
+  }
+
+  function newBalanceManualSegment(settings = {}, options = {}) {
+    const now = options.now || new Date().toISOString();
+    const idFactory = options.idFactory || makeId;
+    const quick = settings?.quick || settings || {};
+    const ratio = nonNegative(quick.defaultCoinPerYuan);
+    const suitPrice = nonNegative(quick.defaultSuitPrice);
+    const helmetPrice = nonNegative(quick.defaultHelmetPrice);
+    const armorPrice = nonNegative(quick.defaultArmorPrice);
+    const ammoPrice = nonNegative(quick.defaultAmmoPrice);
+    return normalizeSegment({
+      id: idFactory(),
+      startedAt: now,
+      endedAt: options.endedAt === undefined ? now : options.endedAt,
+      ratioCoinPerYuan: ratio > 0 ? ratio : null,
+      itemCashRule: 'asset-only',
+      suitCashTreatment: '',
+      ammoCashTreatment: '',
+      suitPrice,
+      suitPriceUnit: suitPrice != null ? normalizePriceUnit(quick.defaultSuitPriceUnit) : '',
+      suitBillingMode: quick.defaultSuitBillingMode === 'split' ? 'split' : 'suit',
+      helmetPrice,
+      helmetPriceUnit: helmetPrice != null ? normalizePriceUnit(quick.defaultHelmetPriceUnit) : '',
+      armorPrice,
+      armorPriceUnit: armorPrice != null ? normalizePriceUnit(quick.defaultArmorPriceUnit) : '',
+      ammoPrice,
+      ammoPriceUnit: ammoPrice != null ? normalizePriceUnit(quick.defaultAmmoPriceUnit) : ''
+    }, now, idFactory);
+  }
+
+  function ensureBalanceManualSegment(entry, settings = {}, options = {}) {
+    const next = clone(entry);
+    next.segments = Array.isArray(next.segments) ? next.segments : [];
+    if (!next.segments.length) next.segments.push(newBalanceManualSegment(settings, { ...options, endedAt: options.endedAt }));
+    return next;
   }
 
   function normalizeEntry(entry, now = new Date().toISOString(), idFactory = makeId) {
@@ -270,7 +365,17 @@
       confirmedAt: next.confirmedAt || null,
       accountingDate: /^\d{4}-\d{2}-\d{2}$/.test(String(next.accountingDate || '')) ? next.accountingDate : '',
       income: finiteNumber(next.income),
+      commissionRate: nonNegative(next.commissionRate) == null
+        ? 0
+        : Math.min(100, Math.round(nonNegative(next.commissionRate) * 10) / 10),
       rentalMode: VALID_MODES.includes(next.rentalMode) ? next.rentalMode : 'none',
+      billingOption: BILLING_OPTIONS.includes(next.billingOption)
+        ? next.billingOption
+        : billingOptionForMode(VALID_MODES.includes(next.rentalMode) ? next.rentalMode : 'none'),
+      fillMethod: FILL_METHODS.includes(next.fillMethod)
+        ? next.fillMethod
+        : fillMethodForMode(VALID_MODES.includes(next.rentalMode) ? next.rentalMode : 'none'),
+      rentalLeaseId: String(next.rentalLeaseId || '').slice(0, 120),
       actualRentalFee: nonNegative(next.actualRentalFee),
       otherExpenses: nonNegative(next.otherExpenses) ?? 0,
       note: String(next.note || '').slice(0, 500),
@@ -279,7 +384,7 @@
       orderId: String(next.orderId || ''),
       billingRuleVersion: [1, 2].includes(Number(next.billingRuleVersion))
         ? Number(next.billingRuleVersion)
-        : (VALID_MODES.includes(next.rentalMode) && next.rentalMode === 'balance-items' ? 2 : 1)
+        : (VALID_MODES.includes(next.rentalMode) && BALANCE_MODES.includes(next.rentalMode) ? 2 : 1)
     };
     if (normalized.status !== 'confirmed') {
       normalized.confirmedAt = null;
@@ -300,6 +405,10 @@
     state.settings ||= {};
     state.settings.quick ||= {};
     const quick = state.settings.quick;
+    if (typeof quick.balanceManualActualOpen !== 'boolean') {
+      quick.balanceManualActualOpen = false;
+      changed = true;
+    }
     const ratio = nonNegative(quick.defaultCoinPerYuan);
     if (ratio == null) {
       quick.defaultCoinPerYuan = 0;
@@ -308,15 +417,41 @@
       quick.defaultCoinPerYuan = ratio;
       changed = true;
     }
-    if (!VALID_MODES.includes(quick.defaultBillingMode)) {
-      quick.defaultBillingMode = 'none';
+    if (!BILLING_OPTIONS.includes(quick.defaultBillingOption)) {
+      quick.defaultBillingOption = VALID_MODES.includes(quick.defaultBillingMode)
+        ? billingOptionForMode(quick.defaultBillingMode)
+        : 'unset';
+      changed = true;
+    }
+    if (!FILL_METHODS.includes(quick.defaultFillMethod)) {
+      quick.defaultFillMethod = VALID_MODES.includes(quick.defaultBillingMode)
+        ? fillMethodForMode(quick.defaultBillingMode)
+        : 'manual';
+      changed = true;
+    }
+    if (quick.defaultBillingOption !== 'unset') {
+      const mappedMode = modeForBilling(quick.defaultBillingOption, quick.defaultFillMethod);
+      if (mappedMode && quick.defaultBillingMode !== mappedMode) {
+        quick.defaultBillingMode = mappedMode;
+        changed = true;
+      }
+    } else if (quick.defaultBillingMode !== '') {
+      quick.defaultBillingMode = '';
       changed = true;
     }
     if (typeof quick.shortcutSound !== 'boolean') {
       quick.shortcutSound = true;
       changed = true;
     }
-    for (const key of ['defaultSuitPrice', 'defaultAmmoPrice']) {
+    const defaultCommissionRate = domain.normalizeCommissionRate(quick.defaultCommissionRate);
+    if (defaultCommissionRate == null) {
+      quick.defaultCommissionRate = 0;
+      changed = true;
+    } else if (quick.defaultCommissionRate !== defaultCommissionRate) {
+      quick.defaultCommissionRate = defaultCommissionRate;
+      changed = true;
+    }
+    for (const key of ['defaultSuitPrice', 'defaultHelmetPrice', 'defaultArmorPrice', 'defaultAmmoPrice']) {
       if (!Object.hasOwn(quick, key)) {
         quick[key] = null;
         changed = true;
@@ -325,7 +460,7 @@
         changed = true;
       }
     }
-    for (const key of ['defaultSuitPriceUnit', 'defaultAmmoPriceUnit']) {
+    for (const key of ['defaultSuitPriceUnit', 'defaultHelmetPriceUnit', 'defaultArmorPriceUnit', 'defaultAmmoPriceUnit']) {
       if (!Object.hasOwn(quick, key)) {
         quick[key] = '';
         changed = true;
@@ -333,6 +468,14 @@
         quick[key] = normalizePriceUnit(quick[key]);
         changed = true;
       }
+    }
+    if (!['suit', 'split'].includes(quick.defaultSuitBillingMode)) {
+      quick.defaultSuitBillingMode = 'suit';
+      changed = true;
+    }
+    if (!['per-order', 'whole'].includes(quick.defaultRentalSettlementMode)) {
+      quick.defaultRentalSettlementMode = 'per-order';
+      changed = true;
     }
     state.settings.shortcuts ||= {};
     for (let index = 0; index < state.quickEntries.length; index += 1) {
@@ -358,9 +501,16 @@
     return { status: 'pending', label: ocr.reason || '请核对原图' };
   }
 
+  function amountUnitKey(unit) {
+    return unit === '万' ? 'W' : unit === '亿' || unit === '億' ? 'Y' : String(unit || '').toUpperCase();
+  }
+
+  function amountUnitFactor(unit) {
+    return domain?.AMOUNT_UNIT_FACTORS?.[amountUnitKey(unit)] || 1;
+  }
+
   function convertUnit(value, unit) {
-    const factors = { M: 1e6, K: 1e3, '万': 1e4, '亿': 1e8, '億': 1e8 };
-    return value * (factors[unit] || 1);
+    return value * amountUnitFactor(unit);
   }
 
   function normalizeOcrText(value) {
@@ -533,7 +683,7 @@
     if (!match) return null;
     const unit = (match[2] || '').toUpperCase().replace('億', '亿');
     const numberText = match[1];
-    const factor = { K: 1e3, M: 1e6, '万': 1e4, '亿': 1e8 }[unit] || 1;
+    const factor = amountUnitFactor(unit);
     const decimalPlaces = numberText.includes('.') ? numberText.split('.')[1].length : 0;
     const ambiguous = Boolean(unit) && decimalPlaces === 3;
     const value = Number(numberText) * factor;
@@ -572,94 +722,26 @@
     return '原始币值（含千位分隔符）';
   }
 
-  function parseHaufcoinBalance(input) {
-    let ocr = input;
-    if (typeof ocr === 'string') {
-      try { ocr = JSON.parse(ocr); } catch (_) { return { ok: false, reason: '这张图的识别数据不完整，请对照原图填写。' }; }
+  function ocrInput(input) {
+    if (typeof input !== 'string') return input;
+    try { return JSON.parse(input); } catch (_) { return null; }
+  }
+
+  function dedupeBalanceTokens(tokens) {
+    const kept = [];
+    for (const token of tokens.slice().sort((a, b) => a.y - b.y || a.x - b.x)) {
+      const duplicate = kept.find(existing => {
+        const distance = Math.hypot(existing.x - token.x, existing.y - token.y);
+        return existing.displayText === token.displayText
+          && existing.plus === token.plus
+          && distance <= Math.max(existing.height, token.height, 1) * 1.6;
+      });
+      if (!duplicate) kept.push(token);
     }
-    if (!ocr || !Array.isArray(ocr.lines) || !ocr.lines.length) {
-      return { ok: false, reason: '没有识别到文字' };
-    }
-    const width = Number(ocr.width) || 0;
-    const height = Number(ocr.height) || 0;
-    if (!width || !height) {
-      return { ok: false, reason: '截图位置信息不完整，不能自动排除三角券。请对照原图填写哈夫币余额。' };
-    }
-    const tokens = [];
-    for (const line of ocr.lines) {
-      for (const token of balanceTokensInLine(line)) {
-        const parsed = parseBalanceToken(token);
-        if (parsed) tokens.push(parsed);
-      }
-    }
-    const band = tokens.filter(token => {
-      const centerY = token.y + token.height / 2;
-      return centerY <= height * 0.14 && token.x + token.width >= width * 0.5;
-    });
-    if (!band.length) {
-      return { ok: false, reason: '右上角没有找到哈夫币数值' };
-    }
-    const unitValid = band.filter(token => !token.plus && !token.unitMissing && (token.unit || token.commaGrouped));
-    const zeroOnly = band.filter(token => !token.plus && token.displayText === '0' && !token.unit);
-    const valid = unitValid.length ? unitValid : zeroOnly;
-    if (!valid.length) {
-      const missingUnit = band.find(token => !token.plus && token.unitMissing && token.displayText !== '0');
-      if (missingUnit) {
-        return {
-          ok: false,
-        reason: `这张图里的余额“${missingUnit.displayText}”没有单位。请看截图，把正确的数字填进去。`,
-          rawText: band.map(token => token.displayText).join(' / ')
-        };
-      }
-      const coupon = band.find(token => token.plus) || band[0];
-      return {
-        ok: false,
-        reason: coupon?.plus
-          ? `右上角只找到带 + 的数值“${coupon.evidenceText || coupon.displayText}”，按三角券排除；没找到左侧哈夫币余额。请看截图，把正确的数字填进去。`
-          : `这张图里的余额“${coupon.displayText}”没有单位。请看截图，把正确的数字填进去。`,
-        rawText: band.map(token => token.displayText).join(' / ')
-      };
-    }
-    const rightCandidates = band.filter(token => !(token.displayText === '0' && !token.unit));
-    const pairs = [];
-    for (const left of valid) {
-      for (const right of (rightCandidates.length ? rightCandidates : band)) {
-        if (right === left || right.x < left.x + left.width - left.height * 0.5) continue;
-        const gap = right.x - (left.x + left.width);
-        if (gap < -left.height * 0.5 || gap > Math.max(left.height, right.height) * 8) continue;
-        const overlap = Math.min(left.y + left.height, right.y + right.height) - Math.max(left.y, right.y);
-        if (overlap < Math.min(left.height, right.height) * 0.4) continue;
-        pairs.push({ left, right, score: (right.plus ? 0 : 10) + Math.abs(gap - left.height * 2) });
-      }
-    }
-    let chosen = null;
-    let excluded = null;
-    if (pairs.length) {
-      pairs.sort((a, b) => a.score - b.score || a.left.x - b.left.x);
-      const distinct = [...new Set(pairs.map(pair => pair.left))];
-      if (distinct.length > 1) {
-        const allZero = distinct.every(token => token.displayText === '0');
-        return {
-          ok: false,
-          reason: allZero
-            ? '右上角找到两个“0”，可能是把图标认成了数字。请看截图；真的是 0 就手动填 0。'
-            : `右上角找到几个可能的哈夫币数值（${distinct.map(token => token.displayText).join(' / ')}）。请看截图，把正确的数字填进去。`,
-          rawText: band.map(token => token.displayText).join(' / ')
-        };
-      }
-      chosen = pairs[0].left;
-      excluded = pairs[0].right;
-    } else {
-      const numericToLeft = band.filter(token => token.x + token.width <= valid[0].x + valid[0].height * 0.5);
-      if (valid.length !== 1 || numericToLeft.length) {
-        return {
-          ok: false,
-          reason: `右上角找到几个数值（${band.map(token => token.displayText).join(' / ')}），无法确认哪个是哈夫币。请看截图，把正确的数字填进去。`,
-          rawText: band.map(token => token.displayText).join(' / ')
-        };
-      }
-      chosen = valid[0];
-    }
+    return kept;
+  }
+
+  function balanceResult(chosen, excluded = null) {
     if (chosen.ambiguous) {
       const values = chosen.candidates.map(candidate => candidate.value.toLocaleString('zh-CN')).join(' 或 ');
       return {
@@ -677,7 +759,7 @@
       return {
         ok: false,
         reason: `这张图里的余额“${chosen.displayText}”没有单位。请看截图，把正确的数字填进去。`,
-        rawText: band.map(token => token.displayText).join(' / ')
+        rawText: chosen.displayText
       };
     }
     const excludedReason = excluded
@@ -699,6 +781,127 @@
       icon: 'unverified',
       excluded: excluded ? { value: excluded.value, valueText: excluded.evidenceText, reason: excludedReason } : undefined
     };
+  }
+
+  function parseHaufcoinCrop(input) {
+    const ocr = ocrInput(input);
+    if (!ocr || !Array.isArray(ocr.lines) || !ocr.lines.length) {
+      return { ok: false, reason: '没有识别到文字' };
+    }
+    const tokens = [];
+    for (const line of ocr.lines) {
+      for (const token of balanceTokensInLine(line)) {
+        const parsed = parseBalanceToken(token);
+        if (parsed && !parsed.plus) tokens.push(parsed);
+      }
+    }
+    const unique = dedupeBalanceTokens(tokens);
+    const valid = unique.filter(token => !token.unitMissing && (token.unit || token.commaGrouped || token.displayText === '0'));
+    if (valid.length === 1) return balanceResult(valid[0]);
+    if (valid.length > 1) {
+      return {
+        ok: false,
+        reason: `放大后找到几个可能的值（${valid.map(token => token.displayText).join(' / ')}），请手动填写。`,
+        rawText: valid.map(token => token.displayText).join(' / ')
+      };
+    }
+    return { ok: false, reason: '放大后没有找到带单位的金额', rawText: unique.map(token => token.displayText).join(' / ') };
+  }
+
+  function parseHaufcoinBalance(input) {
+    const ocr = ocrInput(input);
+    if (!ocr && typeof input === 'string') return { ok: false, reason: '这张图的识别数据不完整，请对照原图填写。' };
+    if (!ocr || !Array.isArray(ocr.lines) || !ocr.lines.length) {
+      return { ok: false, reason: '没有识别到文字' };
+    }
+    const width = Number(ocr.width) || 0;
+    const height = Number(ocr.height) || 0;
+    if (!width || !height) {
+      return { ok: false, reason: '截图位置信息不完整，不能自动排除三角券。请对照原图填写哈夫币余额。' };
+    }
+    const tokens = [];
+    for (const line of ocr.lines) {
+      for (const token of balanceTokensInLine(line)) {
+        const parsed = parseBalanceToken(token);
+        if (parsed) tokens.push(parsed);
+      }
+    }
+    const unique = dedupeBalanceTokens(tokens);
+    if (!unique.length) {
+      return { ok: false, reason: '没有找到哈夫币数值' };
+    }
+    const unitValid = unique.filter(token => !token.plus && !token.unitMissing && (token.unit || token.commaGrouped));
+    const zeroOnly = unique.filter(token => !token.plus && token.displayText === '0' && !token.unit);
+    const valid = unitValid.length ? unitValid : zeroOnly;
+    if (!valid.length) {
+      const missingUnit = unique.find(token => !token.plus && token.unitMissing && token.displayText !== '0');
+      if (missingUnit) {
+        return {
+          ok: false,
+          reason: `这张图里的余额“${missingUnit.displayText}”没有单位。请看截图，把正确的数字填进去。`,
+          rawText: unique.map(token => token.displayText).join(' / ')
+        };
+      }
+      const coupon = unique.find(token => token.plus) || unique[0];
+      return {
+        ok: false,
+        reason: coupon?.plus
+          ? `只找到带 + 的数值“${coupon.evidenceText || coupon.displayText}”，按三角券排除；没找到哈夫币余额。请看截图，把正确的数字填进去。`
+          : `这张图里的余额“${coupon.displayText}”没有单位。请看截图，把正确的数字填进去。`,
+        rawText: unique.map(token => token.displayText).join(' / ')
+      };
+    }
+
+    // 哈夫币和三角券在游戏里总是并排出现。先按同排相邻关系配对，
+    // 不依赖画面右上角的固定百分比，因此能兼容 16:9、16:10、4:3 和 21:9。
+    const couponCandidates = unique.filter(token => token.plus);
+    const rightCandidates = couponCandidates.length
+      ? couponCandidates
+      : unique.filter(token => !token.plus && token.displayText === '0' && !token.unit);
+    const pairs = [];
+    for (const left of valid) {
+      for (const right of rightCandidates) {
+        if (right === left || right.x < left.x + left.width - left.height * 0.5) continue;
+        const gap = right.x - (left.x + left.width);
+        if (gap < -left.height * 0.5 || gap > Math.max(left.height, right.height) * 10) continue;
+        const overlap = Math.min(left.y + left.height, right.y + right.height) - Math.max(left.y, right.y);
+        if (overlap < Math.min(left.height, right.height) * 0.4) continue;
+        pairs.push({
+          left,
+          right,
+          score: (right.plus ? 0 : 20) + Math.abs(gap - left.height * 2)
+        });
+      }
+    }
+    let chosen = null;
+    let excluded = null;
+    if (pairs.length) {
+      pairs.sort((a, b) => a.score - b.score || a.left.x - b.left.x);
+      const distinct = [...new Set(pairs.map(pair => pair.left))];
+      if (distinct.length > 1) {
+        const allZero = distinct.every(token => token.displayText === '0');
+        return {
+          ok: false,
+          reason: allZero
+            ? '找到两个“0”，可能是把图标认成了数字。请看截图；真的是 0 就手动填 0。'
+            : `找到几个可能的哈夫币数值（${distinct.map(token => token.displayText).join(' / ')}）。请看截图，把正确的数字填进去。`,
+          rawText: unique.map(token => token.displayText).join(' / ')
+        };
+      }
+      chosen = pairs[0].left;
+      excluded = pairs[0].right;
+    } else {
+      const numericToLeft = unique.filter(token => token.x + token.width <= valid[0].x + valid[0].height * 0.5);
+      if (valid.length !== 1 || numericToLeft.length) {
+        return {
+          ok: false,
+          reason: `找到几个数值（${unique.map(token => token.displayText).join(' / ')}），无法确认哪个是哈夫币。请看截图，把正确的数字填进去。`,
+          rawText: unique.map(token => token.displayText).join(' / ')
+        };
+      }
+      chosen = valid[0];
+    }
+    return balanceResult(chosen, excluded);
   }
 
   function shotOf(segment, kind) {
@@ -982,7 +1185,29 @@
     const cashComplete = billableCoins != null && ratio > 0;
     const cashFee = cashComplete ? billableCoins / ratio : null;
 
-    const suit = itemBalancePart(segment, 'suit');
+    const suitMode = segment?.suitBillingMode === 'split' ? 'split' : 'suit';
+    const helmet = suitMode === 'split' ? itemBalancePart(segment, 'helmet') : null;
+    const armor = suitMode === 'split' ? itemBalancePart(segment, 'armor') : null;
+    const suit = suitMode === 'split'
+      ? {
+          name: '六头＋六甲',
+          unit: '件',
+          qty: helmet.qty == null || armor.qty == null ? null : helmet.qty + armor.qty,
+          qtyFilled: helmet.qtyFilled && armor.qtyFilled,
+          price: null,
+          priceUnit: '',
+          priceCny: null,
+          treatment: 'separate',
+          assetOnly: helmet.assetOnly && armor.assetOnly,
+          included: false,
+          manual: false,
+          manualFee: null,
+          fee: helmet.fee == null || armor.fee == null ? null : helmet.fee + armor.fee,
+          complete: helmet.complete && armor.complete,
+          issues: [...helmet.issues, ...armor.issues],
+          split: true
+        }
+      : itemBalancePart(segment, 'suit');
     const ammo = itemBalancePart(segment, 'ammo');
     issues.push(...suit.issues, ...ammo.issues);
 
@@ -1004,11 +1229,15 @@
       cashComplete,
       cashFee,
       suit,
+      helmet,
+      armor,
+      suitMode,
       ammo,
       suitFee: suit.fee,
       ammoFee: ammo.fee,
       itemsFee: complete ? (suit.fee || 0) + (ammo.fee || 0) : null,
       totalFee,
+      suitMode,
       issues: uniqueIssues,
       estimateBlockedReason: uniqueIssues.find(issue => issue !== cashIncreaseMessage && issue !== itemIncreaseMessage) || '',
       ratio,
@@ -1028,6 +1257,22 @@
       billableSource,
       manualBillable
     };
+  }
+
+  function balanceManualWarningsFromBreakdown(breakdown) {
+    const warnings = [];
+    if (breakdown.totalFee != null && breakdown.totalFee < 0) warnings.push('算出的租号费是负数，请核对填写的数字。');
+    if (breakdown.startTotal != null && breakdown.endTotal != null && breakdown.endTotal > breakdown.startTotal) {
+      warnings.push('结束总资产高于开始总资产，可能把开始和结束填反了。');
+    }
+    if (breakdown.startCash != null && breakdown.endCash != null && breakdown.endCash > breakdown.startCash) {
+      warnings.push('结束哈夫币高于开始哈夫币，可能把开始和结束填反了。');
+    }
+    return [...new Set(warnings)];
+  }
+
+  function balanceManualWarnings(segment) {
+    return balanceManualWarningsFromBreakdown(balanceBreakdown(segment));
   }
 
   function entryBalanceBreakdown(entry) {
@@ -1057,7 +1302,8 @@
       itemIncrease: parts.some(part => part.itemIncrease),
       itemIncreaseMessage: parts.find(part => part.itemIncreaseMessage)?.itemIncreaseMessage || '',
       cashIncreaseMessage: parts.find(part => part.cashIncreaseMessage)?.cashIncreaseMessage || '',
-      estimateBlockedReason: parts.find(part => part.estimateBlockedReason)?.estimateBlockedReason || ''
+      estimateBlockedReason: parts.find(part => part.estimateBlockedReason)?.estimateBlockedReason || '',
+      warnings: [...new Set(parts.flatMap(balanceManualWarningsFromBreakdown))]
     };
   }
 
@@ -1069,6 +1315,13 @@
   function segmentProblems(segment, mode = 'asset') {
     const issues = [];
     if (!segment) return ['这笔还没有账号段，请补截图或直接填写实际租号费'];
+    if (mode === 'balance-manual') {
+      if (segment.startTotal == null) issues.push('还差开始总资产');
+      if (segment.endTotal == null) issues.push('还差结束总资产');
+      const breakdown = balanceBreakdown(segment);
+      issues.push(...breakdown.issues);
+      return [...new Set(issues)];
+    }
     if (mode === 'balance-items') {
       for (const kind of SHOT_KINDS) {
         const shot = shotOf(segment, kind);
@@ -1146,7 +1399,7 @@
 
   function estimateSegment(segment, mode = 'asset') {
     if (!segment) return null;
-    if (mode === 'balance-items') {
+    if (BALANCE_MODES.includes(mode)) {
       const breakdown = balanceBreakdown(segment);
       return breakdown.complete ? breakdown.totalFee : null;
     }
@@ -1162,8 +1415,8 @@
   function estimateMode(entry) {
     return entry?.rentalMode === 'cash-items'
       ? 'cash-items'
-      : entry?.rentalMode === 'balance-items'
-        ? 'balance-items'
+      : BALANCE_MODES.includes(entry?.rentalMode)
+        ? entry.rentalMode
         : 'asset';
   }
 
@@ -1210,7 +1463,7 @@
     if (!entry || entry.income == null) return null;
     const fee = entryRentalFee(entry);
     if (fee == null) return null;
-    return entry.income - fee - (entry.otherExpenses || 0);
+    return domain.commissionBreakdown(entry.income, entry.commissionRate, fee, entry.otherExpenses).net;
   }
 
   function setItemCashRule(entry, rule) {
@@ -1222,6 +1475,7 @@
 
   function entryIssues(entry) {
     const issues = [];
+    if (!entry.billingOption || entry.billingOption === 'unset') issues.push('请选择这次号钱怎么算');
     if (entry.income == null) issues.push('还差这次收入；没有收入也请填 0');
     if (entry.otherExpenses == null) issues.push('其他支出没填对，请填 0 或正数');
     if (entry.rentalMode === 'manual' && entry.actualRentalFee == null) issues.push('还差实际租号费；没有就填 0');
@@ -1243,6 +1497,13 @@
       if (!entry.segments.length) issues.push('这笔还没有四张截图。请补截图，或直接填写实际租号费');
       for (const segment of entry.segments) {
         const problems = segmentProblems(segment, 'balance-items');
+        for (const problem of problems) issues.push(`账号段“${segment.accountLabel || '未命名'}”：${problem}`);
+      }
+    }
+    if (entry.rentalMode === 'balance-manual' && entry.actualRentalFee == null) {
+      if (!entry.segments.length) issues.push('这笔还没有账号段，请添加一个再填写资产和哈夫币');
+      for (const segment of entry.segments) {
+        const problems = segmentProblems(segment, 'balance-manual');
         for (const problem of problems) issues.push(`账号段“${segment.accountLabel || '未命名'}”：${problem}`);
       }
     }
@@ -1316,6 +1577,9 @@
   }
 
   function segmentReviewReason(segment, mode = 'asset') {
+    if (mode === 'balance-manual') {
+      return segmentProblems(segment, 'balance-manual')[0] || '';
+    }
     if (!segment || !segment.endedAt) return '还差收工后的截图';
     if (mode === 'asset' && (segment.startTotal == null || segment.endTotal == null)) {
       const ocrReason = segment.startOcr?.reason || segment.endOcr?.reason;
@@ -1344,11 +1608,22 @@
     if (!entry) {
       entry = emptyEntry(now, idFactory);
       const quick = next.settings?.quick || defaultQuickSettings();
-      entry.rentalMode = VALID_MODES.includes(quick.defaultBillingMode) ? quick.defaultBillingMode : 'none';
+      const option = BILLING_OPTIONS.includes(quick.defaultBillingOption)
+        ? quick.defaultBillingOption
+        : storedBillingOption(quick.defaultBillingMode);
+      entry.billingOption = option;
+      entry.fillMethod = FILL_METHODS.includes(quick.defaultFillMethod)
+        ? quick.defaultFillMethod
+        : fillMethodForMode(quick.defaultBillingMode);
+      entry.rentalMode = modeForBilling(entry.billingOption, entry.fillMethod)
+        || (VALID_MODES.includes(quick.defaultBillingMode) ? quick.defaultBillingMode : '');
+      entry.commissionRate = domain.normalizeCommissionRate(quick.defaultCommissionRate) ?? 0;
       next.quickEntries.unshift(entry);
     }
     const quick = next.settings?.quick || defaultQuickSettings();
     const defaultSuitPrice = nonNegative(quick.defaultSuitPrice);
+    const defaultHelmetPrice = nonNegative(quick.defaultHelmetPrice);
+    const defaultArmorPrice = nonNegative(quick.defaultArmorPrice);
     const defaultAmmoPrice = nonNegative(quick.defaultAmmoPrice);
     const assetOnlyRule = entry.rentalMode === 'balance-items'
       && (newEntry || entry.segments.every(segment => segment.itemCashRule === 'asset-only'));
@@ -1362,6 +1637,11 @@
       ammoCashTreatment: assetOnlyRule ? 'separate' : '',
       suitPrice: defaultSuitPrice,
       suitPriceUnit: defaultSuitPrice != null ? normalizePriceUnit(quick.defaultSuitPriceUnit) : '',
+      suitBillingMode: quick.defaultSuitBillingMode === 'split' ? 'split' : 'suit',
+      helmetPrice: defaultHelmetPrice,
+      helmetPriceUnit: defaultHelmetPrice != null ? normalizePriceUnit(quick.defaultHelmetPriceUnit) : '',
+      armorPrice: defaultArmorPrice,
+      armorPriceUnit: defaultArmorPrice != null ? normalizePriceUnit(quick.defaultArmorPriceUnit) : '',
       ammoPrice: defaultAmmoPrice,
       ammoPriceUnit: defaultAmmoPrice != null ? normalizePriceUnit(quick.defaultAmmoPriceUnit) : '',
       capturedWidth: capture.width,
@@ -1448,6 +1728,10 @@
     segment[def.ocr] = null;
     segment[def.value] = null;
     segment[def.manual] = null;
+    if (def.manual === 'startTotalManual') segment.startTotalText = '';
+    if (def.manual === 'endTotalManual') segment.endTotalText = '';
+    if (def.manual === 'startCashManual') segment.startCashText = '';
+    if (def.manual === 'endCashManual') segment.endCashText = '';
     segment[def.at] = null;
     segment[def.source] = '';
     if (def.verified) {
@@ -1538,14 +1822,24 @@
     const previousConfirmedAt = entry.confirmedAt || '';
     const previousAccountingDate = entry.accountingDate || '';
     entry.income = input.income === '' || input.income == null ? null : nonNegative(input.income);
+    entry.commissionRate = domain.normalizeCommissionRate(input.commissionRate);
+    if (entry.commissionRate == null) throw new Error('俱乐部抽成应为 0 到 100，最多保留 1 位小数');
     entry.rentalMode = VALID_MODES.includes(input.rentalMode) ? input.rentalMode : entry.rentalMode;
-    entry.billingRuleVersion = entry.rentalMode === 'balance-items' ? 2 : (entry.billingRuleVersion === 2 ? 1 : (entry.billingRuleVersion || 1));
+    entry.billingOption = BILLING_OPTIONS.includes(input.billingOption)
+      ? input.billingOption
+      : billingOptionForMode(entry.rentalMode);
+    entry.fillMethod = FILL_METHODS.includes(input.fillMethod)
+      ? input.fillMethod
+      : fillMethodForMode(entry.rentalMode);
+    entry.rentalLeaseId = String(input.rentalLeaseId ?? entry.rentalLeaseId ?? '').slice(0, 120);
+    entry.billingRuleVersion = BALANCE_MODES.includes(entry.rentalMode) ? 2 : (entry.billingRuleVersion === 2 ? 1 : (entry.billingRuleVersion || 1));
     entry.actualRentalFee = input.actualRentalFee === '' || input.actualRentalFee == null ? null : nonNegative(input.actualRentalFee);
     entry.otherExpenses = input.otherExpenses === '' || input.otherExpenses == null ? 0 : nonNegative(input.otherExpenses);
     entry.note = String(input.note || '').slice(0, 500);
     entry.segments = Array.isArray(input.segments) ? input.segments.map((segment, index) => normalizeSegment({
       ...(entry.segments.find(item => item.id === segment.id) || entry.segments[index] || {}),
-      ...segment
+      ...segment,
+      ...(entry.rentalLeaseId ? { rentalLeaseId: segment.rentalLeaseId || entry.rentalLeaseId } : {})
     }, now, idFactory)) : entry.segments;
     if (next.quickActiveSegment?.entryId === entry.id && !entry.segments.some(segment => segment.id === next.quickActiveSegment.segmentId)) delete next.quickActiveSegment;
     for (const segment of entry.segments) {
@@ -1718,6 +2012,7 @@
   }
 
   function segmentPending(segment, mode) {
+    if (mode === 'balance-manual') return segmentProblems(segment, 'balance-manual').length > 0;
     if (mode === 'balance-items') {
       if (!segment.endedAt) return true;
       return segmentProblems(segment, 'balance-items').length > 0;
@@ -1750,19 +2045,28 @@
 
   const api = {
     VALID_MODES,
+    BILLING_OPTIONS,
+    FILL_METHODS,
     PRICE_UNITS,
     CASH_TREATMENTS,
     SHOT_KINDS,
     SHOT_DEFS,
     defaultQuickSettings,
+    billingOptionForMode,
+    fillMethodForMode,
+    modeForBilling,
+    storedBillingOption,
     defaultShortcuts,
     emptyEntry,
     normalizeEntry,
     normalizeSegment,
+    newBalanceManualSegment,
+    ensureBalanceManualSegment,
     normalizeOcr,
     migrate,
     parseTotalAsset,
     parseHaufcoinBalance,
+    parseHaufcoinCrop,
     shotOf,
     setShot,
     cashShotNeedsConfirmation,
@@ -1771,6 +2075,7 @@
     entryCashBreakdown,
     balanceBreakdown,
     entryBalanceBreakdown,
+    balanceManualWarnings,
     itemBalancePart,
     estimateMode,
     segmentProblems,

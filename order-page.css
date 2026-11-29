@@ -2,4 +2,7 @@
 .order-selector{white-space:nowrap}.order-selector select{min-width:0}.order-selector select:disabled{opacity:.6}
 @media(max-width:1200px){.order-flow-layout{grid-template-columns:minmax(0,1fr) 225px;gap:24px}.order-flow-side{padding-left:20px}.order-flow-footer{flex-wrap:wrap}.order-selector{max-width:45%}.order-selector select{min-width:0}}
 @media(max-width:1050px){.order-flow-layout{grid-template-columns:1fr}.order-flow-side{position:static;border-left:0;border-top:1px solid var(--line);padding:22px 0 0;display:grid;grid-template-columns:1fr 1fr;gap:24px}.order-side-help{border-top:0;border-left:1px solid var(--line);padding:0 0 0 24px;margin:0}.order-flow .workflow-header{flex-wrap:wrap}.order-selector{max-width:100%}.order-flow-footer>span{display:none}.order-flow-footer{justify-content:flex-end}}
+.order-flow .balance-preview.is-error{color:#b33a3a}.order-flow .balance-preview.is-hint{color:#8b611a}.order-flow .balance-preview.is-legacy{color:#63748b}
+.order-flow .order-delete-button{margin-left:auto;color:#a14828;border-color:#ead3cc;background:#fff}
+.order-flow .order-delete-button:hover{border-color:#d9aaa0;background:#fff7f4}
 @media(max-width:850px){.order-flow-side{grid-template-columns:1fr}.order-side-help{border:0;padding:0}.order-exit-fields{grid-template-columns:1fr}.order-item-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.order-stages{gap:16px}.order-stages button{font-size:12px}.order-flow .form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}

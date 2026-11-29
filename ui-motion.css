@@ -1,10 +1,69 @@
-.q-motion-marker{position:fixed;pointer-events:none;z-index:30;background:#2869e8;border-radius:3px}
+:root{
+  --ease-apple:cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-exit:cubic-bezier(0.4, 0, 1, 1);
+  --ease-spring:cubic-bezier(0.34, 1.56, 0.64, 1);
+  --dur-micro:110ms;
+  --dur-state:200ms;
+  --dur-surface-in:240ms;
+  --dur-surface-out:150ms;
+}
+html{scrollbar-gutter:stable}
+#shell-layer{min-height:100vh}
+#modal-layer,#viewer-layer{display:contents}
+:is(.metric-value,.accounting-period-card b,.quick-foot-net b,[data-live-clock],[data-recording-clock],[data-monitor-status],.monitor-diagnostic strong,.workbench-account-values b,.performance-number,.fps-value,input[type="number"]){font-variant-numeric:tabular-nums}
+:is([data-live-clock],[data-recording-clock],[data-monitor-status],.monitor-diagnostic strong,.performance-number,.fps-value){transition:none!important}
+body.modal-open{overflow:hidden}
+.toast-region{right:auto;left:50vw;bottom:24px;justify-items:center;width:max-content;max-width:min(680px,calc(100vw - 40px));transform:translateX(-50%)}
+.toast{animation:none!important;max-width:100%;text-align:left;will-change:opacity,transform}
+.toast-action{pointer-events:auto}
+button:not(:disabled),.btn:not(:disabled),.dialog-button:not(:disabled){transition:background-color var(--dur-micro) ease,border-color var(--dur-micro) ease,color var(--dur-micro) ease,opacity var(--dur-micro) ease,transform 130ms var(--ease-apple)}
+button:not(:disabled):active,.btn:not(:disabled):active,.dialog-button:not(:disabled):active{transform:scale(.975)}
+button.sm:not(:disabled):active,.btn.sm:not(:disabled):active{transform:scale(.985)}
+:is(.quick-mode-option,.rental-settlement-method,.accounting-rental-mode-option,.agreement-checks label){transition:background-color var(--dur-state) var(--ease-apple),border-color var(--dur-state) var(--ease-apple),box-shadow var(--dur-state) var(--ease-apple),transform 130ms var(--ease-apple)}
+:is(.quick-mode-option,.rental-settlement-method,.accounting-rental-mode-option,.agreement-checks label):active{transform:scale(.985)}
+.quick-mode-option.is-selected{border-color:var(--qs-blue,#245ce8);background:#f5f8ff;box-shadow:0 0 0 2px #e6eeff}
+.rental-settlement-method.is-selected{border-color:#8fb0f3;background:#f1f6ff;box-shadow:inset 0 0 0 1px #c6d8ff}
+.accounting-rental-mode-option{border:1px solid #dce4ef;border-radius:8px;background:#fff}
+.accounting-rental-mode-option.is-selected{border-color:#8fb0f3;background:#f1f6ff;box-shadow:inset 0 0 0 1px #c6d8ff}
+.agreement-checks label.is-selected{border-color:#3569e8;box-shadow:0 0 0 2px #e5edff;background:#fbfdff}
+.qc-collapse{display:grid;grid-template-rows:0fr;opacity:.72;transition:grid-template-rows var(--dur-state) var(--ease-apple),opacity var(--dur-state) var(--ease-apple)}
+.qc-collapse.is-open{grid-template-rows:1fr;opacity:1}
+.qc-collapse>div{min-height:0;overflow:hidden}
+.qc-collapse:not(.is-open)>div{visibility:hidden}
+.qc-collapse.is-open>div{visibility:visible}
+.q-motion-marker{position:fixed;pointer-events:none;z-index:30;background:#2869e8;border-radius:3px;transform-origin:top left;will-change:transform}
 .qingchang-shell .nav-link.q-marker-moving{box-shadow:none}
-.workflow-phases .q-marker-moving::after{visibility:hidden}
-.workflow-phases button{transition:color 150ms ease,background-color 150ms ease,transform 100ms ease}
-.workflow-phases button:active:not(:disabled){transform:scale(.97)}
+.qingchang-shell .nav-link[data-nav="settings"]{position:relative}
+.qingchang-shell .nav-update-dot{position:absolute;right:15px;top:13px;width:7px;height:7px;border-radius:50%;background:#245ce8;box-shadow:0 0 0 3px #245ce814;pointer-events:none}
+.qingchang-shell .nav-link[data-nav="settings"].is-active .nav-update-dot{right:10px;background:#fff;box-shadow:0 0 0 2px #245ce833}
+:is(.workflow-phases,.settings-tabs,.account-view-tabs,.rental-view-tabs,.quick-filter) .q-marker-moving::after{visibility:hidden}
+.qc-collapse-caret{display:inline-block;width:7px;height:7px;flex:none;margin-left:7px;border-right:1.7px solid currentColor;border-bottom:1.7px solid currentColor;transform:rotate(45deg);transform-origin:center;transition:transform 180ms var(--ease-apple)}
+:is(.is-open,[aria-expanded="true"])>.qc-collapse-caret,
+:is(.is-open,[aria-expanded="true"]) .qc-collapse-caret{transform:rotate(225deg)}
+.has-error,.has-error input,.has-error select,.has-error textarea{border-color:#d35a5f!important;box-shadow:0 0 0 3px #d35a5f1c!important}
+.field-error{display:block;margin-top:5px;color:#b64047!important;font-size:11px;line-height:1.5}
+.btn.is-copied,.loadout-copy.is-copied{border-color:#b8dfcd!important;background:#eef9f3!important;color:#177b58!important;box-shadow:0 0 0 2px #177b5812!important}
+.settings-switch-track{transition:background-color 180ms var(--ease-apple)}
+.settings-switch-track::after{transition:transform 180ms var(--ease-spring)}
+.value-pulse{will-change:transform,background-color}
+.qc-dialog,.modal,.quick-image-viewer{transform-origin:center}
+:is(.quick-image-viewer,.modal,.qc-dialog):focus:not(:focus-visible){outline:none}
+:is(.quick-image-viewer,.modal,.qc-dialog):focus-visible{outline:3px solid #245ce82e;outline-offset:3px}
+.qc-dialog-back.is-leaving,.modal-back.is-leaving,.quick-image-viewer-back.is-leaving{pointer-events:none}
+.quick-image-viewer-image{transform:translate3d(var(--pan-x,0px),var(--pan-y,0px),0) scale(var(--zoom,1));transform-origin:center;transition:transform 180ms var(--ease-apple);will-change:transform}
+.quick-image-viewer-stage.is-dragging,.quick-image-viewer-stage.is-dragging .quick-image-viewer-image{transition:none!important}
 button.q-action-pending{cursor:progress}
 button.q-action-pending::after{content:'';display:inline-block;width:12px;height:12px;margin-left:8px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;vertical-align:-2px;animation:q-action-spin 700ms linear infinite}
-.qingchang-shell .btn:focus-visible,.workflow-phases button:focus-visible{outline:3px solid #2869e845;outline-offset:3px}
+.qingchang-shell .btn:focus-visible,.workflow-phases button:focus-visible,.qc-dialog button:focus-visible,.qc-dialog [tabindex]:focus-visible{outline:3px solid #2869e845;outline-offset:3px}
 @keyframes q-action-spin{to{transform:rotate(360deg)}}
-@media(prefers-reduced-motion:reduce){.q-motion-marker{display:none}.workflow-phases button{transition:none}.workflow-phases button:active:not(:disabled){transform:none}button.q-action-pending::after{animation:none}}
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{scroll-behavior:auto!important}
+  button:not(:disabled),.btn:not(:disabled),.dialog-button:not(:disabled),:is(.quick-mode-option,.rental-settlement-method,.accounting-rental-mode-option,.agreement-checks label),.qc-collapse,.quick-image-viewer-image{transition:none!important}
+  button:not(:disabled):active,.btn:not(:disabled):active,.dialog-button:not(:disabled):active,:is(.quick-mode-option,.rental-settlement-method,.accounting-rental-mode-option,.agreement-checks label):active{transform:none!important}
+  .q-motion-marker{display:none!important}
+  .qc-collapse-caret,.quick-fee summary::after,.quick-more-actions>summary::after,.rental-usage-group>summary::before,.title-accordion summary::after,.workflow-preferences summary::before,.quick-target-track i{transition:none!important}
+  .has-error{transform:none!important}
+  button.q-action-pending::after{animation:none}
+}
+
+[hidden]{display:none!important}

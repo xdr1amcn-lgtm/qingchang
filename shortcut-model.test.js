@@ -35,6 +35,35 @@ test('mouse buttons and single typing keys recommend foreground-only triggering'
  assert.equal(S.isDangerous('F8'),false);
 });
 
+test('game shortcut table blocks focus-changing keys and warns about Delta Force defaults',()=>{
+ for(const key of ['Alt+F4','Alt+Tab','Alt+Escape','Alt+Enter','Win+R','Win']){
+  const result=S.shortcutCompatibility(key);
+  assert.equal(result.level,'blocked',key);
+  assert.ok(result.reason);
+ }
+ const f5=S.shortcutCompatibility('F5');
+ assert.equal(f5.level,'warn');
+ assert.match(f5.reason,/商城|拒绝/);
+ assert.match(f5.reason,/F6 到 F11/);
+ for(const key of ['F1','Alt+D','Alt+K','Alt+F1','Alt+Z','Control+M','Control+F','Shift+W','1','W','Tab','Escape','Enter','Space','CapsLock','Shift','Control','Alt','F12']){
+  assert.equal(S.shortcutCompatibility(key).level,'warn',key);
+ }
+ assert.equal(S.shortcutCompatibility('F6').level,'safe');
+ assert.equal(S.shortcutCompatibility('Control+Shift+F11').level,'safe');
+});
+
+test('single modifier and Caps Lock keys have canonical bindings for conflict checks',()=>{
+ assert.equal(S.normalizeKey('Alt'),'Alt');
+ assert.equal(S.normalizeKey('Shift'),'Shift');
+ assert.equal(S.normalizeKey('Caps Lock'),'CapsLock');
+ assert.equal(S.formatKey('CapsLock'),'Caps Lock');
+});
+
+test('screenshot shortcuts distinguish an acknowledged notice without opening a hidden dialog',()=>{
+ assert.equal(S.screenshotNoticeAcknowledged({screenshot:{at:''}}),false);
+ assert.equal(S.screenshotNoticeAcknowledged({screenshot:{at:'2026-11-27T12:00:00.000Z'}}),true);
+});
+
 test('legacy monitor shortcut migrates once and later unbinding is preserved',()=>{
  const settings={shortcuts:{recordToggle:'F9'},monitor:{shortcut:'Ctrl+Shift+F10'}};
  const first=S.migrateLegacySettings(settings);

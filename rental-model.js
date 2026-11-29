@@ -17,6 +17,8 @@
   ['expiresAt',['到期时间','到期日','到期','expiresAt']],
   ['ratio',['默认比例','兑换比例','比例','万每元','1元兑换','ratio']],
   ['suitPrice',['六套单价','六套','suitPrice']],
+  ['helmetPrice',['六头单价','六头','头盔单价','helmetPrice']],
+  ['armorPrice',['六甲单价','六甲','护甲单价','armorPrice']],
   ['ammoPrice',['子弹单价','AWM子弹','AWM','ammoPrice']],
   ['note',['说明','note']]
  ];
@@ -130,8 +132,9 @@
  }
 
  function leaseFromRow(row={},{now=new Date().toISOString(),idFactory=makeId}={}){
+  const id=row.id||idFactory();
   return {
-   id:row.id||idFactory(),
+   id,
    remark:text(row.remark),
    loginAccount:text(row.loginAccount),
    password:raw(row.password),
@@ -143,7 +146,16 @@
    note:text(row.note),
    defaultCoinPerYuan:ratioWanToCoins(row.ratio??row.defaultRatioWan),
    defaultSuitPrice:priceValue(row.suitPrice),
+    defaultSuitPriceUnit:['cny','game'].includes(row.suitPriceUnit)?row.suitPriceUnit:(priceValue(row.suitPrice)!==''?'cny':''),
+   defaultHelmetPrice:priceValue(row.helmetPrice),
+    defaultHelmetPriceUnit:['cny','game'].includes(row.helmetPriceUnit)?row.helmetPriceUnit:(priceValue(row.helmetPrice)!==''?'cny':''),
+   defaultArmorPrice:priceValue(row.armorPrice),
+    defaultArmorPriceUnit:['cny','game'].includes(row.armorPriceUnit)?row.armorPriceUnit:(priceValue(row.armorPrice)!==''?'cny':''),
    defaultAmmoPrice:priceValue(row.ammoPrice),
+    defaultAmmoPriceUnit:['cny','game'].includes(row.ammoPriceUnit)?row.ammoPriceUnit:(priceValue(row.ammoPrice)!==''?'cny':''),
+   suitBillingMode:row.suitBillingMode==='split'?'split':'suit',
+   settlementMode:row.settlementMode==='whole'?'whole':'per-order',
+   cycleId:text(row.cycleId)||`cycle-${id}`,
    returnedAt:'',
    archivedAt:'',
    createdAt:now,
@@ -152,7 +164,7 @@
  }
  function updateFromRow(lease,row,{now=new Date().toISOString()}={}){
   const candidate=Object.hasOwn(row||{},'defaultCoinPerYuan')?row:leaseFromRow(row,{now,idFactory:()=>lease.id});
-  for(const key of ['remark','platform','region','source','rentedAt','expiresAt','note','defaultCoinPerYuan','defaultSuitPrice','defaultAmmoPrice']){
+   for(const key of ['remark','platform','region','source','rentedAt','expiresAt','note','defaultCoinPerYuan','defaultSuitPrice','defaultSuitPriceUnit','defaultHelmetPrice','defaultHelmetPriceUnit','defaultArmorPrice','defaultArmorPriceUnit','defaultAmmoPrice','defaultAmmoPriceUnit','suitBillingMode','settlementMode']){
    const value=candidate[key];
    if(value!==''&&value!=null)lease[key]=value;
   }
@@ -170,7 +182,7 @@
   next.rentalSource=text(lease.source);
   next.rentalRemark=text(lease.remark);
   next.rentalRentedAt=lease.rentedAt||'';
-  for(const key of ['startBalance','endBalance','startTotal','endTotal','coinPerYuan','suitStart','suitEnd','suitPrice','suitPriceUnit','suitUnused','suitCashTreatment','ammoStart','ammoEnd','ammoPrice','ammoPriceUnit','ammoUnused','ammoCashTreatment','itemCashTreatment','beforeShot','afterShot']){
+  for(const key of ['startBalance','endBalance','startTotal','endTotal','coinPerYuan','itemCashRule','suitStart','suitEnd','suitPrice','suitPriceUnit','suitBillingMode','suitCashTreatment','helmetStart','helmetEnd','helmetPrice','helmetPriceUnit','helmetCashTreatment','armorStart','armorEnd','armorPrice','armorPriceUnit','armorCashTreatment','suitUnused','helmetUnused','armorUnused','ammoStart','ammoEnd','ammoPrice','ammoPriceUnit','ammoUnused','ammoCashTreatment','itemCashTreatment','beforeShot','afterShot']){
    if(Object.hasOwn(values,key))next[key]=values[key];
   }
   next.useStartedAt=values.useStartedAt||next.useStartedAt||'';
@@ -328,14 +340,16 @@
    const duplicate=findDuplicate(next,candidate);
    if(duplicate){
     if(row.resolution==='new'){
-     next.rentalLeases.unshift({...candidate,id:idFactory()});added++;
+     const newId=idFactory();
+     next.rentalLeases.unshift({...candidate,id:newId,cycleId:`cycle-${newId}`});added++;
     }else if(row.resolution==='update'){
      const current=currentRental(next,candidate);
      if(!current){errors.push(`第 ${index+1} 行没有可更新的当前租用资料，请改为登记新一轮租用`);return;}
      updateFromRow(current,candidate,{now});updated++;
     }else skipped++;
    }else{
-    next.rentalLeases.unshift({...candidate,id:idFactory()});added++;
+    const newId=idFactory();
+    next.rentalLeases.unshift({...candidate,id:newId,cycleId:`cycle-${newId}`});added++;
    }
   });
   if(errors.length)return {ok:false,errors,added:0,updated:0,skipped:0};
@@ -345,7 +359,20 @@
  function migrate(state){
   if(!state||typeof state!=='object')return false;
   if(!Array.isArray(state.rentalLeases)){state.rentalLeases=[];return true;}
-  return false;
+  let changed=false;
+  for(const lease of state.rentalLeases){
+   if(!lease||typeof lease!=='object')continue;
+   if(!text(lease.cycleId)){lease.cycleId=`cycle-${lease.id||makeId()}`;changed=true;}
+   if(!['per-order','whole'].includes(lease.settlementMode)){lease.settlementMode='per-order';changed=true;}
+   if(!['suit','split'].includes(lease.suitBillingMode)){lease.suitBillingMode='suit';changed=true;}
+   for(const key of ['defaultHelmetPrice','defaultHelmetPriceUnit','defaultArmorPrice','defaultArmorPriceUnit','defaultSuitPriceUnit','defaultAmmoPriceUnit']){
+    if(!Object.hasOwn(lease,key)){lease[key]='';changed=true;}
+     else if(key.endsWith('Unit')){
+      if(lease[key]!==''&&!['cny','game'].includes(lease[key])){lease[key]='';changed=true;}
+     }else if(lease[key]!==''&&priceValue(lease[key])===''){lease[key]='';changed=true;}
+   }
+  }
+  return changed;
  }
 
  return {

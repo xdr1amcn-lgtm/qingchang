@@ -5,6 +5,7 @@ try {
   Add-Type -AssemblyName System.Runtime.WindowsRuntime
   $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
   $null = [Windows.Media.Ocr.OcrResult, Windows.Foundation, ContentType = WindowsRuntime]
+  $null = [Windows.Globalization.Language, Windows.Foundation, ContentType = WindowsRuntime]
 
   $script:asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() |
     Where-Object { $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } |
@@ -33,7 +34,11 @@ try {
   $decoder = Wait-WinRT ($decoderType::CreateAsync($stream)) $decoderType
   $bitmapType = [Windows.Graphics.Imaging.SoftwareBitmap, Windows.Graphics.Imaging, ContentType = WindowsRuntime]
   $bitmap = Wait-WinRT ($decoder.GetSoftwareBitmapAsync()) $bitmapType
-  $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+  $englishLanguage = [Windows.Globalization.Language]::new('en-US')
+  $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($englishLanguage)
+  if (-not $engine) {
+    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+  }
   if (-not $engine) { throw 'No Windows OCR language pack is available' }
   $result = Wait-WinRT ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
 
