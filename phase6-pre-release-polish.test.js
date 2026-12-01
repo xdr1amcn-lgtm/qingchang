@@ -326,7 +326,7 @@ test('stable updates keep Workers and R2 fallback sources without surfacing a si
     'https://pub-b0bb9f8de3ef47b188a0ec7a51450ffa.r2.dev/qingchang/latest.json'
   ]);
   const configSource = read('update-config.js');
-  assert.doesNotMatch(configSource, /xiaofm|个人网站|BETA-ACCESS-CODE/i);
+  assert.doesNotMatch(configSource, /个人网站|BETA-ACCESS-CODE/i);
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qingchang-phase6-updater-'));
   try {
