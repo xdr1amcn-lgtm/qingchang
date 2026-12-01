@@ -147,6 +147,100 @@ test('WGC config records only the game client area, stays silent, and avoids glo
   assert.equal(ini.charCodeAt(0), 0xfeff);
   const integrated = service._test.wcapIni({ folder:'D:\\录像',width:1920,height:1080,fps:30,bitrate:12000000,preferIntegrated:true });
   assert.match(integrated, /HardwarePreferIntegrated=1/);
+  const monitor = service._test.wcapIni({ folder:'D:\\录像',width:2560,height:1440,fps:60,bitrate:18000000,captureScope:'monitor' });
+  assert.match(monitor, /OnlyClientArea=0/);
+});
+
+test('monitor fallback resolves the cursor display without requiring a game window', async () => {
+  const calls=[];
+  const service = createRecordingService({
+    app: { getPath: () => 'C:\\Videos' },
+    getSettings: () => M.normalizeSettings({captureScope:'monitor'}),
+    getRecordings: () => [],
+    autoRecover:false,
+    nativeRunner: async (action,args) => {
+      calls.push({action,args});
+      return {found:true,x:-2560,y:0,width:2560,height:1440,cursorX:-1200,cursorY:540,primary:false};
+    }
+  });
+  const monitor = await service.detectMonitor();
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].action,'monitor-at-cursor');
+  assert.equal(monitor.found,true);
+  assert.equal(monitor.handle,0);
+  assert.equal(monitor.captureScope,'monitor');
+  assert.equal(monitor.width,2560);
+  assert.equal(monitor.height,1440);
+  assert.deepEqual(monitor.captureRect,{x:-2560,y:0,width:2560,height:1440});
+  assert.equal(service.status().captureScope,'monitor');
+});
+
+test('startup stderr is never throttled while active recording still gets a one-second cadence', () => {
+  const service = createRecordingService({
+    app: { getPath: () => 'C:\\Videos' },
+    getSettings: () => M.DEFAULT_SETTINGS,
+    getRecordings: () => [],
+    autoRecover:false
+  });
+  assert.equal(service._test.shouldEmitWcapDiagnostic('starting',1001,1000,1000),true);
+  assert.equal(service._test.shouldEmitWcapDiagnostic('starting',1000,1000,1000),true);
+  assert.equal(service._test.shouldEmitWcapDiagnostic('recording',1500,1000,1000),false);
+  assert.equal(service._test.shouldEmitWcapDiagnostic('recording',2000,1000,1000),true);
+});
+
+test('failed Wcap attempts persist a redacted rolling recording.log before cleanup', () => {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'qingchang-wcap-failure-'));
+  const work=path.join(root,'work');
+  const userData=path.join(root,'user-data');
+  fs.mkdirSync(work,{recursive:true});
+  const service=createRecordingService({
+    app:{getPath:()=>root},
+    getSettings:()=>M.DEFAULT_SETTINGS,
+    getRecordings:()=>[],
+    autoRecover:false
+  });
+  for(let index=0;index<3;index+=1){
+    fs.writeFileSync(path.join(work,'recording.log'),[
+      `attempt=${index}`,
+      'Cannot start D3D device',
+      'C:\\Users\\Alice\\AppData\\Roaming\\轻场\\data.json',
+      'token=super-secret'
+    ].join('\n'));
+    service._test.persistRecordingFailureLog(work,userData,{
+      exitCode:-1073741819,hardwarePreferIntegrated:index===1,captureScope:'monitor'
+    });
+  }
+  const logs=path.join(userData,'logs');
+  const latest=fs.readFileSync(path.join(logs,'recording-last-failure.log'),'utf8');
+  const previous=fs.readFileSync(path.join(logs,'recording-last-failure.log.1'),'utf8');
+  const oldest=fs.readFileSync(path.join(logs,'recording-last-failure.log.2'),'utf8');
+  assert.match(latest,/attempt=2/);
+  assert.match(previous,/attempt=1/);
+  assert.match(oldest,/attempt=0/);
+  assert.match(latest,/Cannot start D3D device/);
+  assert.match(latest,/"captureScope":"monitor"/);
+  assert.match(latest,/C:\\Users\\<USER>\\/);
+  assert.doesNotMatch(latest,/super-secret|Users\\Alice/);
+  assert.equal(fs.existsSync(path.join(logs,'recording-last-failure.log.3')),false);
+  fs.rmSync(root,{recursive:true,force:true});
+});
+
+test('native bridge sends wParam 1 for window capture and wParam 2 for monitor capture', () => {
+  const source=fs.readFileSync(path.join(__dirname,'recording-native.ps1'),'utf8');
+  assert.match(source,/function Send-WcapHotkey\(\[IntPtr\]\$Wcap,\[int\]\$Hotkey=1\)/);
+  assert.match(source,/PostMessageW\(\$Wcap,0x0312,\[IntPtr\]\$Hotkey/);
+  assert.match(source,/if \(\$Mode -eq 'monitor'\) \{\s*\$sent=Send-WcapHotkey \$wcap 2\s*\} else \{\s*\$focus=Focus-Window/);
+  assert.match(source,/monitor-at-cursor/);
+});
+
+test('main process forwards every failed-attempt field into app-runtime logging', () => {
+  const source=fs.readFileSync(path.join(__dirname,'main.js'),'utf8');
+  assert.match(source,/exitCode:event\?\.exitCode/);
+  assert.match(source,/hardwarePreferIntegrated:event\?\.hardwarePreferIntegrated/);
+  assert.match(source,/captureScope:event\?\.captureScope/);
+  assert.match(source,/wcapErrorLog:event\?\.wcapErrorLog/);
+  assert.match(source,/\[\x27recording-error\x27,\x27wcap-stderr\x27,\x27wcap-attempt-failed\x27\]/);
+  assert.match(source,/const logMessage=.*wcapErrorLog/);
 });
 
 test('window capture uses the client area instead of the outer frame', async () => {

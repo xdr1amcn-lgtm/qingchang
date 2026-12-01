@@ -106,6 +106,28 @@ test('installer script enables per-user install, app closing and conditional aut
   assert.match(source, /CloseApplications=yes/);
   assert.match(source, /CloseApplicationsFilter=轻场\.exe/);
   assert.match(source, /\[Run\]/);
-  assert.match(source, /AUTORESTART/);
+  assert.match(source, /Flags:\s*nowait shellexec/);
+  assert.match(source, /ParamCount/);
+  assert.match(source, /ParamStr\(Index\)/);
+  assert.match(source, /ParamValue\s*=\s*'\/AUTORESTART=1'/);
+  assert.match(source, /ParamValue\s*=\s*'\/AUTORESTART'/);
   assert.match(source, /ShouldAutoRestart/);
+});
+
+test('installer update mode preserves desktop choices, explains progress and uses faster compression', () => {
+  const source = fs.readFileSync(path.join(__dirname, 'installer.iss'), 'utf8');
+  const desktopIcon = source
+    .split(/\r?\n/)
+    .find(line => line.includes('{autodesktop}\\轻场'));
+  assert.ok(desktopIcon, 'desktop icon entry must exist');
+  assert.match(desktopIcon, /Check:\s*ShouldCreateDesktopIcon/);
+  assert.match(
+    source,
+    /function\s+ShouldCreateDesktopIcon\(\):\s*Boolean;[\s\S]*?Result\s*:=\s*not\s+ShouldAutoRestart\(\);[\s\S]*?end;/i
+  );
+  assert.match(source, /WizardForm\.Caption\s*:=\s*'正在更新轻场'/);
+  assert.match(source, /WizardForm\.PageNameLabel\.Caption\s*:=\s*'正在更新轻场 \{#MyAppVersion\}'/);
+  assert.match(source, /WizardForm\.PageDescriptionLabel\.Caption\s*:=\s*'正在更新程序文件，完成后会自动重新打开轻场，请稍候…'/);
+  assert.match(source, /^Compression=lzma2\/fast\s*$/m);
+  assert.match(source, /^SolidCompression=no\s*$/m);
 });

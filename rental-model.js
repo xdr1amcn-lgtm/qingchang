@@ -4,7 +4,7 @@
  if(typeof module==='object'&&module.exports)module.exports=api;
  else root.QingchangRentalModel=api;
 })(typeof globalThis!=='undefined'?globalThis:this,()=>{
- const PLATFORMS=['微信区','QQ区','Steam','其他'];
+ const PLATFORMS=['微信区','QQ区'];
  const ACTIVE_STATUSES=['进行中','已暂停'];
  const FIELD_LABELS=[
   ['remark',['备注名','备注','名称','remark']],
@@ -47,7 +47,18 @@
   if(/其他|其它/.test(s))return '其他';
   return s;
  }
- function identity(value){return [text(value?.platform),text(value?.region),text(value?.loginAccount)].join('\u241f');}
+ function logicalRegion(platform,region){
+  const normalizedPlatform=normalizePlatform(platform);
+  const normalizedRegion=text(region);
+  if((normalizedPlatform==='QQ区'&&normalizedRegion==='Q区')||(normalizedPlatform==='微信区'&&normalizedRegion==='V区'))return '';
+  return normalizedRegion;
+ }
+ function areaLabel(value){
+  const platform=normalizePlatform(value?.platform);
+  const region=logicalRegion(platform,value?.region);
+  return [platform,region].filter(Boolean).join(' · ');
+ }
+ function identity(value){return [normalizePlatform(value?.platform),logicalRegion(value?.platform,value?.region),text(value?.loginAccount)].join('\u241f');}
  function normalizeDate(value){
   const s=text(value);
   if(!s)return '';
@@ -67,6 +78,29 @@
  }
  function ratioCoinsToWan(value){const n=Number(value);return Number.isFinite(n)&&n>0?Number((n/10000).toFixed(8)):'';}
  function priceValue(value){const s=text(value);if(!s)return '';const n=Number(s);return Number.isFinite(n)&&n>=0?n:'';}
+ function balanceValue(value){
+  if(value===''||value==null)return null;
+  if(typeof value==='number')return Number.isFinite(value)&&value>=0?value:null;
+  const s=text(value).replace(/,/g,'').replace(/\s+/g,'');
+  const match=s.match(/^(\d+(?:\.\d+)?)(亿|万|[mwk])?$/i);
+  if(!match)return null;
+  const unit=String(match[2]||'').toLowerCase();
+  const multiplier=unit==='亿'?100000000:unit==='万'||unit==='w'?10000:unit==='m'?1000000:unit==='k'?1000:1;
+  const result=Number(match[1])*multiplier;
+  return Number.isFinite(result)&&result>=0?result:null;
+ }
+ function normalizeCalibration(value,{now=new Date().toISOString()}={}){
+  if(!value||typeof value!=='object')return null;
+  const haufcoin=balanceValue(value.haufcoin??value.hafCoin??value.startCashBalance);
+  const totalAsset=balanceValue(value.totalAsset??value.startTotal);
+  if(haufcoin==null&&totalAsset==null)return null;
+  return {
+   haufcoin,
+   totalAsset,
+   at:text(value.at)||now,
+   note:text(value.note).slice(0,200)
+  };
+ }
  function isExpired(lease,todayKey=dayKey()){return !!lease?.expiresAt&&lease.expiresAt<todayKey;}
 
  function currentSegment(order){
@@ -120,6 +154,44 @@
    return !conflict;
   });
  }
+ function resolveQuickLease(state,preferredId=''){
+  const rows=availableLeases(state);
+  if(!rows.length)return null;
+  const preferred=rows.find(lease=>lease.id===preferredId);
+  if(preferred)return preferred;
+  const quick=state?.settings?.quick||{};
+  const explicit=rows.find(lease=>lease.id===quick.defaultLeaseId);
+  if(explicit)return explicit;
+  const recent=rows.find(lease=>lease.id===quick.recentLeaseId);
+  return recent||rows[0]||null;
+ }
+ function defaultQuickLease(state){return resolveQuickLease(state,'');}
+ function withQuickSetting(state,key,value){
+  const next=JSON.parse(JSON.stringify(state||{}));
+  next.settings||={};
+  next.settings.quick||={};
+  next.settings.quick[key]=value;
+  return next;
+ }
+ function setDefaultQuickLease(state,leaseId){
+  const lease=leaseById(state,leaseId);
+  if(!lease||!status(state,lease).selectable)throw new Error('只能把可使用或使用中的租号设为默认号');
+  let next=withQuickSetting(state,'defaultLeaseId',lease.id);
+  next=withQuickSetting(next,'recentLeaseId',lease.id);
+  return next;
+ }
+ function clearDefaultQuickLease(state,leaseId=''){
+  const quick=state?.settings?.quick||{};
+  let next=state;
+  if(!leaseId||quick.defaultLeaseId===leaseId)next=withQuickSetting(next,'defaultLeaseId','');
+  if(!leaseId||quick.recentLeaseId===leaseId)next=withQuickSetting(next,'recentLeaseId','');
+  return next;
+ }
+ function markQuickLeaseUsed(state,leaseId){
+  const lease=leaseById(state,leaseId);
+  if(!lease)return state;
+  return withQuickSetting(state,'recentLeaseId',lease.id);
+ }
  function findDuplicate(state,candidate,{excludeId=''}={}){
   const key=identity(candidate);if(!text(candidate?.loginAccount))return null;
   return (state?.rentalLeases||[]).find(x=>x.id!==excludeId&&identity(x)===key)||null;
@@ -153,6 +225,9 @@
     defaultArmorPriceUnit:['cny','game'].includes(row.armorPriceUnit)?row.armorPriceUnit:(priceValue(row.armorPrice)!==''?'cny':''),
    defaultAmmoPrice:priceValue(row.ammoPrice),
     defaultAmmoPriceUnit:['cny','game'].includes(row.ammoPriceUnit)?row.ammoPriceUnit:(priceValue(row.ammoPrice)!==''?'cny':''),
+   initialHaufcoin:balanceValue(row.initialHaufcoin),
+   initialTotalAsset:balanceValue(row.initialTotalAsset),
+   balanceCalibration:normalizeCalibration(row.balanceCalibration,{now}),
    suitBillingMode:row.suitBillingMode==='split'?'split':'suit',
    settlementMode:row.settlementMode==='whole'?'whole':'per-order',
    cycleId:text(row.cycleId)||`cycle-${id}`,
@@ -164,7 +239,7 @@
  }
  function updateFromRow(lease,row,{now=new Date().toISOString()}={}){
   const candidate=Object.hasOwn(row||{},'defaultCoinPerYuan')?row:leaseFromRow(row,{now,idFactory:()=>lease.id});
-   for(const key of ['remark','platform','region','source','rentedAt','expiresAt','note','defaultCoinPerYuan','defaultSuitPrice','defaultSuitPriceUnit','defaultHelmetPrice','defaultHelmetPriceUnit','defaultArmorPrice','defaultArmorPriceUnit','defaultAmmoPrice','defaultAmmoPriceUnit','suitBillingMode','settlementMode']){
+   for(const key of ['remark','platform','region','source','rentedAt','expiresAt','note','defaultCoinPerYuan','defaultSuitPrice','defaultSuitPriceUnit','defaultHelmetPrice','defaultHelmetPriceUnit','defaultArmorPrice','defaultArmorPriceUnit','defaultAmmoPrice','defaultAmmoPriceUnit','initialHaufcoin','initialTotalAsset','balanceCalibration','suitBillingMode','settlementMode']){
    const value=candidate[key];
    if(value!==''&&value!=null)lease[key]=value;
   }
@@ -358,10 +433,21 @@
 
  function migrate(state){
   if(!state||typeof state!=='object')return false;
-  if(!Array.isArray(state.rentalLeases)){state.rentalLeases=[];return true;}
   let changed=false;
+  if(!Array.isArray(state.rentalLeases)){state.rentalLeases=[];changed=true;}
+  state.settings ||= {};
+  state.settings.quick ||= {};
   for(const lease of state.rentalLeases){
    if(!lease||typeof lease!=='object')continue;
+   if(!Object.hasOwn(lease,'initialHaufcoin')){lease.initialHaufcoin=null;changed=true;}
+   else if(lease.initialHaufcoin!=null&&balanceValue(lease.initialHaufcoin)==null){lease.initialHaufcoin=null;changed=true;}
+   if(!Object.hasOwn(lease,'initialTotalAsset')){lease.initialTotalAsset=null;changed=true;}
+   else if(lease.initialTotalAsset!=null&&balanceValue(lease.initialTotalAsset)==null){lease.initialTotalAsset=null;changed=true;}
+   if(!Object.hasOwn(lease,'balanceCalibration')){lease.balanceCalibration=null;changed=true;}
+   else if(lease.balanceCalibration!=null){
+    const calibration=normalizeCalibration(lease.balanceCalibration);
+    if(JSON.stringify(calibration)!==JSON.stringify(lease.balanceCalibration)){lease.balanceCalibration=calibration;changed=true;}
+   }
    if(!text(lease.cycleId)){lease.cycleId=`cycle-${lease.id||makeId()}`;changed=true;}
    if(!['per-order','whole'].includes(lease.settlementMode)){lease.settlementMode='per-order';changed=true;}
    if(!['suit','split'].includes(lease.suitBillingMode)){lease.suitBillingMode='suit';changed=true;}
@@ -372,13 +458,26 @@
      }else if(lease[key]!==''&&priceValue(lease[key])===''){lease[key]='';changed=true;}
    }
   }
+  for(const key of ['defaultLeaseId','recentLeaseId']){
+   if(!Object.hasOwn(state.settings.quick,key)){state.settings.quick[key]='';changed=true;}
+   else if(typeof state.settings.quick[key]!=='string'){state.settings.quick[key]=String(state.settings.quick[key]||'');changed=true;}
+  }
+  for(const key of ['defaultLeaseId','recentLeaseId']){
+   const id=text(state.settings.quick[key]);
+   const lease=leaseById(state,id);
+   if(id&&(!lease||!status(state,lease,{todayKey:dayKey()}).selectable)){
+    state.settings.quick[key]='';
+    changed=true;
+   }
+  }
   return changed;
  }
 
  return {
-  PLATFORMS,ACTIVE_STATUSES,dayKey,maskAccount,displayName,identity,normalizePlatform,normalizeDate,
+  PLATFORMS,ACTIVE_STATUSES,dayKey,maskAccount,displayName,identity,normalizePlatform,logicalRegion,areaLabel,normalizeDate,
   ratioWanToCoins,ratioCoinsToWan,isExpired,currentSegment,leaseById,segmentIdentity,occupancy,status,
   conflictFor,availableLeases,findDuplicate,currentRental,leaseFromRow,updateFromRow,attachLease,linkLease,
+  balanceValue,normalizeCalibration,resolveQuickLease,defaultQuickLease,setDefaultQuickLease,clearDefaultQuickLease,markQuickLeaseUsed,
   markUse,usageRecords,parseImport,analyzeImport,applyImport,migrate
  };
 });

@@ -33,6 +33,8 @@ function copyMissingTree(source, target, fsImpl, copied, skipped) {
   fsImpl.mkdirSync(target, { recursive: true });
   for (const entry of fsImpl.readdirSync(source, { withFileTypes: true })) {
     if (entry.name === MIGRATION_MARKER) continue;
+    if (entry.name.startsWith(DATABASE_NAME + '.writer-lock') ||
+        (entry.name.startsWith(DATABASE_NAME + '.') && entry.name.endsWith('.tmp'))) continue;
     const from = path.join(source, entry.name);
     const to = path.join(target, entry.name);
     if (entry.isSymbolicLink()) {

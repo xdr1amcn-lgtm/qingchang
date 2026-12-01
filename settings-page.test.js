@@ -70,7 +70,27 @@ test('privacy settings includes update discovery, progress and safe restart stat
   });
   assert.match(ready, /data-updater-progress-fill/);
   assert.match(ready, /data-act="update-install" disabled/);
+  assert.match(ready, /data-updater-install-hint/);
+  assert.match(ready, /通常只需几秒至十几秒/);
+  assert.match(ready, /自动重新打开新版/);
+  assert.match(ready, /不要手动双击桌面图标/);
   assert.match(ready, /当前正在录屏/);
+  const installing = S.render(fixture('打手'), {
+    ...context,
+    updaterStatus: {
+      phase: 'installing',
+      currentVersion: '0.15.2',
+      availableVersion: '0.16.0',
+      releasedAt: '2026-11-29',
+      notes: ['修复录制稳定性'],
+      mandatory: true
+    }
+  });
+  assert.match(installing, /data-updater-install-hint/);
+  assert.match(installing, /正在启动更新安装程序/);
+  assert.match(installing, /data-act="update-install" disabled>正在安装/);
+  assert.match(installing, /data-channel="stable" disabled/);
+  assert.match(installing, /data-channel="beta" disabled/);
 });
 
 test('privacy settings exposes diagnostic export actions and a busy state', () => {
@@ -87,12 +107,46 @@ test('privacy settings exposes diagnostic export actions and a busy state', () =
   assert.match(busy, /data-act="open-logs-folder" disabled/);
 });
 
+test('privacy settings exposes telemetry consent and stable/beta update channels', () => {
+  S.setTab('privacy', '打手');
+  const base = fixture('打手');
+  const betaState = {
+    ...base,
+    settings: {
+      ...base.settings,
+      privacy: { anonymousTelemetry: false },
+      updates: { channel: 'beta', betaAccessCode: 'TEST-ONLY' }
+    }
+  };
+  const beta = S.render(betaState, context);
+  assert.match(beta, /匿名使用统计/);
+  assert.match(beta, /绝不上传账本、金额、账号密码、截图或电脑路径，随时可关闭/);
+  assert.match(beta, /id="anonymous-telemetry" type="checkbox"/);
+  assert.doesNotMatch(beta, /id="anonymous-telemetry" type="checkbox" checked/);
+  assert.match(beta, /data-act="save-privacy-settings"/);
+  assert.match(beta, /role="radiogroup" aria-label="更新通道"/);
+  assert.match(beta, /data-channel="stable"/);
+  assert.match(beta, /aria-checked="true"[^>]*data-channel="beta"/);
+  assert.match(beta, /id="beta-access-code" type="password"/);
+  assert.match(beta, /value="TEST-ONLY"/);
+  assert.match(beta, /data-act="update-save-check"/);
+  assert.match(beta, /在轻场交流群公告免费领取当期内测码/);
+  assert.match(beta, /口令换期后仍可随时切回正式稳定版/);
+  assert.ok(beta.indexOf('id="settings-telemetry-title"') < beta.indexOf('id="settings-update-title"'));
+  assert.ok(beta.indexOf('id="settings-update-title"') < beta.indexOf('id="settings-about-title"'));
+
+  const stable = S.render(base, context);
+  assert.match(stable, /接收已验证的正式稳定版本（免口令自动更新）/);
+  assert.doesNotMatch(stable, /id="beta-access-code"/);
+});
+
 test('accounting renders for both roles without a broken active panel', () => {
   S.setTab('accounting', '打手');
   const escort = S.render(fixture('打手'), context);
   assert.match(escort, /data-settings-tab="accounting"/);
   assert.match(escort, /默认计费、比例与单价/);
   assert.match(escort, /只影响后续新记录，不改变历史账目/);
+  assert.match(escort, /name="quick-default-split" value="1"[^>]*checked/);
   S.setTab('accounting', '主播');
   const streamer = S.render(fixture('主播'), context);
   assert.match(streamer, /data-settings-tab="accounting"/);
@@ -125,7 +179,8 @@ test('accounting settings include six-set, split head-armor prices and rental se
         defaultAmmoPriceUnit: 'game',
         defaultSuitBillingMode: 'split',
         defaultRentalSettlementMode: 'whole',
-        defaultCommissionRate: 12.5
+        defaultCommissionRate: 12.5,
+        defaultSplitCount: 2
       }
     }
   };
@@ -139,12 +194,18 @@ test('accounting settings include six-set, split head-armor prices and rental se
   assert.ok(modeOptions.indexOf('value="asset"') < modeOptions.indexOf('value="coin"'));
   assert.ok(modeOptions.indexOf('value="coin"') < modeOptions.indexOf('value="actual"'));
   assert.match(html, /id="quick-default-fill"/);
+  assert.match(html, /aria-label="默认收入归属"/);
+  assert.match(html, /name="quick-default-split" value="2"[^>]*checked/);
+  assert.match(html, /name="quick-default-split" value="2"[^>]*>\s*<span>2人平分/);
   assert.match(html, /六头/);
   assert.match(html, /六甲/);
   assert.match(html, /六头、六甲分开计费/);
   assert.match(html, /<option value="whole"\s+selected>还号统一结<\/option>/);
   assert.match(html, /id="quick-default-commission"[^>]*value="12\.5"/);
   assert.match(html, /默认俱乐部抽成（%）/);
+  assert.match(html, /默认收入归属/);
+  assert.match(html, /name="quick-default-split" value="1"/);
+  assert.match(html, /name="quick-default-split" value="2"[^>]*checked/);
   assert.match(html, /只影响后续新记录，不改变历史账目/);
 });
 

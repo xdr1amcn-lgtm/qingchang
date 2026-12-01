@@ -4,12 +4,14 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const QingchangQuickLedger = require('./quick-ledger');
 const QingchangAccountingLedger = require('./accounting-ledger');
+const QingchangRentalModel = require('./rental-model');
 
 function loadPage() {
   const context = vm.createContext({
     window: {
       QingchangQuickLedger,
       QingchangAccountingLedger,
+      QingchangRentalModel,
       qingchangDomain: require('./domain')
     },
     structuredClone,
@@ -18,6 +20,34 @@ function loadPage() {
   vm.runInContext(fs.readFileSync(require.resolve('./quick-page.js'), 'utf8'), context);
   return context.window.QingchangQuickPage;
 }
+
+test('a calculated ¥20 cash fee and a missing income have distinct footer states', () => {
+  const page = loadPage();
+  const entry = {
+    billingOption: 'coin', rentalMode: 'balance-manual', income: null, commissionRate: 0, otherExpenses: 0,
+    segments: [{ startCashBalance: 100000000, endCashBalance: 96000000, ratioCoinPerYuan: 200000 }]
+  };
+  const state = { rentalLeases: [] };
+  assert.equal(QingchangQuickLedger.entryEstimate(entry), 20);
+  assert.deepEqual(QingchangQuickLedger.rentalFeeIssues(entry, state), []);
+  assert.equal(page.footerState(state, entry).hint, '还差本单收入，可填 0');
+  assert.equal(page.footerState(state, entry).disabled, true);
+  assert.equal(page.footerState(state, {...entry, income: 0}).net, -20);
+  assert.equal(page.footerState(state, {...entry, income: 10, otherExpenses: -1}).hint, '其他支出还没填对，请填 0 或正数');
+  assert.match(page.footerState(state, {...entry, income: 0, rentalMode: 'manual'}).hint, /还差实际租号费/);
+});
+
+test('cash calculation explains only billed items and honors each segment’s suit rule', () => {
+  const page = loadPage();
+  const base = { startCashBalance: 100000000, endCashBalance: 96000000, ratioCoinPerYuan: 200000, itemCashRule: 'asset-only' };
+  const explain = segments => page.manualCalculationText(QingchangQuickLedger.entryBalanceBreakdown({segments}));
+  assert.equal(explain([base]), '哈夫币变化 −400万 → 租号费 ¥20.00');
+  const suit = {...base, suitQty: 1, suitPrice: 4, suitPriceUnit: 'cny', helmetQty: 12};
+  const split = {...suit, suitBillingMode: 'split', helmetQty: 2, helmetPrice: 3, helmetPriceUnit: 'cny',
+    armorQty: 1, armorPrice: 5, armorPriceUnit: 'cny', ammoQty: 3, ammoPrice: 1, ammoPriceUnit: 'cny'};
+  assert.equal(explain([suit, split]), '哈夫币变化 −800万 · 六套 ×1 · 六头 ×2 · 六甲 ×1 · AW 子弹 ×3 → 租号费 ¥58.00');
+  assert.equal(explain([{...suit, itemCashRule: '', suitCashTreatment: 'included'}]), '哈夫币变化 −400万 → 租号费 ¥20.00');
+});
 
 test('four-step guide uses the saved quick-capture shortcuts', () => {
   const page = loadPage();
@@ -208,7 +238,7 @@ test('screenshot workspace uses two shortcut groups, in-app image actions, and k
   assert.doesNotMatch(home, /target="_blank"/);
 
   const modal = page.entryModal(state, entry);
-  assert.ok(modal.indexOf('>这次收入<') < modal.indexOf('>租号费<'));
+  assert.ok(modal.indexOf('>本单收入<') < modal.indexOf('>租号费<'));
   assert.ok(modal.indexOf('>租号费<') < modal.indexOf('>截图与换号明细<'));
   assert.match(modal, /data-act="quick-view-shot"/);
   assert.equal((modal.match(/>查看截图<\/button>/g) || []).length, 4);
@@ -430,11 +460,58 @@ test('new quick entries default to the three-second view with optional sections 
   };
   const html = page.entryModal({ quickEntries: [entry], rentalLeases: [], settings: { quick: {} } }, entry);
   assert.match(html, /id="quick-income"/);
-  assert.match(html, /data-quick-lease/);
+  assert.match(html, /暂未登记租号 · 可直接记账/);
+  assert.doesNotMatch(html, /data-quick-lease/);
   assert.match(html, /data-quick-detail-collapse="expenses" aria-hidden="true"/);
   assert.match(html, /data-quick-detail-collapse="note" aria-hidden="true"/);
   assert.match(html, /data-quick-detail-collapse="details" aria-hidden="true"/);
   assert.match(html, /data-quick-detail-collapse="more" aria-hidden="true"/);
+});
+
+test('three-second quick entry removes repeated guidance and keeps only one compact options entry', () => {
+  const page = loadPage();
+  const lease = {
+    id: 'compact-lease',
+    remark: '验收 A 号',
+    loginAccount: 'compact-account',
+    platform: 'QQ区',
+    region: '华东'
+  };
+  const entry = {
+    id: 'compact-entry',
+    status: 'draft',
+    income: null,
+    rentalMode: 'balance-manual',
+    billingOption: 'coin',
+    fillMethod: 'manual',
+    rentalLeaseId: lease.id,
+    actualRentalFee: null,
+    otherExpenses: 0,
+    note: '',
+    segments: [{
+      id: 'compact-segment',
+      rentalLeaseId: lease.id,
+      startedAt: '2026-12-01T01:00:00.000Z',
+      ratioCoinPerYuan: 200000,
+      startCashBalance: 100000000,
+      startTotal: 300000000
+    }]
+  };
+  const html = page.entryModal({
+    quickEntries: [entry],
+    rentalLeases: [lease],
+    settings: { quick: {} }
+  }, entry);
+  assert.doesNotMatch(html, /确认后才计入净收入|没有收入也请填 0|选择这一单实际采用的计费方式|纯币数字怎么填|截图和手填只是录数方式/);
+  assert.equal((html.match(/class="quick-more-entry(?:\s|")/g) || []).length, 1);
+  assert.match(html, /data-quick-detail="more"[\s\S]*data-quick-detail="expenses"[\s\S]*data-quick-detail="note"[\s\S]*data-quick-detail="details"/);
+  assert.match(html, /quick-rental-section-head[\s\S]*name="quick-fill-method"/);
+  assert.doesNotMatch(html, /class="quick-fill-method"/);
+  assert.doesNotMatch(html, /<span>账号备注<\/span>/);
+  assert.doesNotMatch(html, /删除本次用号/);
+  const manualPanel = html.match(/data-quick-mode-panel="balance-manual"[\s\S]*?data-quick-mode-panel="balance-items"/)?.[0] || '';
+  assert.doesNotMatch(manualPanel, /data-quick-seg-start(?=[\s>])/);
+  assert.doesNotMatch(manualPanel, /data-quick-seg-end(?=[\s>])/);
 });
 
 test('a balance segment created only to open a new quick entry does not expand optional details', () => {
@@ -460,7 +537,7 @@ test('a balance segment created only to open a new quick entry does not expand o
     { autoCreatedSegmentIds: ['auto-created-segment'] }
   );
   assert.match(html, /data-quick-detail-collapse="details" aria-hidden="true"/);
-  assert.match(html, /添加换号段 \/ 补截图/);
+  assert.match(html, /换号 \/ 补截图/);
   assert.doesNotMatch(html, /换号段 \/ 截图 1/);
 });
 
@@ -557,4 +634,277 @@ test('workbench shortcut pills size to their full shortcut without clipping', ()
   assert.match(css, /\.quick-guide-row kbd\{[^}]*width:max-content/);
   assert.match(css, /\.quick-guide-row kbd\{[^}]*padding:3px 10px/);
   assert.match(css, /\.quick-guide-row kbd\{[^}]*white-space:nowrap[^}]*overflow:visible/);
+});
+
+test('quick entry exposes the split control and previews the owner take-home', () => {
+  const page = loadPage();
+  const entry = {
+    id: 'split-preview',
+    status: 'review',
+    income: 100,
+    commissionRate: 10,
+    splitCount: 2,
+    rentalMode: 'manual',
+    actualRentalFee: 20,
+    otherExpenses: 0,
+    segments: []
+  };
+  const html = page.entryModal({ quickEntries: [entry], settings: { quick: {} } }, entry);
+  assert.match(html, /role="radiogroup" aria-label="收入归属"/);
+  assert.match(html, /name="quick-split-count" value="1"/);
+  assert.match(html, /name="quick-split-count" value="2"[^>]*checked/);
+  const incomeRow = html.split('<div class="quick-entry-primary">')[1].split('id="quick-take-home-preview"')[0];
+  assert.match(incomeRow, /id="quick-income"[\s\S]*id="quick-commission-rate"[\s\S]*name="quick-split-count"/);
+  assert.doesNotMatch(html, /data-quick-detail(?:-collapse)?="income"|收入归属与抽成/);
+  assert.match(html, /id="quick-take-home-preview" class="qc-collapse is-open" aria-hidden="false"/);
+  const solo = { ...entry, commissionRate: 0, splitCount: 1 };
+  assert.match(page.entryModal({}, solo), /id="quick-take-home-preview" class="qc-collapse" aria-hidden="true"/);
+  assert.equal(page.quickCommissionText(300, 10, 1), '抽成 ¥30.00 · 抽后本人到手 ¥270.00');
+  assert.equal(page.quickCommissionText(300, 0, 2), '收入 ¥300.00 ÷ 2人 = 本人到手 ¥150.00');
+  assert.match(page.quickCommissionText(300, 101), /请填写 0 到 100/);
+  assert.doesNotMatch(html, /俱乐部抽成 ¥0\.00/);
+  assert.match(html, /抽后 ¥90\.00 ÷ 2人 = 本人到手 ¥45\.00/);
+  const home = page.home({
+    orders: [],
+    rentalLeases: [],
+    rentalSettlements: [],
+    accountingExpenses: [],
+    settings: { goal: 0, quick: {}, shortcuts: {} },
+    quickEntries: [{
+      ...entry,
+      status: 'confirmed',
+      confirmedAt: '2026-11-30T09:00:00.000Z',
+      accountingDate: '2026-11-30'
+    }]
+  }, { todayKey: '2026-11-30' });
+  assert.match(home, /2人平分 · 本人到手 ¥45\.00/);
+});
+
+test('manual coin entry only asks for cash and keeps item extras collapsed', () => {
+  const page = loadPage();
+  const segment = {
+    id: 'manual-cash-segment',
+    rentalLeaseId: 'lease-cash',
+    startedAt: '2026-11-30T01:00:00.000Z',
+    ratioCoinPerYuan: 500000,
+    startCashBalance: 100000000
+  };
+  const entry = {
+    id: 'manual-cash-entry',
+    status: 'draft',
+    income: null,
+    rentalMode: 'balance-manual',
+    billingOption: 'coin',
+    fillMethod: 'manual',
+    rentalLeaseId: 'lease-cash',
+    actualRentalFee: null,
+    otherExpenses: 0,
+    segments: [segment]
+  };
+  const html = page.entryModal({
+    quickEntries: [entry],
+    rentalLeases: [{
+      id: 'lease-cash',
+      loginAccount: 'cash-account',
+      platform: 'QQ区',
+      region: '华东'
+    }],
+    settings: { quick: {} }
+  }, entry);
+  const panel = html.match(/data-quick-mode-panel="balance-manual"[\s\S]*?data-quick-mode-panel="balance-items"/)?.[0] || '';
+  assert.match(panel, /data-quick-seg-start-cash/);
+  assert.match(panel, /data-quick-seg-end-cash/);
+  assert.doesNotMatch(panel, /data-quick-seg-start-total/);
+  assert.match(panel, /六套 \/ AW 子弹（按需填写）/);
+  assert.match(panel, /data-quick-detail-collapse="extras" aria-hidden="true"/);
+  assert.doesNotMatch(panel, /没有请填 0/);
+});
+
+test('manual balance inputs stay visible beside an actual-fee override and use player-friendly examples', () => {
+  const page = loadPage();
+  const segment = {
+    id: 'manual-override-segment',
+    rentalLeaseId: 'lease-override',
+    ratioCoinPerYuan: 200000,
+    startCashBalance: 100000000,
+    endCashBalance: 80000000
+  };
+  const entry = {
+    id: 'manual-override-entry',
+    status: 'review',
+    income: 300,
+    rentalMode: 'balance-manual',
+    billingOption: 'coin',
+    fillMethod: 'manual',
+    rentalLeaseId: 'lease-override',
+    actualRentalFee: 268.9998,
+    otherExpenses: 0,
+    segments: [segment]
+  };
+  const html = page.entryModal({
+    quickEntries: [entry],
+    rentalLeases: [{
+      id: 'lease-override',
+      remark: '验收A号',
+      loginAccount: 'lease-account',
+      platform: 'QQ区',
+      region: 'Q区',
+      defaultCoinPerYuan: 200000
+    }],
+    settings: { quick: {} }
+  }, entry);
+  assert.match(html, /当前按实付金额 <b>¥269\.00<\/b> 计费/);
+  assert.match(html, /data-act="quick-clear-override">改回按余额自动算/);
+  assert.match(html, /data-quick-manual-list/);
+  assert.match(html, /data-quick-seg-start-cash/);
+  assert.match(html, /data-quick-seg-end-cash/);
+  assert.match(html, /placeholder="例如 1亿 或 8000万"/);
+  assert.doesNotMatch(html, /例如 317,814,999 或 317\.8M/);
+  assert.match(html, /验收A号 · QQ区 · 还号统一结|验收A号 · QQ区 · 按单结/);
+  assert.doesNotMatch(html, /QQ区 \/ Q区|未填平台|未填区服/);
+});
+
+test('manual total asset entry does not render item or bullet fields inside its active panel', () => {
+  const page = loadPage();
+  const segment = {
+    id: 'manual-asset-segment',
+    rentalLeaseId: 'lease-asset',
+    startedAt: '2026-11-30T01:00:00.000Z',
+    ratioCoinPerYuan: 500000,
+    startTotal: 300000000
+  };
+  const entry = {
+    id: 'manual-asset-entry',
+    status: 'draft',
+    income: null,
+    rentalMode: 'asset',
+    billingOption: 'asset',
+    fillMethod: 'manual',
+    rentalLeaseId: 'lease-asset',
+    actualRentalFee: null,
+    otherExpenses: 0,
+    segments: [segment]
+  };
+  const html = page.entryModal({
+    quickEntries: [entry],
+    rentalLeases: [{
+      id: 'lease-asset',
+      loginAccount: 'asset-account',
+      platform: 'QQ区',
+      region: '华东'
+    }],
+    settings: { quick: {} }
+  }, entry);
+  const panel = html.match(/data-quick-mode-panel="asset"[\s\S]*?data-quick-mode-panel="cash-items"/)?.[0] || '';
+  assert.match(panel, /data-quick-amount-input="startAsset"/);
+  assert.match(panel, /data-quick-amount-input="endAsset"/);
+  assert.doesNotMatch(panel, /data-quick-item|六套费用|AW子弹费用/);
+});
+
+test('workbench shows a compact in-progress card only when a start balance is waiting for the end balance', () => {
+  const page = loadPage();
+  const lease = {
+    id: 'lease-running',
+    loginAccount: 'running-account',
+    remark: '陪玩 A 号',
+    platform: 'QQ区',
+    region: '华东'
+  };
+  const running = {
+    id: 'running-entry',
+    status: 'draft',
+    createdAt: '2026-11-30T01:00:00.000Z',
+    updatedAt: '2026-11-30T01:00:00.000Z',
+    income: null,
+    rentalMode: 'balance-manual',
+    rentalLeaseId: lease.id,
+    segments: [{
+      id: 'running-segment',
+      rentalLeaseId: lease.id,
+      startedAt: '2026-11-30T01:00:00.000Z',
+      startCashBalance: 80000000,
+      startTotal: 300000000
+    }]
+  };
+  const state = {
+    quickEntries: [running],
+    rentalLeases: [lease],
+    rentalSettlements: [],
+    accountingExpenses: [],
+    orders: [],
+    settings: { goal: 0, quick: {}, shortcuts: {} }
+  };
+  const html = page.home(state, { todayKey: '2026-11-30' });
+  assert.match(html, /data-quick-progress-card="running-entry"/);
+  assert.match(html, /开始哈夫币/);
+  assert.match(html, /<span class="quick-progress-mode">按纯币算 · 手填<\/span>/);
+  assert.match(html, /8,000 万/);
+  assert.match(html, /收工结账/);
+  assert.match(html, /放弃/);
+  assert.equal((html.match(/data-quick-progress-card="running-entry"/g) || []).length, 1);
+  assert.doesNotMatch(html, /data-quick-current/);
+  assert.doesNotMatch(html, />本次记录</);
+  assert.doesNotMatch(html, /data-quick-pending-link/);
+  assert.doesNotMatch(html, /3 亿|总资产 3亿/);
+});
+
+test('rental linkage styles use Apple motion tokens and reduced-motion fallbacks', () => {
+  const css = fs.readFileSync(require.resolve('./quick-page.css'), 'utf8');
+  assert.match(css, /\.quick-progress-card\{[\s\S]*var\(--ease-apple/);
+  assert.match(css, /@media\(prefers-reduced-motion:reduce\)\{[\s\S]*\.quick-progress-card/);
+  assert.match(css, /\.quick-progress-main(?:,[^{]+)?\{font-variant-numeric:tabular-nums/);
+});
+
+test('manual total-asset mode computes asset fee and wording instead of pure-coin breakdown', () => {
+  const page = loadPage();
+  const lease = {
+    id: 'lease-asset-manual',
+    loginAccount: 'asset-account',
+    remark: '验收A号',
+    platform: 'QQ区',
+    region: 'Q区',
+    defaultCoinPerYuan: 200000
+  };
+  const completeEntry = {
+    id: 'asset-manual-entry',
+    status: 'draft',
+    income: 300,
+    rentalMode: 'asset',
+    fillMethod: 'manual',
+    rentalLeaseId: lease.id,
+    segments: [{
+      id: 'asset-seg-1',
+      rentalLeaseId: lease.id,
+      accountLabel: '验收A号',
+      startTotal: 300000000,
+      endTotal: 280000000,
+      ratioCoinPerYuan: 200000
+    }]
+  };
+  const state = {
+    quickEntries: [],
+    rentalLeases: [lease],
+    rentalSettlements: [],
+    accountingExpenses: [],
+    orders: [],
+    settings: { goal: 0, quick: { defaultCoinPerYuan: 200000 }, shortcuts: {} }
+  };
+  const completeHtml = page.entryModal(state, completeEntry, { isNew: true });
+  const assetPanelSlice = completeHtml.slice(
+    completeHtml.indexOf('data-quick-mode-panel="asset"'),
+    completeHtml.indexOf('data-quick-mode-panel="cash-items"')
+  );
+  assert.match(assetPanelSlice, /id="quick-manual-total">¥100\.00</);
+  assert.match(assetPanelSlice, /总资产变化 −2000万 → 租号费 ¥100\.00/);
+  assert.doesNotMatch(assetPanelSlice, /还差开始总资产/);
+  assert.doesNotMatch(assetPanelSlice, /填好开始、结束哈夫币和收入后/);
+
+  const incompleteEntry = {
+    ...completeEntry,
+    segments: [{ ...completeEntry.segments[0], endTotal: null }]
+  };
+  const incompleteCalc = page.assetManualCalculation(incompleteEntry);
+  assert.equal(incompleteCalc.complete, false);
+  assert.equal(incompleteCalc.statusText, '还差结束总资产');
+  assert.match(incompleteCalc.text, /开始、结束总资产/);
 });

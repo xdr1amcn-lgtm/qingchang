@@ -45,9 +45,150 @@ test('quick ledger migration preserves old data and leaves new shortcuts unset',
   assert.deepEqual(state.quickEntries, []);
   assert.equal(state.settings.quick.defaultBillingMode, '');
   assert.equal(state.settings.quick.defaultBillingOption, 'unset');
+  assert.equal(state.settings.quick.defaultSplitCount, 1);
   assert.deepEqual(state.settings.shortcuts, {});
   assert.equal(state.settings.quick.shortcutSound, true);
   assert.equal(Q.migrate(state), false);
+});
+
+test('new quick entries inherit the default split and count only the owner take-home', () => {
+  const state = {
+    ...baseState(),
+    settings: { ...baseState().settings, quick: { ...baseState().settings.quick, defaultSplitCount: 2 } }
+  };
+  const started = Q.startSegment(state, capture(100000000), { now: '2026-11-30T08:00:00.000Z', idFactory: () => 'split-segment' });
+  assert.equal(started.entry.splitCount, 2);
+
+  const saved = Q.saveEntry(started.state, started.entry.id, {
+    income: 100,
+    commissionRate: 10,
+    splitCount: 2,
+    rentalMode: 'manual',
+    actualRentalFee: 20,
+    otherExpenses: 0,
+    segments: []
+  }, { confirm: true, now: '2026-11-30T09:00:00.000Z' });
+  assert.equal(saved.entry.splitCount, 2);
+  assert.equal(Q.entryNet(saved.entry), 25);
+  assert.equal(Q.summary(saved.state, '2026-11-30').todayNet, 25);
+});
+
+test('legacy quick entries without split data remain fully owned records', () => {
+  const state = {
+    ...baseState(),
+    quickEntries: [{
+      id: 'legacy-quick',
+      status: 'confirmed',
+      income: 100.125,
+      commissionRate: 0,
+      rentalMode: 'none',
+      otherExpenses: 0,
+      accountingDate: '2026-11-30',
+      confirmedAt: '2026-11-30T09:00:00.000Z',
+      segments: []
+    }]
+  };
+  Q.migrate(state);
+  assert.equal(state.quickEntries[0].splitCount, 1);
+  assert.equal(Q.entryNet(state.quickEntries[0]), 100.125);
+  assert.equal(Q.summary(state, '2026-11-30').todayNet, 100.125);
+});
+
+test('manual coin entry confirms without a total-asset value and treats blank gear as zero', () => {
+  let state = baseState();
+  let entry = Q.ensureManualSegment(Q.emptyEntry('2026-11-30T08:00:00.000Z', () => 'manual-cash-entry'), state.settings, {
+    mode: 'balance-manual',
+    now: '2026-11-30T08:00:00.000Z',
+    idFactory: () => 'manual-cash-segment'
+  });
+  entry.rentalMode = 'balance-manual';
+  entry.billingOption = 'coin';
+  entry.fillMethod = 'manual';
+  entry.segments[0].startCashBalance = 100000000;
+  entry.segments[0].startCashManual = 100000000;
+  entry.segments[0].endCashBalance = 80000000;
+  entry.segments[0].endCashManual = 80000000;
+  entry.segments[0].endedAt = '2026-11-30T09:00:00.000Z';
+  entry.income = 100;
+  const saved = Q.saveEntry(state, entry.id, {
+    income: 100,
+    rentalMode: 'balance-manual',
+    billingOption: 'coin',
+    fillMethod: 'manual',
+    actualRentalFee: null,
+    otherExpenses: 0,
+    segments: entry.segments
+  }, { confirm: true, now: '2026-11-30T09:10:00.000Z' });
+  assert.equal(saved.entry.status, 'confirmed');
+  assert.equal(saved.entry.segments[0].startTotal, null);
+  const breakdown = Q.balanceBreakdown(saved.entry.segments[0]);
+  assert.equal(breakdown.suit.qty, 0);
+  assert.equal(breakdown.ammo.qty, 0);
+  assert.ok(saved.entry.net < 100);
+});
+
+test('manual total-asset entry confirms from typed balances without screenshots', () => {
+  const state = baseState();
+  let entry = Q.ensureManualSegment(Q.emptyEntry('2026-11-30T08:00:00.000Z', () => 'manual-asset-entry'), state.settings, {
+    mode: 'asset',
+    now: '2026-11-30T08:00:00.000Z',
+    idFactory: () => 'manual-asset-segment'
+  });
+  entry.rentalMode = 'asset';
+  entry.billingOption = 'asset';
+  entry.fillMethod = 'manual';
+  entry.segments[0].startTotal = 300000000;
+  entry.segments[0].startTotalManual = 300000000;
+  entry.segments[0].endTotal = 280000000;
+  entry.segments[0].endTotalManual = 280000000;
+  entry.segments[0].endedAt = '2026-11-30T09:00:00.000Z';
+  const saved = Q.saveEntry(state, entry.id, {
+    income: 100,
+    rentalMode: 'asset',
+    billingOption: 'asset',
+    fillMethod: 'manual',
+    actualRentalFee: null,
+    otherExpenses: 0,
+    segments: entry.segments
+  }, { confirm: true, now: '2026-11-30T09:10:00.000Z' });
+  assert.equal(saved.entry.status, 'confirmed');
+  assert.equal(Boolean(saved.entry.segments[0].startShot), false);
+  assert.equal(Boolean(saved.entry.segments[0].endShot), false);
+  assert.ok(saved.entry.net < 100);
+});
+
+test('single primary action switches from save-for-later to confirm when the end balance arrives', () => {
+  const state = baseState();
+  const entry = Q.ensureManualSegment(Q.emptyEntry('2026-11-30T08:00:00.000Z', () => 'primary-action-entry'), state.settings, {
+    mode: 'balance-manual',
+    now: '2026-11-30T08:00:00.000Z',
+    idFactory: () => 'primary-action-segment'
+  });
+  entry.rentalMode = 'balance-manual';
+  entry.income = 0;
+  entry.segments[0].startCashBalance = 100000000;
+  assert.equal(Q.primaryActionForEntry(entry), 'save-draft');
+  const draft = Q.saveEntry(state, entry.id, {
+    income: 0,
+    rentalMode: 'balance-manual',
+    segments: entry.segments
+  }, { confirm: false, now: '2026-11-30T08:10:00.000Z' });
+  assert.notEqual(draft.entry.status, 'confirmed');
+  const ready = {
+    ...draft.entry,
+    segments: [{
+      ...draft.entry.segments[0],
+      endCashBalance: 80000000,
+      endedAt: '2026-11-30T09:00:00.000Z'
+    }]
+  };
+  assert.equal(Q.primaryActionForEntry(ready), 'confirm');
+  const confirmed = Q.saveEntry(draft.state, draft.entry.id, {
+    income: 0,
+    rentalMode: 'balance-manual',
+    segments: ready.segments
+  }, { confirm: true, now: '2026-11-30T09:10:00.000Z' });
+  assert.equal(confirmed.entry.status, 'confirmed');
 });
 
 test('total asset OCR reads the 总资产 value and ignores 赚损比 and 收藏室', () => {
@@ -264,6 +405,29 @@ test('manual quick entry supports positive and negative net income', () => {
     segments: []
   }, { confirm: true, now: '2026-11-16T09:10:00.000Z' });
   assert.equal(saved.entry.net, -50);
+});
+
+test('clearFeeOverride keeps the calculated segment data and removes only the stale actual fee', () => {
+  const entry = Q.normalizeEntry({
+    id: 'clear-override',
+    status: 'review',
+    income: 300,
+    rentalMode: 'balance-manual',
+    billingOption: 'coin',
+    actualRentalFee: 268.9998,
+    segments: [{
+      id: 'clear-segment',
+      ratioCoinPerYuan: 200000,
+      startCashBalance: 100000000,
+      endCashBalance: 80000000
+    }]
+  });
+  const cleared = Q.clearFeeOverride(entry);
+  assert.equal(entry.actualRentalFee, 268.9998);
+  assert.equal(cleared.actualRentalFee, null);
+  assert.equal(cleared.segments[0].startCashBalance, 100000000);
+  assert.equal(cleared.segments[0].endCashBalance, 80000000);
+  assert.equal(cleared.rentalMode, 'balance-manual');
 });
 
 test('saving a brand-new draft keeps the id supplied by the UI', () => {

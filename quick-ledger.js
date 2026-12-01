@@ -42,6 +42,7 @@
       defaultBillingOption: 'unset',
       defaultFillMethod: 'manual',
       defaultCommissionRate: 0,
+      defaultSplitCount: 1,
       shortcutSound: true,
       defaultSuitPrice: null,
       defaultSuitPriceUnit: '',
@@ -82,8 +83,9 @@
     return 'unset';
   }
 
-  function fillMethodForMode(mode) {
-    return mode === 'balance-manual' || mode === 'manual' ? 'manual' : 'screenshot';
+  function fillMethodForMode(mode, preferredMethod = '') {
+    if (mode === 'balance-manual' || mode === 'manual' || preferredMethod === 'manual') return 'manual';
+    return 'screenshot';
   }
 
   function modeForBilling(option, fillMethod = 'manual') {
@@ -122,6 +124,7 @@
       accountingDate: '',
       income: null,
       commissionRate: 0,
+      splitCount: 1,
       rentalMode: 'none',
       billingOption: 'unset',
       fillMethod: 'manual',
@@ -330,7 +333,7 @@
     return normalizeSegment({
       id: idFactory(),
       startedAt: now,
-      endedAt: options.endedAt === undefined ? now : options.endedAt,
+      endedAt: options.endedAt === undefined ? '' : options.endedAt,
       ratioCoinPerYuan: ratio > 0 ? ratio : null,
       itemCashRule: 'asset-only',
       suitCashTreatment: '',
@@ -354,6 +357,51 @@
     return next;
   }
 
+  function ensureManualSegment(entry, settings = {}, options = {}) {
+    const next = clone(entry);
+    next.segments = Array.isArray(next.segments) ? next.segments : [];
+    if (next.segments.length) return next;
+    const mode = options.mode || next.rentalMode;
+    if (!['asset', 'balance-items', 'balance-manual'].includes(mode)) return next;
+    const now = options.now || new Date().toISOString();
+    const idFactory = options.idFactory || makeId;
+    const segment = newBalanceManualSegment(settings, { now, idFactory, endedAt: '' });
+    if (mode === 'asset') {
+      segment.itemCashRule = '';
+      segment.suitCashTreatment = '';
+      segment.ammoCashTreatment = '';
+    }
+    next.segments.push(segment);
+    return next;
+  }
+
+  function entryBalanceValue(entry, side = 'start') {
+    const mode = entry?.rentalMode;
+    if (!['asset', ...BALANCE_MODES].includes(mode)) return null;
+    const segments = entry?.segments || [];
+    if (!segments.length) return null;
+    if (side === 'start') {
+      return mode === 'asset'
+        ? nonNegative(segments[0]?.startTotal)
+        : nonNegative(segments[0]?.startCashBalance);
+    }
+    return mode === 'asset'
+      ? nonNegative(segments[segments.length - 1]?.endTotal)
+      : nonNegative(segments[segments.length - 1]?.endCashBalance);
+  }
+
+  function primaryActionForEntry(entry, state) {
+    const mode = entry?.rentalMode;
+    if (!['asset', ...BALANCE_MODES].includes(mode)) return 'confirm';
+    const start = entryBalanceValue(entry, 'start');
+    const end = entryBalanceValue(entry, 'end');
+    if (start == null || end != null) return 'confirm';
+    // A deferred final segment may have no closing balance even when this bill is ready.
+    if (state && entry.income != null && quickRentalBooking(state, entry).parts.at(-1)?.settledMode === 'whole'
+      && rentalFeeIssues(entry, state).length === 0) return 'confirm';
+    return 'save-draft';
+  }
+
   function normalizeEntry(entry, now = new Date().toISOString(), idFactory = makeId) {
     const next = entry && typeof entry === 'object' ? entry : {};
     const normalized = {
@@ -368,6 +416,7 @@
       commissionRate: nonNegative(next.commissionRate) == null
         ? 0
         : Math.min(100, Math.round(nonNegative(next.commissionRate) * 10) / 10),
+      splitCount: domain.normalizeSplitCount(next.splitCount),
       rentalMode: VALID_MODES.includes(next.rentalMode) ? next.rentalMode : 'none',
       billingOption: BILLING_OPTIONS.includes(next.billingOption)
         ? next.billingOption
@@ -380,6 +429,8 @@
       otherExpenses: nonNegative(next.otherExpenses) ?? 0,
       note: String(next.note || '').slice(0, 500),
       segments: Array.isArray(next.segments) ? next.segments.map(segment => normalizeSegment(segment, now, idFactory)) : [],
+      ...(next.rentalBooking?.parts && Array.isArray(next.rentalBooking.parts) ? { rentalBooking: clone(next.rentalBooking) } : {}),
+      ...(next.incomeAllocations ? { incomeAllocations: clone(next.incomeAllocations) } : {}),
       net: finiteNumber(next.net),
       orderId: String(next.orderId || ''),
       billingRuleVersion: [1, 2].includes(Number(next.billingRuleVersion))
@@ -449,6 +500,11 @@
       changed = true;
     } else if (quick.defaultCommissionRate !== defaultCommissionRate) {
       quick.defaultCommissionRate = defaultCommissionRate;
+      changed = true;
+    }
+    const defaultSplitCount = domain.normalizeSplitCount(quick.defaultSplitCount);
+    if (quick.defaultSplitCount !== defaultSplitCount) {
+      quick.defaultSplitCount = defaultSplitCount;
       changed = true;
     }
     for (const key of ['defaultSuitPrice', 'defaultHelmetPrice', 'defaultArmorPrice', 'defaultAmmoPrice']) {
@@ -1094,7 +1150,9 @@
 
   function itemBalancePart(segment, prefix) {
     const meta = ITEM_LABELS[prefix];
-    const qty = nonNegative(segment?.[prefix + 'Qty']);
+    const rawQty = nonNegative(segment?.[prefix + 'Qty']);
+    const qty = rawQty ?? 0;
+    const qtyFilled = rawQty != null;
     const price = nonNegative(segment?.[prefix + 'Price']);
     const unit = normalizePriceUnit(segment?.[prefix + 'PriceUnit']);
     const assetOnly = segment?.itemCashRule === 'asset-only';
@@ -1107,9 +1165,7 @@
     let complete = false;
     let included = false;
     let manual = false;
-    if (qty == null) {
-      issues.push(`请填写${meta.name}消耗（${meta.unit}）；没有请填 0`);
-    } else if (qty === 0) {
+    if (!qtyFilled || qty === 0) {
       complete = true;
       fee = 0;
     } else if (!treatment) {
@@ -1145,6 +1201,7 @@
       name: meta.name,
       unit: meta.unit,
       qty,
+      qtyFilled,
       qtyFilled: qty != null,
       price,
       priceUnit: unit,
@@ -1316,11 +1373,9 @@
     const issues = [];
     if (!segment) return ['这笔还没有账号段，请补截图或直接填写实际租号费'];
     if (mode === 'balance-manual') {
-      if (segment.startTotal == null) issues.push('还差开始总资产');
-      if (segment.endTotal == null) issues.push('还差结束总资产');
       const breakdown = balanceBreakdown(segment);
       issues.push(...breakdown.issues);
-      return [...new Set(issues)];
+      return [...new Set(issues.filter(issue => !/总资产/.test(issue)))];
     }
     if (mode === 'balance-items') {
       for (const kind of SHOT_KINDS) {
@@ -1459,11 +1514,46 @@
     return entryEstimate(entry);
   }
 
+  function quickRentalBooking(state, entry, legacy = false) {
+    const segments = entry.segments?.length ? entry.segments : [null];
+    const parts = segments.map(segment => ({
+      leaseId: segment?.rentalLeaseId || entry.rentalLeaseId || '',
+      amount: entry.rentalMode === 'none' ? 0 : entry.rentalMode === 'manual' && entry.actualRentalFee == null ? null : estimateSegment(segment, estimateMode(entry))
+    }));
+    // A quick settlement opened from a detailed order must keep that order's
+    // segment weights, including equipment charges not present in its quick form.
+    const linkedOrder = entry.orderId && state?.orders?.find(order => order.id === entry.orderId);
+    if (linkedOrder && entry.rentalMode === 'manual') {
+      const orderParts = domain.orderRentalBooking(state, linkedOrder).parts;
+      for (const [index, segment] of segments.entries()) {
+        const sourceIndex = (linkedOrder.segments || []).findIndex(item => item.id === segment?.id);
+        if (sourceIndex >= 0 && orderParts[sourceIndex]?.leaseId === parts[index].leaseId) {
+          parts[index].amount = orderParts[sourceIndex].amount;
+        }
+      }
+    }
+    const actual = entry.rentalMode === 'none' ? null : nonNegative(entry.actualRentalFee);
+    const booking = domain.rentalBooking(state, entry, parts, actual, legacy ? 'quick' : '');
+    if (legacy && entry.rentalLeaseId && state.rentalLeases?.some(lease =>
+      lease.id === entry.rentalLeaseId && lease.settlementMode === 'whole')) {
+      booking.bookedCost = 0;
+      for (const part of booking.parts) part.bookedCost = 0;
+    }
+    return booking;
+  }
+
+  function clearFeeOverride(entry) {
+    if (!entry) return entry;
+    const next = clone(entry);
+    next.actualRentalFee = null;
+    return next;
+  }
+
   function entryNet(entry) {
     if (!entry || entry.income == null) return null;
-    const fee = entryRentalFee(entry);
+    const fee = entry.status === 'confirmed' && entry.rentalBooking ? entry.rentalBooking.bookedCost : entryRentalFee(entry);
     if (fee == null) return null;
-    return domain.commissionBreakdown(entry.income, entry.commissionRate, fee, entry.otherExpenses).net;
+    return domain.commissionBreakdown(entry.income, entry.commissionRate, fee, entry.otherExpenses, entry.splitCount).net;
   }
 
   function setItemCashRule(entry, rule) {
@@ -1473,11 +1563,14 @@
     return next;
   }
 
-  function entryIssues(entry) {
+  function rentalFeeIssues(entry, state) {
     const issues = [];
     if (!entry.billingOption || entry.billingOption === 'unset') issues.push('请选择这次号钱怎么算');
-    if (entry.income == null) issues.push('还差这次收入；没有收入也请填 0');
-    if (entry.otherExpenses == null) issues.push('其他支出没填对，请填 0 或正数');
+    if (state) {
+      const { parts } = quickRentalBooking(state, entry);
+      if (parts.length && parts.every(part => part.settledMode === 'whole')) return issues;
+      entry = { ...entry, segments: (entry.segments || []).filter((_, index) => parts[index]?.settledMode !== 'whole') };
+    }
     if (entry.rentalMode === 'manual' && entry.actualRentalFee == null) issues.push('还差实际租号费；没有就填 0');
     if (entry.rentalMode === 'asset' && entry.actualRentalFee == null) {
       if (!entry.segments.length) issues.push('这笔还没有截图。请补开始和结束截图，或直接填写实际租号费');
@@ -1508,6 +1601,13 @@
       }
     }
     return [...new Set(issues)];
+  }
+
+  function entryIssues(entry, state) {
+    const issues = rentalFeeIssues(entry, state);
+    if (entry.income == null) issues.push('还差这次收入；没有收入也请填 0');
+    if (entry.otherExpenses == null || entry.otherExpenses < 0) issues.push('其他支出没填对，请填 0 或正数');
+    return issues;
   }
 
   function touch(entry, now) {
@@ -1618,6 +1718,7 @@
       entry.rentalMode = modeForBilling(entry.billingOption, entry.fillMethod)
         || (VALID_MODES.includes(quick.defaultBillingMode) ? quick.defaultBillingMode : '');
       entry.commissionRate = domain.normalizeCommissionRate(quick.defaultCommissionRate) ?? 0;
+      entry.splitCount = domain.normalizeSplitCount(quick.defaultSplitCount);
       next.quickEntries.unshift(entry);
     }
     const quick = next.settings?.quick || defaultQuickSettings();
@@ -1817,6 +1918,11 @@
       entry = emptyEntry(now, () => String(entryId || idFactory()));
       next.quickEntries.unshift(entry);
     }
+    if (!entry.orderId && input.orderId && next.orders?.some(order => order.id === input.orderId)) {
+      entry.orderId = input.orderId;
+      const order = next.orders.find(order => order.id === input.orderId);
+      if (order.rentalBooking) entry.rentalBooking = clone(order.rentalBooking);
+    }
     const wasConfirmed = entry.status === 'confirmed';
     if (wasConfirmed && !options.confirm) throw new Error('已确认记录不能存为草稿；请直接保存修改。');
     const previousConfirmedAt = entry.confirmedAt || '';
@@ -1824,6 +1930,7 @@
     entry.income = input.income === '' || input.income == null ? null : nonNegative(input.income);
     entry.commissionRate = domain.normalizeCommissionRate(input.commissionRate);
     if (entry.commissionRate == null) throw new Error('俱乐部抽成应为 0 到 100，最多保留 1 位小数');
+    entry.splitCount = domain.normalizeSplitCount(input.splitCount ?? entry.splitCount);
     entry.rentalMode = VALID_MODES.includes(input.rentalMode) ? input.rentalMode : entry.rentalMode;
     entry.billingOption = BILLING_OPTIONS.includes(input.billingOption)
       ? input.billingOption
@@ -1848,7 +1955,7 @@
     }
     entry.updatedAt = now;
     if (options.confirm) {
-      const issues = entryIssues(entry);
+      const issues = entryIssues(entry, next);
       if (issues.length) throw new Error(issues[0]);
       if (wasConfirmed) {
         entry.confirmedAt = previousConfirmedAt || now;
@@ -1859,7 +1966,8 @@
         entry.accountingDate = requestedDate || dayKey(now);
       }
       entry.status = 'confirmed';
-      entry.net = entryNet(entry);
+      entry.rentalBooking = quickRentalBooking(next, entry);
+      entry.net = domain.commissionBreakdown(entry.income, entry.commissionRate, entry.rentalBooking.bookedCost, entry.otherExpenses, entry.splitCount).net;
       if (next.quickActiveSegment?.entryId === entry.id) delete next.quickActiveSegment;
     } else {
       entry.status = entry.segments.some(segment => segment.endedAt) ? 'review' : 'draft';
@@ -2029,7 +2137,7 @@
     const confirmed = (state.quickEntries || []).filter(entry => entry.status === 'confirmed');
     const todayNet = confirmed
       .filter(entry => (entry.accountingDate || dayKey(entry.confirmedAt || entry.updatedAt)) === todayKey)
-      .reduce((sum, entry) => sum + (entry.net || 0), 0);
+      .reduce((sum, entry) => sum + (entry.net ?? entryNet(entry) ?? 0), 0);
     const drafts = (state.quickEntries || []).filter(entry => entry.status !== 'confirmed');
     const pendingSegments = drafts.reduce((sum, entry) => sum + entry.segments.filter(segment => segmentPending(segment, entry.rentalMode)).length, 0);
     return {
@@ -2062,6 +2170,9 @@
     normalizeSegment,
     newBalanceManualSegment,
     ensureBalanceManualSegment,
+    ensureManualSegment,
+    entryBalanceValue,
+    primaryActionForEntry,
     normalizeOcr,
     migrate,
     parseTotalAsset,
@@ -2082,9 +2193,12 @@
     estimateSegment,
     entryEstimate,
     entryRentalFee,
+    quickRentalBooking,
+    clearFeeOverride,
     entryNet,
     setItemCashRule,
     entryIssues,
+    rentalFeeIssues,
     openSegment,
     hasCashStart,
     resolveCashTarget,

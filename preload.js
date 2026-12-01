@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('qingchang', {
   saveTitle: dataUrl=>ipcRenderer.invoke('qingchang:title-save',dataUrl),
@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld('qingchang', {
   downloadUpdate:()=>ipcRenderer.invoke('qingchang:updater-download'),
   cancelUpdate:()=>ipcRenderer.invoke('qingchang:updater-cancel'),
   installUpdate:()=>ipcRenderer.invoke('qingchang:updater-install'),
+  trackTelemetry:event=>ipcRenderer.invoke('qingchang:telemetry-track',event),
   onUpdaterStatus:callback=>{const listener=(_event,value)=>callback(value);ipcRenderer.on('updater:status',listener);return ()=>ipcRenderer.removeListener('updater:status',listener);},
   onUpdaterPrepareInstall:callback=>{const listener=(_event,value)=>callback(value);ipcRenderer.on('updater:prepare-install',listener);return ()=>ipcRenderer.removeListener('updater:prepare-install',listener);},
   updaterInstallReady:(requestId,ok,message)=>ipcRenderer.send('qingchang:updater-install-ready',requestId,ok===true,String(message||'')),
@@ -76,6 +77,18 @@ contextBridge.exposeInMainWorld('qingchang', {
   recoverRecording:id=>ipcRenderer.invoke('qingchang:recording-recover',id),
   cancelRecordingDiskConfirm:()=>ipcRenderer.invoke('qingchang:recording-cancel-disk'),
   onRecordingUpdate:callback=>{const listener=(_event,value)=>callback(value);ipcRenderer.on('recording:update',listener);return ()=>ipcRenderer.removeListener('recording:update',listener);},
+  highlightCutStatus:()=>ipcRenderer.invoke('qingchang:highlight-cut-status'),
+  chooseHighlightFiles:()=>ipcRenderer.invoke('qingchang:highlight-cut-choose-files'),
+  scanHighlightFiles:files=>ipcRenderer.invoke('qingchang:highlight-cut-scan',files),
+  scanHighlightRecording:id=>ipcRenderer.invoke('qingchang:highlight-cut-scan-recording',id),
+  cancelHighlightCut:()=>ipcRenderer.invoke('qingchang:highlight-cut-cancel'),
+  restoreHighlightCut:id=>ipcRenderer.invoke('qingchang:highlight-cut-restore',id),
+  syncHighlightCut:segments=>ipcRenderer.invoke('qingchang:highlight-cut-sync',segments),
+  chooseHighlightOutput:()=>ipcRenderer.invoke('qingchang:highlight-cut-choose-output'),
+  exportHighlightCut:options=>ipcRenderer.invoke('qingchang:highlight-cut-export',options),
+  openHighlightOutput:()=>ipcRenderer.invoke('qingchang:highlight-cut-open-output'),
+  highlightFilePath:file=>webUtils.getPathForFile(file),
+  onHighlightCutUpdate:callback=>{const listener=(_event,value)=>callback(value);ipcRenderer.on('highlight-cut:update',listener);return ()=>ipcRenderer.removeListener('highlight-cut:update',listener);},
   quickFeedback: input => ipcRenderer.invoke('qingchang:quick-feedback', input),
   logRendererError: input => ipcRenderer.invoke('qingchang:log-error', input),
   exportDiagnosticLogs: () => ipcRenderer.invoke('qingchang:export-diagnostic-logs'),
@@ -120,6 +133,26 @@ contextBridge.exposeInMainWorld('qingchang', {
   ocrCash: (imageBase64) => ipcRenderer.invoke('qingchang:ocr-cash', imageBase64),
   systemInfo: () => ipcRenderer.invoke('qingchang:system-info'),
   optimizationInfo: () => ipcRenderer.invoke('qingchang:optimization-info'),
+  pcCheckup: () => ipcRenderer.invoke('qingchang:pc-checkup-run'),
+  openWindowsDisplaySettings: () => ipcRenderer.invoke('qingchang:pc-checkup-open-display'),
+  rollbackCenterStatus: () => ipcRenderer.invoke('qingchang:rollback-center-status'),
+  gameSessionStatus: () => ipcRenderer.invoke('qingchang:game-session-status'),
+  configureGameSession: change => ipcRenderer.invoke('qingchang:game-session-configure', change),
+  stopGameSession: () => ipcRenderer.invoke('qingchang:game-session-stop'),
+  restoreGameSessionItem: type => ipcRenderer.invoke('qingchang:game-session-restore-item', type),
+  nvidiaVibranceStatus: () => ipcRenderer.invoke('qingchang:nvidia-vibrance-status'),
+  previewNvidiaVibrance: (percent, durationMs) => ipcRenderer.invoke('qingchang:nvidia-vibrance-preview', percent, durationMs),
+  restoreNvidiaVibrance: () => ipcRenderer.invoke('qingchang:nvidia-vibrance-restore'),
+  onGameSessionUpdate: callback => {
+    const listener = (_event, value) => callback(value);
+    ipcRenderer.on('game-session:update', listener);
+    return () => ipcRenderer.removeListener('game-session:update', listener);
+  },
+  onNvidiaVibranceUpdate: callback => {
+    const listener = (_event, value) => callback(value);
+    ipcRenderer.on('nvidia-vibrance:update', listener);
+    return () => ipcRenderer.removeListener('nvidia-vibrance:update', listener);
+  },
   applyPerformancePower: () => ipcRenderer.invoke('qingchang:optimization-apply-power'),
   restorePowerPlan: (guid) => ipcRenderer.invoke('qingchang:optimization-restore-power', guid),
   optimizationSample: () => ipcRenderer.invoke('qingchang:optimization-sample'),
@@ -153,9 +186,18 @@ contextBridge.exposeInMainWorld('qingchang', {
   relaunchAdmin: () => ipcRenderer.invoke('qingchang:relaunch-admin'),
   openNvidiaApp: () => ipcRenderer.invoke('qingchang:open-nvidia-app'),
   selectNvidiaGame: () => ipcRenderer.invoke('qingchang:nvidia-select-game'),
+  nvidiaPresetStatus: savedExecutable => ipcRenderer.invoke('qingchang:nvidia-preset-status', savedExecutable),
+  applyNvidiaPreset: options => ipcRenderer.invoke('qingchang:nvidia-apply', options),
+  recheckNvidiaPreset: options => ipcRenderer.invoke('qingchang:nvidia-recheck', options),
+  restoreNvidiaPreset: file => ipcRenderer.invoke('qingchang:nvidia-restore', file),
   prepareNvidia: (options) => ipcRenderer.invoke('qingchang:nvidia-prepare', options),
-  openNvidiaPreset: (file) => ipcRenderer.invoke('qingchang:nvidia-open-preset', file),
+  openNvidiaPreset: () => ipcRenderer.invoke('qingchang:nvidia-open-preset'),
   openNvidiaBackup: (file) => ipcRenderer.invoke('qingchang:nvidia-open-backup', file),
+  onNvidiaDlssProgress: callback => {
+    const listener = (_event, value) => callback(value);
+    ipcRenderer.on('nvidia-dlss:progress', listener);
+    return () => ipcRenderer.removeListener('nvidia-dlss:progress', listener);
+  },
   openUrl: (url) => ipcRenderer.invoke('qingchang:open-url', url),
   openAvatarControl: () => ipcRenderer.invoke('qingchang:avatar-control'),
   openAvatarOutput: () => ipcRenderer.invoke('qingchang:avatar-output'),

@@ -280,7 +280,7 @@ function emptyData() {
   return {
     version: 1, role: '', page: '', workspaceWeek: weekKey(), workspaceAccountIds: [], accounts: [], rentalLeases: [], rentalSettlements: [], accountingExpenses: [], quickEntries: [], loadouts: { weapons: [], codes: [] },
     orders: [],
-    clips: [], recordings: [], settings: { goal: 1000, quick: { defaultCoinPerYuan: 0, defaultBillingMode: '', defaultBillingOption: 'unset', defaultFillMethod: 'manual', defaultSuitBillingMode: 'suit', defaultRentalSettlementMode: 'per-order', defaultCommissionRate: 0, shortcutSound: true }, shortcuts: { recordToggle:'', quickStart:'', quickCashStart:'', quickEnd:'', quickCashEnd:'', session:'', marker:'', monitorToggle:'' }, shortcutScopes: { recordToggle:'global', quickStart:'global', quickCashStart:'global', quickEnd:'global', quickCashEnd:'global', session:'global', marker:'global', monitorToggle:'global' }, recording: { quality: '1080p30', folder: '', gameSound: true, microphone: false, micDeviceId: '', audioAcknowledged: false, autoWithStream: false }, streamReview: { roomUrl: '', roomId: '', captureEnabled: false }, title: { text: '绝秘航天最锋利的剑', font: 0, size: 88, spacing: 10, outline: 0, colors: ['#f5e900','#f5e900','#f5e900','#f5e900','#ff4a24','#ff4a24','#ff4a24','#16d7ed','#16d7ed'] }, setup: { mode: 'douyin', filter: 'natural', profile: 'balanced', obsUrl: 'ws://127.0.0.1:4455', obsPassword: '' } },
+    clips: [], recordings: [], settings: { goal: 1000, privacy: { anonymousTelemetry: true }, updates: { channel: 'stable', betaAccessCode: '' }, quick: { defaultCoinPerYuan: 0, defaultBillingMode: '', defaultBillingOption: 'unset', defaultFillMethod: 'manual', defaultSuitBillingMode: 'suit', defaultRentalSettlementMode: 'per-order', defaultCommissionRate: 0, defaultSplitCount: 1, shortcutSound: true }, shortcuts: { recordToggle:'', quickStart:'', quickCashStart:'', quickEnd:'', quickCashEnd:'', session:'', marker:'', monitorToggle:'' }, shortcutScopes: { recordToggle:'global', quickStart:'global', quickCashStart:'global', quickEnd:'global', quickCashEnd:'global', session:'global', marker:'global', monitorToggle:'global' }, recording: { quality: '1080p30', folder: '', gameSound: true, microphone: false, micDeviceId: '', audioAcknowledged: false, autoWithStream: false }, streamReview: { roomUrl: '', roomId: '', captureEnabled: false }, title: { text: '绝秘航天最锋利的剑', font: 0, size: 88, spacing: 10, outline: 0, colors: ['#f5e900','#f5e900','#f5e900','#f5e900','#ff4a24','#ff4a24','#ff4a24','#16d7ed','#16d7ed'] }, setup: { mode: 'douyin', filter: 'natural', profile: 'balanced', obsUrl: 'ws://127.0.0.1:4455', obsPassword: '' } },
     stream: { active: false, startedAt: null, endedAt: null }, selectedOrderId: '', demo: false
   };
 }
@@ -313,13 +313,14 @@ let state = null;
 let page = 'welcome';
 let accountSearch = '';
 let accountView='all',accountSort='queue',accountSelectedId='',accountDetailTab='info',accountReturnPage='streamer-home';
-let rentalSearch='',rentalFilter='all',rentalSelectedId='';
+let rentalSearch='',rentalFilter='all',rentalSelectedId='',rentalBalanceCalibrationId='';
 let pendingRentalImport=null;
 let orderSearch = '';
 let orderKindFilter = 'all';
 let quickGuideOpen = 'auto';
 let recordingSettingsOpen = false;
 let recordingMoreQualityOpen = null;
+let recordingSubpage = 'recordings';
 let activeOrder = '';
 let settlementFocus=null,orderRecordId="",orderEditingRecord=false,orderScreenshotPending=0;
 const orderShotJobs=new Map();
@@ -342,10 +343,61 @@ let optimizationSampling = false;
 let optimizationApplying = false;
 let optimizationTab = 'overview';
 let optimizationEntry='optimize';
+let pcCheckupReport = null;
+let pcCheckupBusy = false;
+let pcCheckupError = '';
+let pcCheckupRevealPending = false;
+let pcCheckupTransitionId = '';
+let rollbackCenterData = null;
+let rollbackCenterBusy = false;
+let rollbackCenterError = '';
+let gameSessionStatus = {
+  enabled: false,
+  state: 'disabled',
+  config: {
+    enabled: false,
+    powerPlan: true,
+    backgroundThrottle: true,
+    preventSleep: true,
+    nvidiaVibrance: true,
+    vibrancePercent: 75
+  },
+  held: [],
+  heldTypes: [],
+  notices: [],
+  errors: [],
+  backgroundConfigured: false
+};
+let nvidiaVibranceStatus = {
+  supported: null,
+  active: false,
+  activeReason: '',
+  currentPercent: 50,
+  previewEndsAt: 0,
+  previewRemainingMs: 0,
+  displays: []
+};
+let nvidiaVibranceDraft = 75;
+let gameSessionActionBusy = false;
+let nvidiaVibranceActionBusy = false;
+let nvidiaDlssStatus = {
+  supported: null,
+  found: false,
+  executable: '',
+  sourceLabel: '',
+  checkedAt: 0,
+  detecting: false,
+  phase: '',
+  phaseMessage: '',
+  result: null,
+  error: ''
+};
+let nvidiaDlssBusy = false;
+let nvidiaDlssDetectionPromise = null;
 const toolsViews={主播:{category:'all',search:'',scroll:0},打手:{category:'all',search:'',scroll:0}};
 const loadoutsUi={search:'',selectedWeaponId:'',focusCodeId:'',expandedCategory:''};
 function currentToolsView(){return toolsViews[state.role]||toolsViews.主播;}
-function currentToolKey(){return QingchangToolsPage.currentKey({page,optimizationTab,optimizationEntry,setupToolTab});}
+function currentToolKey(){return QingchangToolsPage.currentKey({page,optimizationTab,optimizationEntry,setupToolTab,recordingSubpage});}
 let maintenanceStatus = null;
 let maintenanceProcesses = [];
 let maintenanceCache = null;
@@ -356,8 +408,10 @@ let monitorStatus=null,monitorProcesses=[],monitorPid=0,monitorLoaded=false,moni
 let performancePage=null,preflightPage=null,setupToolTab='plan',previousPreflightView='off';
 let workflowPreparation=null,workflowPhase='',workflowPreparationExpanded=false,frameRepairPage=null,streamFilterPage=null,diagnosticOrigin='tools',recoveredSession=false;
 let workflowPaintQueued=false,diagnosticPaintQueued=false;
-let toolOrigin=null;const toolControlDrafts=new Map();let mountedToolKey="";
+let toolOrigin=null,recordingPrimaryNav=false;const toolControlDrafts=new Map();let mountedToolKey="";
 let recordingStatus=null,recordingViewerId='',recordingViewerError='',recordingBusy=false;
+let highlightCutStatus=null,highlightCutPageCleanup=()=>{};
+const highlightCutUi={currentId:'',exportMode:'merged',exportRate:1,includeSrt:false,timelineView:'source',timelineZoom:1,playheadSec:0,playMode:'clip',excludedOpen:false,playing:false};
 let douyinCaptureStatus={state:'off',active:false,messageCounts:{chat:0,viewers:0}};
 let streamReviewData=null,streamReviewSessionId='',streamReviewLoading=false,streamReviewError='';
 let shortcutBinder=null;
@@ -366,10 +420,12 @@ let shortcutHealth={state:'unknown',message:'',at:0};
 let gameShortcutWarningShown=false;
 let storageStatus=null;
 let appBackgroundMode=false;
-let updaterStatus={phase:'idle',feedsConfigured:false,currentVersion:'0.16.0'};
+let updaterStatus={phase:'idle',channel:'stable',feedsConfigured:false,currentVersion:'0.16.1'};
 let diagnosticExportBusy=false;
 let updateNoticeVersion='';
 let updateStatusPhase='';
+let dismissedUpdateVersion='';
+const autoOpenedUpdatePrompts=new Set();
 const titleFontUi={statuses:{},ready:new Set()};
 function requestWorkflowPaint(){if(workflowPaintQueued)return;workflowPaintQueued=true;queueMicrotask(()=>{workflowPaintQueued=false;if(page==='streamer-home')render();});}
 function requestDiagnosticPaint(){if(diagnosticPaintQueued)return;diagnosticPaintQueued=true;queueMicrotask(()=>{diagnosticPaintQueued=false;if(page==='setup'&&['sound','network'].includes(setupToolTab))render();});}
@@ -377,6 +433,7 @@ let obsReqId = 0;
 const obsPending = new Map();
 
 function persist() { saveController?.mark();if(page==='titles'||page==='setup'&&setupToolTab==='filters')queueMicrotask(()=>{if(!currentToolKey())return;document.querySelector('.tool-handoff')?.remove();mountOutputHandoff();}); }
+function trackTelemetry(event){if(!api?.trackTelemetry)return;try{api.trackTelemetry(event).catch(()=>{});}catch(_){} }
 
 function todayOrders() { return state.orders.filter((x) => dayKey(new Date(x.createdAt || Date.now())) === dayKey() || (['进行中','已暂停','待结算'].includes(x.status)) || (x.completedAt && dayKey(new Date(x.completedAt)) === dayKey())); }
 function segmentCost(segment,order) {
@@ -393,10 +450,16 @@ function normalizeSource(value) { const s=String(value||'').trim();if(!s)return 
 function statusPill(value) { const cls = value === '已完成' ? 'green' : value === '待结算' ? 'orange' : value === '进行中' ? 'blue' : ''; return `<span class="pill ${cls}">${esc(value)}</span>`; }
 function activeOrderObj() { if(orderCorrection?.id===activeOrder)return orderCorrection.draft; return state.orders.find((o) => o.id === activeOrder) || state.orders.find((o) => o.status !== '已完成') || state.orders[0] || null; }
 
+function updateAttentionChipMarkup(scope='workspace'){
+  const attention=window.QingchangUpdateUi?.isUpdateAttention?.(updaterStatus)===true;
+  const label=window.QingchangUpdateUi?.topbarChipLabel?.(updaterStatus)||'';
+  return `<button class="app-update-chip" type="button" data-act="open-update-modal" data-update-chip="${esc(scope)}" aria-label="${esc(label||'软件更新')}" title="${esc(label||'软件更新')}" ${attention?'':'hidden'}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11M8 10l4 4 4-4M5 19h14"/></svg><span data-update-chip-label>${esc(label||'软件更新')}</span></button>`;
+}
+
 function pageShell() {
-  if (page === 'welcome') return `<div class="welcome-shell"><div class="welcome-frame"><header class="welcome-header"><strong>轻场</strong><small>直播 · 陪玩工作台</small></header>${renderWelcome()}<footer class="welcome-footer"><strong>繁琐退场，精彩上场。</strong><span>◈ 安全显示始终开启</span></footer></div></div>`;
+  if (page === 'welcome') return `<div class="welcome-shell"><div class="welcome-frame"><header class="welcome-header"><div><strong>轻场</strong><small>直播 · 陪玩工作台</small></div>${updateAttentionChipMarkup('welcome')}</header>${renderWelcome()}<footer class="welcome-footer"><strong>繁琐退场，精彩上场。</strong><span>◈ 安全显示始终开启</span></footer></div></div>`;
   const role = state.role || '主播';
-  const activeNavPage=page==='stream-review'?'highlights':page;
+  const activeNavPage=page==='stream-review'?'highlights':page==='recording'&&recordingSubpage==='highlight'?'':page;
   const icons = { 'escort-home':'<path d="M3 3h8v8H3zM13 3h8v8h-8zM3 13h8v8H3zM13 13h8v8h-8z"/>', 'streamer-home':'<path d="M3 3h8v8H3zM13 3h8v8h-8zM3 13h8v8H3zM13 13h8v8h-8z"/>', settlement:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 10h10M7 14h6"/>', orders:'<path d="M4 4h16v16H4zM8 9h8M8 13h8M8 17h5"/>', accounts:'<circle cx="9" cy="8" r="3"/><path d="M2 20v-2a7 7 0 0 1 14 0v2M18 8a3 3 0 0 1 0 6M20 20v-2a5 5 0 0 0-3-4.6"/>', avatar:'<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/>', highlights:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l4 2"/>', titles:'<path d="M4 5h16M12 5v14M8 19h8"/>', setup:'<path d="m12 2 2.4 7.6L22 12l-7.6 2.4L12 22l-2.4-7.6L2 12l7.6-2.4z"/>', settings:'<path d="M12 2 4 5v6c0 5 3.2 8.5 8 11 4.8-2.5 8-6 8-11V5z"/><path d="m9 12 2 2 4-4"/>' };
   icons.optimize = '<path d="M4 18a8 8 0 0 1 16 0M12 13l4-4M7 18h10"/>';
   icons.rental = '<path d="M7 3h10v18l-5-3-5 3zM10 8h4M10 12h4"/>';
@@ -404,9 +467,10 @@ function pageShell() {
   icons.loadouts = '<path d="M3 9h11l2-3h5v5h-3l-1 3H9l-2 5H3l2-5H3z"/><path d="M15 11h4M11 9v8"/>';
   const toolKey=currentToolKey();
   const groups = NAV[role].map(([label, links]) => `<nav class="nav-section"><div class="nav-label">${label}</div>${links.map(([key, title]) => `<button class="nav-link${activeNavPage===key?' is-active':''}" data-nav="${key}" ${activeNavPage===key?'aria-current="page"':''}><svg viewBox="0 0 24 24" aria-hidden="true">${icons[key] || icons.setup}</svg><span>${title}</span>${key === 'accounts' ? `<span class="nav-badge new">${state.accounts.length}</span>` : key==='rental' ? `<span class="nav-badge new">${(state.rentalLeases||[]).length}</span>` : ''}</button>`).join('')}</nav>`).join('')+QingchangToolsPage.sidebar(role,{key:toolKey,page:activeNavPage});
-  return `<div class="shell qingchang-shell" data-shell-role="${esc(role)}"><aside class="d-sidebar"><div class="brand q-brand"><div class="brand-text"><div class="brand-name">轻场</div><div class="brand-tag">${appInfo?.trial === false ? '正式版' : '试用版'}</div></div></div><div class="role-switch"><button data-role="主播" class="${role === '主播' ? 'active' : ''}">主播</button><button data-role="打手" class="${role === '打手' ? 'active' : ''}">陪玩</button></div>${groups}<div class="workbench-side-bottom"><button class="nav-link${page==='settings'?' is-active':''}" data-nav="settings"><svg viewBox="0 0 24 24" aria-hidden="true">${icons.settings}</svg><span>设置</span><i class="nav-update-dot" aria-label="发现软件更新" title="发现软件更新"></i></button><button class="nav-link" data-act="switch-home"><span>切换工作方式</span></button></div></aside><div class="main"><header class="d-topbar"><div class="crumbs">${toolKey?'<button class="crumb-tools" data-nav="tools">工具总览</button>':'<span>工作台</span>'}<svg class="sep" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg><span class="current">${esc(toolKey?QingchangToolsPage.route(toolKey).title:pageTitle(page))}</span></div><div class="topbar-actions">${runtimeStatusChips()}<div class="save-status-slot" data-save-status-slot></div><button class="top-btn" data-nav="settings" data-settings-tab="data">加密备份</button></div></header><main class="content q-content" data-page="${page}">${renderPage()}</main></div></div>`;
+  const scrollableGroups=`<div class="sidebar-nav-scroll">${groups}</div>`;
+  return `<div class="shell qingchang-shell" data-shell-role="${esc(role)}"><aside class="d-sidebar"><div class="brand q-brand"><div class="brand-text"><div class="brand-name">轻场</div><div class="brand-tag">${appInfo?.trial === false ? '正式版' : '试用版'}</div></div></div><div class="role-switch"><button data-role="主播" class="${role === '主播' ? 'active' : ''}">主播</button><button data-role="打手" class="${role === '打手' ? 'active' : ''}">陪玩</button></div>${scrollableGroups}<div class="workbench-side-bottom"><button class="nav-link${page==='settings'?' is-active':''}" data-nav="settings"><svg viewBox="0 0 24 24" aria-hidden="true">${icons.settings}</svg><span>设置</span><i class="nav-update-dot" aria-label="发现软件更新" title="发现软件更新"></i></button><button class="nav-link" data-act="switch-home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3l4 4-4 4M20 7H8M8 21l-4-4 4-4M4 17h12"/></svg><span>切换工作方式</span></button></div></aside><div class="main"><header class="d-topbar"><div class="crumbs">${toolKey?'<button class="crumb-tools" data-nav="tools">工具总览</button>':'<span>工作台</span>'}<svg class="sep" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg><span class="current">${esc(toolKey?QingchangToolsPage.route(toolKey).title:pageTitle(page))}</span></div><div class="topbar-actions">${runtimeStatusChips()}<div class="save-status-slot" data-save-status-slot></div>${updateAttentionChipMarkup() }<button class="top-btn" data-nav="settings" data-settings-tab="data">加密备份</button></div></header><main class="content q-content" data-page="${page}">${renderPage()}</main></div></div>`;
 }
-function pageTitle(k) { return ({ 'escort-home': '陪玩工作台', 'streamer-home': '主播工作台', settlement: '订单使用与结算', orders: '订单与每日目标', accounts: '主播上号名单', rental:'租号管理', recording:'对局录屏', loadouts:'我的改枪', avatar: '直播形象助手', highlights: '直播复盘', 'stream-review':'直播复盘', titles: '标题制作', setup: '开播设置与滤镜', optimize: '游戏与电脑优化', tools:'工具总览',repair:'修复卡顿与掉帧',settings: '设置' })[k] || '工作台'; }
+function pageTitle(k) { if(k==='recording'&&recordingSubpage==='highlight')return '高光剪辑'; return ({ 'escort-home': '陪玩工作台', 'streamer-home': '主播工作台', settlement: '订单使用与结算', orders: '订单与每日目标', accounts: '主播上号名单', rental:'租号管理', recording:'对局录屏', loadouts:'我的改枪', avatar: '直播形象助手', highlights: '直播复盘', 'stream-review':'直播复盘', titles: '标题制作', setup: '开播设置与滤镜', optimize: '游戏与电脑优化', tools:'工具总览',repair:'修复卡顿与掉帧',settings: '设置' })[k] || '工作台'; }
 function runtimeStatusChips(){
   const chips=[];
   if(state?.stream?.active){
@@ -480,7 +544,8 @@ function renderOrders() {
   const recordRows=records.map(record=>{
     const [kind,color]=kindMeta(record);
     const leaseNames=(record.leaseIds||[]).map(id=>rentalLeaseById(id)).filter(Boolean).map(QingchangRentalModel.displayName);
-    return `<tr data-accounting-record="${esc(record.kind)}:${esc(record.refId)}"><td><b>${esc(record.title)}</b><div class="accounting-record-meta"><span class="pill ${color}">${kind}</span>${record.accountingDate?`<span>${esc(record.accountingDate)}</span>`:`<span>未入账</span>`}${leaseNames.length?`<span>${esc(leaseNames.join('、'))}</span>`:''}${Number(record.commissionAmount)>0?`<span class="accounting-commission">俱乐部抽成 ${money(record.commissionAmount)}</span>`:''}</div></td><td>${recordStatus(record)}</td><td>${record.income?money(record.income):'—'}</td><td>${record.rentalCost?money(record.rentalCost):record.pendingWhole?'待整期结':'—'}</td><td>${record.otherExpense?money(record.otherExpense):'—'}</td><td><b class="${Number(record.net)<0?'is-negative':''}">${record.confirmed&&record.net!=null?money(record.net):'—'}</b></td><td><div class="table-action">${actionFor(record)}</div></td></tr>`;
+    const ownIncome=record.takeHome!=null?record.takeHome:record.income;
+    return `<tr data-accounting-record="${esc(record.kind)}:${esc(record.refId)}"><td><b>${esc(record.title)}</b><div class="accounting-record-meta"><span class="pill ${color}">${kind}</span>${record.accountingDate?`<span>${esc(record.accountingDate)}</span>`:`<span>未入账</span>`}${leaseNames.length?`<span>${esc(leaseNames.join('、'))}</span>`:''}${Number(record.splitCount)===2?'<span class="pill blue accounting-split-pill">2人平分</span>':''}${Number(record.commissionAmount)>0?`<span class="accounting-commission">俱乐部抽成 ${money(record.commissionAmount)}</span>`:''}</div></td><td>${recordStatus(record)}</td><td title="${Number(record.splitCount)===2?`整单收入 ${money(record.income)}，本人到手 ${money(ownIncome)}`:''}">${record.income?money(ownIncome):'—'}${Number(record.splitCount)===2&&record.income?`<small>整单 ${money(record.income)}</small>`:''}</td><td>${record.rentalCost?money(record.rentalCost):record.pendingWhole?'待整期结':'—'}</td><td>${record.otherExpense?money(record.otherExpense):'—'}</td><td><b class="${Number(record.net)<0?'is-negative':''}">${record.confirmed&&record.net!=null?money(record.net):'—'}</b></td><td><div class="table-action">${actionFor(record)}</div></td></tr>`;
   });
   pendingAccountingRows=recordRows.slice(ACCOUNTING_ROW_CHUNK);
   const rows=records.length?recordRows.slice(0,ACCOUNTING_ROW_CHUNK).join('')+(pendingAccountingRows.length?accountingRowsLoadingHtml():''):'<tr><td colspan="7"><div class="empty"><b>还没有账目记录</b><p>快速记账、接单跟踪、整期还号费和独立支出都会按日期进入这一本账。</p><button class="btn primary" data-act="quick-new">记一笔</button></div></td></tr>';
@@ -499,7 +564,7 @@ function renderOrders() {
       ${periodCard('本周',week,`${week.start} 至 ${week.end}`)}
       ${periodCard('本月',month,`${month.start} 至 ${month.end}`)}
     </section>
-    <section class="card accounting-ledger-card"><div class="toolbar accounting-toolbar"><div class="toolbar-left"><input class="search" placeholder="搜索账目、订单或租号" value="${esc(orderSearch)}" data-search="orders"><select class="select accounting-kind-filter" data-order-kind-filter aria-label="筛选账目类型">${kindFilterOptions}</select></div><div class="toolbar-right"><span class="pill">共 ${records.length} 笔</span></div></div><div class="table-wrap"><table class="table accounting-ledger-table"><thead><tr><th>日期 / 账目</th><th>状态</th><th>收入</th><th>号钱</th><th>其他支出</th><th>净收入</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
+    <section class="card accounting-ledger-card"><div class="toolbar accounting-toolbar"><div class="toolbar-left"><input class="search" placeholder="搜索账目、订单或租号" value="${esc(orderSearch)}" data-search="orders"><select class="select accounting-kind-filter" data-order-kind-filter aria-label="筛选账目类型">${kindFilterOptions}</select></div><div class="toolbar-right"><span class="pill">共 ${records.length} 笔</span></div></div><div class="table-wrap"><table class="table accounting-ledger-table"><thead><tr><th>日期 / 账目</th><th>状态</th><th>本人收入</th><th>号钱</th><th>其他支出</th><th>净收入</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
 }
 
 const ACCOUNTING_ROW_CHUNK=24;
@@ -566,16 +631,33 @@ function updateOrderInput(target){
  if(ratioPreview&&segmentForPreview)ratioPreview.textContent=window.qingchangDomain.ratioStandardText(segmentForPreview.coinPerYuan);
  const balancePreview=fieldNode?.querySelector('[data-balance-preview]');
  if(balancePreview&&segmentForPreview&&target.dataset.seg){const amountState=QingchangOrderPage.amountInputState(segmentForPreview[target.dataset.seg]);balancePreview.textContent=amountState.text;balancePreview.classList.toggle('is-error',amountState.tone==='is-error');balancePreview.classList.toggle('is-hint',amountState.tone==='is-hint');balancePreview.classList.toggle('is-legacy',amountState.tone==='is-legacy');}
- const commissionHelp=fieldNode?.querySelector('[data-order-commission-help]');
- if(commissionHelp&&changedField==='commissionRate'){
+  const orderFlow=target.closest('[data-order-flow]');
+  const commissionHelp=orderFlow?.querySelector('[data-order-commission-help]');
+  if(commissionHelp&&['income','commissionRate'].includes(changedField)){
    const rate=qingchangDomain.normalizeCommissionRate(order.commissionRate);
-   const commission=qingchangDomain.commissionBreakdown(order.income,rate);
-   commissionHelp.textContent=rate==null?'俱乐部抽成应为 0 到 100，最多保留 1 位小数':commission.commissionAmount>0?`抽成 ${money(commission.commissionAmount)} · 到手 ${money(commission.takeHome)}`:'私单可保持 0；有抽成时按接单价计算';
+    commissionHelp.textContent=rate==null?'俱乐部抽成应为 0 到 100，最多保留 1 位小数':QingchangOrderPage.takeHomePreview(order,money);
    commissionHelp.classList.toggle('is-error',rate==null);
  }
+  const splitHelp=orderFlow?.querySelector('[data-order-split-help]');
+  if(splitHelp&&['income','commissionRate'].includes(changedField)){
+    splitHelp.textContent=QingchangOrderPage.takeHomePreview(order,money);
+    splitHelp.classList.toggle('is-error',qingchangDomain.normalizeCommissionRate(order.commissionRate)==null);
+  }
  if(!QingchangSettlement.issues(order).some(e=>e.field===changedField&&(!e.segmentId||e.segmentId===target.dataset.segment)))target.removeAttribute('aria-invalid');
  if(changedField==='commissionRate'&&qingchangDomain.normalizeCommissionRate(order.commissionRate)==null)target.setAttribute('aria-invalid','true');
  if(!orderCorrection)state.demo=false;persistOrder(order);refreshOrderFigures();return true;
+}
+function updateOrderSplitCount(target){
+ const order=editableOrder(target.dataset.order||target.dataset.id);
+ if(!order||!orderWritable(order))return;
+ order.splitCount=qingchangDomain.normalizeSplitCount(target.value);
+ const group=target.closest('.order-take-home-segment');
+ for(const option of group?.querySelectorAll('.qc-segment-option')||[])option.classList.toggle('is-selected',option.contains(target));
+ const help=target.closest('.field')?.querySelector('[data-order-split-help]');
+ if(help)help.textContent=QingchangOrderPage.takeHomePreview(order,money);
+ if(!orderCorrection)state.demo=false;
+ persistOrder(order);
+ refreshOrderFigures();
 }
 async function showOrderStage(orderId,step,{recordId='',editing=false,field=''}={}){
  const order=editableOrder(orderId);if(!order)return;await flushSave();
@@ -666,9 +748,34 @@ function renderAccounts() {
  return QingchangAccountsPage.render(state,{view:accountView,search:accountSearch,sort:accountSort,selectedId:accountSelectedId,tab:accountDetailTab,returnPage:accountReturnPage,stamp});
 }
 function renderRentals(){
- return QingchangRentalPage.render(state,{search:rentalSearch,filter:rentalFilter,selectedId:rentalSelectedId});
+ return QingchangRentalPage.render(state,{search:rentalSearch,filter:rentalFilter,selectedId:rentalSelectedId,calibrationOpenId:rentalBalanceCalibrationId});
 }
 function renderRecording(){
+ if(recordingSubpage==='highlight'){
+  const status=highlightCutStatus||{};
+  return QingchangHighlightCutPage.render(state,{
+   phase:status.phase||'idle',
+   progress:status.progress||{percent:0,message:'选择一段或多段 MP4 开始扫描'},
+   files:status.files||[],
+   segments:status.segments||[],
+   excluded:status.excluded||[],
+   error:status.error||'',
+   warnings:status.warnings||[],
+   outputDirectory:status.outputDirectory||'',
+   lastExport:status.lastExport||null,
+   currentSegmentId:highlightCutUi.currentId,
+   exportMode:highlightCutUi.exportMode,
+   exportRate:highlightCutUi.exportRate,
+   includeSrt:highlightCutUi.includeSrt,
+   timelineView:highlightCutUi.timelineView,
+   timelineZoom:highlightCutUi.timelineZoom,
+   playheadSec:highlightCutUi.playheadSec,
+   playMode:highlightCutUi.playMode,
+   excludedOpen:highlightCutUi.excludedOpen,
+   playing:highlightCutUi.playing,
+   exportBusy:status.phase==='exporting'
+  });
+ }
  return QingchangRecordingPage.render(state,{
   status:recordingStatus||{
    phase:'idle',settings:QingchangRecordingModel.normalizeSettings(state.settings.recording),
@@ -678,6 +785,465 @@ function renderRecording(){
   viewerId:recordingViewerId,viewerError:recordingViewerError,shortcutBinder,shortcutState,shortcutScopes:state.settings.shortcutScopes,
   settingsOpen:recordingSettingsOpen,moreQualityOpen:recordingMoreQualityOpen
  });
+}
+let highlightSyncTail=Promise.resolve();
+function highlightStatusValue(value){return value&&typeof value==='object'?(value.status&&typeof value.status==='object'?value.status:value):null;}
+function highlightStatusKey(status){
+ status=status&&typeof status==='object'?status:{};
+ return [
+  status.phase||'idle',
+  ...(status.files||[]).map(file=>file.path),
+  ...(status.segments||[]).map(segment=>segment.id),
+  ...(status.excluded||[]).map(item=>item.id)
+ ].join('|');
+}
+function selectHighlightSegment(id=''){
+ if(id)highlightCutUi.currentId=id;
+ const rows=highlightCutStatus?.segments||[];
+ if(!rows.some(item=>item.id===highlightCutUi.currentId))highlightCutUi.currentId=rows[0]?.id||'';
+ return highlightCutUi.currentId;
+}
+function currentHighlightSegment(){const rows=highlightCutStatus?.segments||[];return rows.find(item=>item.id===highlightCutUi.currentId)||rows[0]||null;}
+function highlightUiView(){
+ return {
+  timelineView:highlightCutUi.timelineView,
+  timelineZoom:highlightCutUi.timelineZoom,
+  playheadSec:highlightCutUi.playheadSec,
+  playMode:highlightCutUi.playMode,
+  playing:highlightCutUi.playing,
+  exportMode:highlightCutUi.exportMode,
+  exportRate:highlightCutUi.exportRate,
+  includeSrt:highlightCutUi.includeSrt,
+  excludedOpen:highlightCutUi.excludedOpen
+ };
+}
+function seekHighlightPreview(time,{play=false}={}){
+ const video=document.querySelector('[data-highlight-preview]');
+ if(!video)return;
+ const current=currentHighlightSegment();
+ const duration=Math.max(0,Number(current?.sourceDurationSec)||video.duration||0);
+ highlightCutUi.playheadSec=Math.max(0,Math.min(duration,Number(time)||0));
+  if(play){
+    highlightCutUi.playMode=highlightCutUi.playMode||'clip';
+    QingchangHighlightCutPage.seekAndPlayVideo(video,highlightCutUi.playheadSec).then(ok=>{if(ok===false)toast('画面还没准备好，请稍后重试',true);}).catch(()=>{});
+  }else{
+    try{QingchangHighlightCutPage.pausePreview(video);video.currentTime=highlightCutUi.playheadSec;}catch{}
+  }
+ QingchangHighlightCutPage.patchPlayback(document.querySelector('.highlight-cut-page'),current,highlightUiView());
+}
+function syncHighlightPlaybackUi(currentTime){
+ highlightCutUi.playheadSec=Math.max(0,Number(currentTime)||0);
+ QingchangHighlightCutPage.patchPlayback(document.querySelector('.highlight-cut-page'),currentHighlightSegment(),highlightUiView());
+}
+function patchHighlightCutDom(status=highlightCutStatus){
+ const root=document.querySelector('.highlight-cut-page');
+ if(!root||!status)return false;
+ let patched=false;
+ if(['scanning','exporting','canceling'].includes(status.phase)||status.progress?.stage==='canceling'){
+  patched=QingchangHighlightCutPage.patchProgress(root,status.progress)||patched;
+ }
+ if(status.phase==='ready'||(status.phase==='error'&&(status.segments||[]).length)){
+  selectHighlightSegment();
+  patched=QingchangHighlightCutPage.patchEditor(root,status.segments||[],highlightCutUi.currentId,status.files||[],highlightUiView())||patched;
+ }
+ patched=QingchangHighlightCutPage.patchExcluded(root,(status.excluded||[]).length,highlightCutUi.excludedOpen)||patched;
+ if(status.outputDirectory)patched=QingchangHighlightCutPage.patchOutput(root,status.outputDirectory)||patched;
+ return patched;
+}
+function applyHighlightCutStatus(value,{forceRender=false}={}){
+ const next=highlightStatusValue(value);
+ if(!next)return highlightCutStatus;
+ const previous=highlightCutStatus;
+ highlightCutStatus=next;
+ selectHighlightSegment();
+ if(page!=='recording'||recordingSubpage!=='highlight')return highlightCutStatus;
+ const root=document.querySelector('.highlight-cut-page');
+ if(forceRender||!root){render();return highlightCutStatus;}
+ if(['scanning','exporting','canceling'].includes(next.phase)){
+  if(root.dataset.highlightPhase===next.phase)patchHighlightCutDom(next);
+  else render();
+  return highlightCutStatus;
+ }
+ if(['scanning','exporting','canceling'].includes(previous?.phase)){
+  render();
+  return highlightCutStatus;
+ }
+ if(next.phase==='ready'){
+  if(highlightStatusKey(previous)!==highlightStatusKey(next))render();
+  else patchHighlightCutDom(next);
+  return highlightCutStatus;
+ }
+ if(next.phase==='error'){
+  if(previous?.phase!=='error'||highlightStatusKey(previous)!==highlightStatusKey(next))render();
+  return highlightCutStatus;
+ }
+ patchHighlightCutDom(next);
+ return highlightCutStatus;
+}
+function queueHighlightSegmentSync(){
+ const segments=structuredClone(highlightCutStatus?.segments||[]);
+ highlightSyncTail=highlightSyncTail.then(()=>api.syncHighlightCut(segments)).then(value=>{
+  applyHighlightCutStatus(value);
+  return value;
+ }).catch(error=>{
+  toast(`分镜时间没有保存：${quickErrorMessage(error)}`,true);
+  return null;
+ });
+ return highlightSyncTail;
+}
+async function highlightFilesFromDrop(files=[]){
+ const paths=[];
+ for(const file of files){
+  if(!String(file?.name||'').toLowerCase().endsWith('.mp4'))continue;
+  try{
+   const filePath=await api.highlightFilePath?.(file);
+   if(filePath)paths.push(filePath);
+  }catch(_){}
+ }
+ if(!paths.length)return toast('请拖入一个或多个本地 MP4 文件',true);
+ return startHighlightScan(paths);
+}
+async function startHighlightScan(files=[]){
+ if(!Array.isArray(files)||!files.length)return;
+ if(['scanning','exporting','canceling'].includes(highlightCutStatus?.phase))return toast('已有高光任务正在处理',true);
+ page='recording';recordingSubpage='highlight';recordingViewerId='';
+ highlightCutUi.currentId='';
+ Object.assign(highlightCutUi,{timelineView:'source',timelineZoom:1,playheadSec:0,playMode:'clip',excludedOpen:false,playing:false});
+ highlightCutStatus={
+  ...(highlightCutStatus||{}),phase:'scanning',segments:[],excluded:[],files:[],error:'',warnings:[],
+  progress:{stage:'metadata',percent:1,message:'正在读取视频信息',fileIndex:0,totalFiles:files.length}
+ };
+ renderWithMotion('.q-content',{axis:'x',direction:1,distance:10});
+ try{applyHighlightCutStatus(await api.scanHighlightFiles(files));}
+ catch(error){toast(quickErrorMessage(error),true);try{applyHighlightCutStatus(await api.highlightCutStatus(),{forceRender:true});}catch(_){render();}}
+}
+async function startHighlightRecording(id){
+ if(['scanning','exporting','canceling'].includes(highlightCutStatus?.phase))return toast('已有高光任务正在处理',true);
+ page='recording';recordingSubpage='highlight';recordingViewerId='';
+ highlightCutUi.currentId='';
+ Object.assign(highlightCutUi,{timelineView:'source',timelineZoom:1,playheadSec:0,playMode:'clip',excludedOpen:false,playing:false});
+ highlightCutStatus={
+  ...(highlightCutStatus||{}),phase:'scanning',segments:[],excluded:[],files:[],error:'',warnings:[],
+  progress:{stage:'metadata',percent:1,message:'正在读取录像信息',fileIndex:0,totalFiles:1}
+ };
+ renderWithMotion('.q-content',{axis:'x',direction:1,distance:10});
+ try{applyHighlightCutStatus(await api.scanHighlightRecording(id));}
+ catch(error){toast(quickErrorMessage(error),true);try{applyHighlightCutStatus(await api.highlightCutStatus(),{forceRender:true});}catch(_){render();}}
+}
+function highlightRow(id=highlightCutUi.currentId){return (highlightCutStatus?.segments||[]).find(item=>item.id===id)||null;}
+function replaceHighlightSegments(segments,{currentId=highlightCutUi.currentId,structural=false,playhead=null,message=''}={}){
+ highlightCutStatus={...(highlightCutStatus||{}),segments};
+ if(currentId)highlightCutUi.currentId=currentId;
+ selectHighlightSegment();
+ const current=currentHighlightSegment();
+ if(Number.isFinite(playhead))highlightCutUi.playheadSec=Math.max(0,Math.min(Number(current?.sourceDurationSec)||0,playhead));
+ else if(current)highlightCutUi.playheadSec=Math.max(0,Math.min(Number(current.sourceDurationSec)||0,Number(highlightCutUi.playheadSec)||current.inSec));
+ if(structural)render();else patchHighlightCutDom();
+ queueHighlightSegmentSync();
+ if(message)toast(message);
+ return current;
+}
+function updateHighlightSegmentLocal(id,patch,{seekTo=null,commit=false,quiet=true}={}){
+ const status=highlightCutStatus||{segments:[],files:[]};
+ const result=QingchangHighlightCutModel.updateSegment(status.segments||[],id,patch);
+ if(!result.ok){if(!quiet)toast(result.error,true);return false;}
+ highlightCutStatus={...status,segments:result.segments};
+ if(id===highlightCutUi.currentId&&Number.isFinite(seekTo))highlightCutUi.playheadSec=seekTo;
+ patchHighlightCutDom();
+ if(Number.isFinite(seekTo))seekHighlightPreview(seekTo);
+ if(commit)queueHighlightSegmentSync();
+ return true;
+}
+function applyHighlightTimelineTrim(id,field,time){
+ const row=highlightRow(id);
+ if(!row)return;
+ const value=Number(time)||0;
+ const next=field==='outSec'
+  ?Math.max(row.inSec+.5,Math.min(row.sourceDurationSec,value))
+  :Math.max(0,Math.min(row.outSec-.5,value));
+ updateHighlightSegmentLocal(id,{[field]:next},{seekTo:field==='outSec'?Math.min(next,row.sourceDurationSec):next});
+}
+function applyHighlightTimelineMove(id,delta,edit){
+ const row=highlightRow(id);
+ if(!row||!edit)return;
+ if(!edit.base){edit.base={inSec:row.inSec,outSec:row.outSec};}
+ const minimal=-edit.base.inSec,maximal=row.sourceDurationSec-edit.base.outSec;
+ const shift=Math.max(minimal,Math.min(maximal,Number(delta)||0));
+ updateHighlightSegmentLocal(id,{inSec:edit.base.inSec+shift,outSec:edit.base.outSec+shift},{seekTo:edit.base.inSec+shift});
+}
+function highlightVideo(){
+ return document.querySelector('[data-highlight-preview]');
+}
+function toggleHighlightPlayback(){
+ const video=highlightVideo(),row=currentHighlightSegment();
+ if(!video||!row)return;
+ if(!video.paused||QingchangHighlightCutPage.isPreviewPending(video)){QingchangHighlightCutPage.pausePreview(video);return;}
+  const needsSeek=video.currentTime<Number(row.inSec)||video.currentTime>=Number(row.outSec)-.025;
+  const target=needsSeek?Number(row.inSec)||0:Number(video.currentTime)||0;
+  highlightCutUi.playheadSec=target;
+  QingchangHighlightCutPage.seekAndPlayVideo(video,target).then(ok=>{if(ok===false)toast('画面还没准备好，请点监视器重新播放',true);}).catch(()=>toast('预览没有开始播放，请点监视器重新播放',true));
+}
+function stepHighlightPlayback(seconds){
+ const video=highlightVideo(),row=currentHighlightSegment();
+ if(!video||!row)return;
+ const target=Math.max(0,Math.min(Number(row.sourceDurationSec)||0,Number(video.currentTime||0)+(Number(seconds)||0)));
+ seekHighlightPreview(target);
+}
+function setHighlightInAtPlayhead(){
+ const row=currentHighlightSegment(),video=highlightVideo();
+ if(!row||!video)return;
+ const value=Math.min(Number(row.outSec)-.5,Number(video.currentTime)||0);
+ updateHighlightSegmentLocal(row.id,{inSec:value},{seekTo:value,commit:true});
+}
+function setHighlightOutAtPlayhead(){
+ const row=currentHighlightSegment(),video=highlightVideo();
+ if(!row||!video)return;
+ const value=Math.max(Number(row.inSec)+.5,Number(video.currentTime)||0);
+ updateHighlightSegmentLocal(row.id,{outSec:value},{seekTo:value,commit:true});
+}
+function splitCurrentHighlightSegment(){
+ const row=currentHighlightSegment(),video=highlightVideo();
+ if(!row||!video)return;
+ const at=Number(video.currentTime)||highlightCutUi.playheadSec;
+ const stamp=Date.now();
+ const result=QingchangHighlightCutModel.splitClipAt(highlightCutStatus?.segments||[],row.id,at,{leftId:`${row.id}-a-${stamp}`,rightId:`${row.id}-b-${stamp}`});
+ if(!result.ok)return toast(result.error,true);
+ highlightCutUi.playheadSec=at;
+ replaceHighlightSegments(result.segments,{currentId:result.second.id,structural:true,playhead:at,message:'已在播放头处分割片段'});
+}
+function removeCurrentHighlightSegment(){
+ const row=currentHighlightSegment();
+ if(!row)return;
+ const rows=QingchangHighlightCutModel.removeSegment(highlightCutStatus?.segments||[],row.id);
+ if(rows.length===(highlightCutStatus?.segments||[]).length)return;
+ highlightCutUi.currentId=rows[Math.max(0,Math.min(rows.length-1,highlightCutUi.currentId===row.id?0:0))]?.id||'';
+ replaceHighlightSegments(rows,{structural:true});
+}
+function addManualHighlightSegment(){
+ const row=currentHighlightSegment();
+ if(!row)return;
+ const selected=(highlightCutStatus?.segments||[]).findIndex(item=>item.id===row.id);
+ const duration=Number(row.sourceDurationSec)||0;
+ const segmentDuration=Math.min(5,Math.max(.5,duration));
+ const inSec=Math.max(0,Math.min(duration-segmentDuration,Number(highlightCutUi.playheadSec)||0));
+ const added=QingchangHighlightCutModel.addManualClip(highlightCutStatus?.segments||[],{
+  id:`manual-${Date.now()}`,sourcePath:row.sourcePath,sourceFileName:row.sourceFileName,sourceDurationSec:row.sourceDurationSec,
+  width:row.width,height:row.height,fps:row.fps,kind:'kill',inSec,outSec:inSec+segmentDuration,eventSec:null,
+  ocrText:'手动新增片段',thumbnailPath:'',thumbnailUrl:'',bannerPath:'',bannerUrl:'',hasAudio:row.hasAudio,
+  insertAt:Math.max(0,selected+1)
+ });
+ if(!added.ok)return toast(added.error,true);
+ replaceHighlightSegments(added.segments,{currentId:added.segment.id,structural:true,playhead:inSec,message:'已新增一段，可拖动入出点继续精剪'});
+}
+function copyHighlightSegment(id){
+ const rows=highlightCutStatus?.segments||[];
+ const index=rows.findIndex(item=>item.id===id),row=rows[index];
+ if(!row)return;
+ const added=QingchangHighlightCutModel.addManualClip(rows,{...row,id:`copy-${Date.now()}`,eventId:'',insertAt:index+1});
+ if(!added.ok)return toast(added.error,true);
+ replaceHighlightSegments(added.segments,{currentId:added.segment.id,structural:true,playhead:added.segment.inSec,message:'已复制片段'});
+}
+function reorderHighlightClip(fromId,toIndex){
+ const rows=highlightCutStatus?.segments||[];
+ const fromIndex=rows.findIndex(item=>item.id===fromId);
+ if(fromIndex<0)return;
+ const result=QingchangHighlightCutModel.reorderClips(rows,fromId,toIndex);
+ if(!result.ok)return toast(result.error,true);
+ highlightCutStatus={...highlightCutStatus,segments:result.segments};
+ patchHighlightCutDom();
+ queueHighlightSegmentSync();
+}
+function moveHighlightClip(id,direction){
+ const rows=highlightCutStatus?.segments||[];
+ const index=rows.findIndex(item=>item.id===id);
+ if(index<0)return;
+ const target=index+(direction==='up'?-1:1);
+ if(target<0||target>=rows.length)return;
+ reorderHighlightClip(id,target>index?target+1:target);
+}
+function nextHighlightSegment(){
+ const rows=highlightCutStatus?.segments||[];
+ const index=rows.findIndex(item=>item.id===highlightCutUi.currentId);
+ return rows.find((item,currentIndex)=>currentIndex>index&&item.selected!==false)||null;
+}
+function handleHighlightPreviewEnd(){
+ const video=highlightVideo();
+ if(highlightCutUi.playMode==='sequence'){
+  const next=nextHighlightSegment();
+  if(next){
+   highlightCutUi.currentId=next.id;highlightCutUi.playheadSec=next.inSec;
+   patchHighlightCutDom();
+    requestAnimationFrame(()=>{const player=highlightVideo();if(!player)return;QingchangHighlightCutPage.seekAndPlayVideo(player,next.inSec).catch(()=>{});});
+   return;
+  }
+ }
+ if(video)highlightCutUi.playheadSec=Number(video.currentTime)||0;
+ highlightCutUi.playing=false;
+ QingchangHighlightCutPage.patchPlayback(document.querySelector('.highlight-cut-page'),currentHighlightSegment(),highlightUiView());
+}
+function mountHighlightCutPage(){
+ highlightCutPageCleanup?.();
+ highlightCutPageCleanup=()=>{};
+ if(page!=='recording'||recordingSubpage!=='highlight')return;
+ const root=document.querySelector('.highlight-cut-page');
+ highlightCutPageCleanup=QingchangHighlightCutPage.mount(root,{
+  onDropFiles:highlightFilesFromDrop,
+  onSeek:time=>seekHighlightPreview(time),
+  onTrim:(id,field,time)=>applyHighlightTimelineTrim(id,field,time),
+  onMoveClip:(id,delta,edit)=>applyHighlightTimelineMove(id,delta,edit),
+  onEditCommit:()=>queueHighlightSegmentSync(),
+  onPreviewTime:time=>{highlightCutUi.playing=!(highlightVideo()?.paused??true);syncHighlightPlaybackUi(time);},
+  onPreviewEnd:handleHighlightPreviewEnd,
+  onTogglePlay:toggleHighlightPlayback,
+  onStep:stepHighlightPlayback,
+  onSetIn:setHighlightInAtPlayhead,
+  onSetOut:setHighlightOutAtPlayhead,
+  onSplit:splitCurrentHighlightSegment,
+  onRemove:removeCurrentHighlightSegment,
+  onReorder:reorderHighlightClip,
+  onTimelineZoom:zoom=>{highlightCutUi.timelineZoom=Math.max(1,Math.min(8,Number(zoom)||1));QingchangHighlightCutPage.patchTimelineZoom(root,highlightCutUi.timelineZoom);}
+ });
+}
+async function highlightCutAction(act,target){
+ const status=highlightCutStatus||{phase:'idle',segments:[],excluded:[]};
+ if(act==='highlight-select'){
+  const id=target.dataset.highlightCard||target.closest?.('[data-highlight-card]')?.dataset.highlightCard||'';
+  if(!id){return;}
+  selectHighlightSegment(id);
+  const selected=currentHighlightSegment();
+  if(selected)highlightCutUi.playheadSec=selected.inSec;
+  patchHighlightCutDom();
+  if(selected)seekHighlightPreview(selected.inSec);
+  return;
+ }
+ if(act==='highlight-play'){
+  const id=target.dataset.id||highlightCutUi.currentId;
+  selectHighlightSegment(id);
+  const selected=currentHighlightSegment();
+  if(selected)highlightCutUi.playheadSec=selected.inSec;
+  patchHighlightCutDom();
+   const video=document.querySelector('[data-highlight-preview]');
+   if(video&&selected){
+    const played=await QingchangHighlightCutPage.seekAndPlayVideo(video,selected.inSec);
+    if(!played)toast('预览没有开始播放，请点播放器上的播放按钮',true);
+   }
+  return;
+ }
+ if(act==='highlight-nudge'){
+  const id=target.dataset.id||'';
+  const field=target.dataset.field==='outSec'?'outSec':'inSec';
+  const delta=Number(target.dataset.delta)||0;
+  const row=(status.segments||[]).find(item=>item.id===id);
+  if(!row)return toast('这个高光片段已经不存在',true);
+  const result=QingchangHighlightCutModel.updateSegment(status.segments,id,{[field]:row[field]+delta});
+  if(!result.ok)return toast(result.error,true);
+  highlightCutStatus={...status,segments:result.segments};
+  selectHighlightSegment(id);
+  patchHighlightCutDom();
+  queueHighlightSegmentSync();
+  return;
+ }
+ if(act==='highlight-toggle-play'){toggleHighlightPlayback();return;}
+ if(act==='highlight-step'){stepHighlightPlayback(Number(target.dataset.seconds)||0);return;}
+ if(act==='highlight-set-in'){setHighlightInAtPlayhead();return;}
+ if(act==='highlight-set-out'){setHighlightOutAtPlayhead();return;}
+ if(act==='highlight-split'){splitCurrentHighlightSegment();return;}
+ if(act==='highlight-add-manual'){addManualHighlightSegment();return;}
+ if(act==='highlight-copy'){copyHighlightSegment(target.dataset.id||highlightCutUi.currentId);return;}
+ if(act==='highlight-move'){moveHighlightClip(target.dataset.id||'',target.dataset.direction||'down');return;}
+ if(act==='highlight-rate'){
+  highlightCutUi.exportRate=Number(target.dataset.rate)===1.1?1.1:1;
+  render();
+  return;
+ }
+ if(act==='highlight-preview-mode'){
+  highlightCutUi.playMode=target.dataset.mode==='sequence'?'sequence':'clip';
+  patchHighlightCutDom();
+  return;
+ }
+ if(act==='highlight-timeline-view'){
+  highlightCutUi.timelineView=target.dataset.view==='output'?'output':'source';
+  render();
+  return;
+ }
+ if(act==='highlight-timeline-open'){
+  const id=target.dataset.id||target.closest?.('[data-output-clip]')?.dataset.id||'';
+  if(id){highlightCutUi.currentId=id;highlightCutUi.timelineView='source';const row=highlightRow(id);highlightCutUi.playheadSec=row?.inSec||0;render();if(row)seekHighlightPreview(row.inSec);}
+  return;
+ }
+ if(act==='highlight-seek-event'){
+  const row=highlightRow(target.dataset.id||'');
+  if(row){highlightCutUi.currentId=row.id;highlightCutUi.playheadSec=Number(row.eventSec)||row.inSec;patchHighlightCutDom();seekHighlightPreview(highlightCutUi.playheadSec);}
+  return;
+ }
+ if(act==='highlight-excluded-toggle'){
+  highlightCutUi.excludedOpen=!highlightCutUi.excludedOpen;
+  QingchangHighlightCutPage.patchExcluded(document.querySelector('.highlight-cut-page'),(status.excluded||[]).length,highlightCutUi.excludedOpen);
+  return;
+ }
+ if(act==='highlight-excluded-close'){
+  highlightCutUi.excludedOpen=false;
+  QingchangHighlightCutPage.patchExcluded(document.querySelector('.highlight-cut-page'),(status.excluded||[]).length,false);
+  return;
+ }
+ if(act==='highlight-remove'){
+  const id=target.dataset.id||highlightCutUi.currentId;
+  const rows=QingchangHighlightCutModel.removeSegment(status.segments,id);
+  if(rows.length===status.segments.length)return;
+  highlightCutUi.currentId=rows[0]?.id||'';
+  replaceHighlightSegments(rows,{structural:true});
+  return;
+ }
+ if(act==='highlight-choose-files'){
+  const files=await api.chooseHighlightFiles();
+  if(files?.length)await startHighlightScan(files);
+  return;
+ }
+ if(act==='highlight-cancel'){
+  try{applyHighlightCutStatus(await api.cancelHighlightCut());}
+  catch(error){toast(quickErrorMessage(error),true);}
+  return;
+ }
+ if(act==='highlight-restore'){
+  try{
+   const result=await api.restoreHighlightCut(target.dataset.id||'');
+   const current=result?.segment;
+   if(current?.id){highlightCutUi.currentId=current.id;highlightCutUi.playheadSec=current.inSec;}
+   applyHighlightCutStatus(result,{forceRender:true});
+   toast('已恢复到分镜，可以继续微调');
+  }catch(error){toast(quickErrorMessage(error),true);}
+  return;
+ }
+ if(act==='highlight-choose-output'){
+  try{
+   const result=await api.chooseHighlightOutput();
+   if(result?.canceled)return;
+   applyHighlightCutStatus(result,{forceRender:true});
+  }catch(error){toast(`输出目录不可用：${quickErrorMessage(error)}`,true);}
+  return;
+ }
+ if(act==='highlight-export'){
+  if(['scanning','exporting','canceling'].includes(status.phase))return toast('当前任务还没有结束',true);
+  const selected=(status.segments||[]).filter(item=>item.selected!==false);
+  if(!selected.length)return toast('请至少勾选一段高光',true);
+  if(!status.outputDirectory)return toast('请先选择输出目录',true);
+  highlightCutStatus={...status,phase:'exporting',error:'',progress:{stage:'export',percent:72,message:'正在准备导出',fileIndex:0,totalFiles:selected.length}};
+  render();
+  try{
+   applyHighlightCutStatus(await api.exportHighlightCut({
+    mode:highlightCutUi.exportMode==='slices'?'slices':'merged',
+    rate:highlightCutUi.exportRate,
+    includeSrt:highlightCutUi.exportMode==='srt',
+    segments:selected
+   }));
+   toast('高光导出完成');
+  }catch(error){toast(`高光没有导出完成：${quickErrorMessage(error)}`,true);try{applyHighlightCutStatus(await api.highlightCutStatus(),{forceRender:true});}catch(_){render();}}
+  return;
+ }
+ if(act==='highlight-open-output'){
+  try{await api.openHighlightOutput();}
+  catch(error){toast(quickErrorMessage(error),true);}
+ }
 }
 function patchActiveRecordingStatus(status){
  const root=$('.recording-page');
@@ -711,7 +1277,7 @@ function applyRecordingStatus(value){
  if(Array.isArray(status.recordings)){
   state.recordings=status.recordings.map(({url,missing,...record})=>QingchangRecordingModel.normalizeRecording(record)).filter(Boolean);
  }
- if(page==='recording'&&!appBackgroundMode){
+ if(page==='recording'&&recordingSubpage==='recordings'&&!appBackgroundMode){
   const patched=QingchangRecordingModel.shouldPatchRecordingStatus(previousStatus,recordingStatus)&&patchActiveRecordingStatus(recordingStatus);
   if(!patched)render();
  }
@@ -751,6 +1317,21 @@ function recordingResultError(result){
  return String(result.error||result.status?.message||result.status?.warning?.message||'录制操作未完成').replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'');
 }
 async function recordingAction(act,target){
+ if(act==='recording-subpage'){
+  const next=target.dataset.subpage==='highlight'?'highlight':'recordings';
+  if(recordingSubpage===next&&page==='recording')return;
+  recordingSubpage=next;
+  recordingViewerId='';
+  renderWithMotion('.q-content',{axis:'x',direction:next==='highlight'?1:-1,distance:10});
+  return;
+ }
+ if(act==='recording-highlight'){
+  const records=[...(recordingStatus?.recordings||state.recordings||[]),...(recordingStatus?.lastSaved?[recordingStatus.lastSaved]:[])];
+  const record=records.find(item=>item.id===target.dataset.id);
+  if(!record)return toast('录像记录不存在',true);
+  if(record.missing)return toast('录像文件已被移动或删除',true);
+  return startHighlightRecording(record.id);
+ }
  if(recordingBusy&&!['recording-close-viewer'].includes(act))return toast('录制操作正在处理中，请稍候',true);
  if(act==='recording-toggle-settings'){
   if(!QingchangRecordingModel.canStart(recordingStatus?.phase))return toast('录制或保存过程中会自动收起设置，结束后再调整',true);
@@ -861,7 +1442,7 @@ async function recordingAction(act,target){
 }
 function closeRecordingViewer(){recordingViewerId='';recordingViewerError='';render();}
 function rentalLeaseById(leaseId){return (state.rentalLeases||[]).find(x=>x.id===leaseId)||null;}
-function rentalPlatformText(lease){return [lease?.platform||'未填平台',lease?.region||'未填区服'].join(' / ');}
+function rentalPlatformText(lease){return QingchangRentalModel.areaLabel(lease)||'未填登录大区';}
 async function rentalGuard(lease,{ignoreOrderId='',askExpired=true}={}){
  if(!lease)return {ok:false,message:'租号资料不存在，请重新选择账号'};
  const status=QingchangRentalModel.status(state,lease);
@@ -882,36 +1463,35 @@ async function rentalGuard(lease,{ignoreOrderId='',askExpired=true}={}){
  return {ok:true};
 }
 function rentalStatusOptions(selected){
- return QingchangRentalModel.PLATFORMS.map(platform=>`<option ${selected===platform?'selected':''}>${esc(platform)}</option>`).join('');
-}
-const RENTAL_REGIONS=['Q区','V区'];
-function rentalRegionOptions(current){
- const value=String(current||'');
- const legacy=value&&!RENTAL_REGIONS.includes(value);
- return `<option value="" ${!value?'selected':''}>请选择</option>${RENTAL_REGIONS.map(region=>`<option value="${esc(region)}" ${value===region?'selected':''}>${esc(region)}</option>`).join('')}${legacy?`<option value="${esc(value)}" selected>${esc(value)}（历史值）</option>`:''}`;
+ const value=String(selected||'');
+ const legacy=value&&!QingchangRentalModel.PLATFORMS.includes(value)?`<option value="${esc(value)}" selected>${esc(value)}（历史值）</option>`:'';
+ return `${legacy}${QingchangRentalModel.PLATFORMS.map(platform=>`<option ${value===platform?'selected':''}>${esc(platform)}</option>`).join('')}`;
 }
 function openRentalEditor(lease=null){
  const editing=!!lease;
  accountModal={kind:'rental-edit',id:lease?.id||null};
  const quick=state.settings.quick||{};
  const field=(key,label,value='',type='text',extra='')=>`<div class="field"><label for="m-rental-${key}">${label}</label><input id="m-rental-${key}" type="${type}" ${type==='number'?'min="0" step="any"':''} value="${esc(value??'')}" ${extra}></div>`;
- const priceField=(prefix,label)=>{const preset=rentalPricePreset(lease,prefix,quick);return `<div class="field"><label for="m-rental-${prefix}-price">${label}</label><div class="settings-price-control rental-price-control"><input id="m-rental-${prefix}-price" type="number" min="0" step="any" value="${esc(preset.price??'')}" placeholder="留空表示未设置"><select id="m-rental-${prefix}-price-unit" aria-label="${label}单位"><option value="" ${!preset.unit?'selected':''}>请选择单位</option><option value="cny" ${preset.unit==='cny'?'selected':''}>元</option><option value="game" ${preset.unit==='game'?'selected':''}>哈夫币</option></select></div></div>`;};
+  const suitMode=lease?.suitBillingMode||quick.defaultSuitBillingMode||'suit';
+  const preservedRegion=QingchangRentalModel.logicalRegion(lease?.platform||'',lease?.region||'');
+  const priceField=(prefix,label)=>{const preset=rentalPricePreset(lease,prefix,quick);const visible=prefix==='ammo'||(suitMode==='split'?['helmet','armor'].includes(prefix):prefix==='suit');return `<div class="qc-collapse rental-default-price-row${visible?' is-open':''}" data-rental-default-price="${prefix}" aria-hidden="${!visible}"><div><div class="field"><label for="m-rental-${prefix}-price">${label}</label><div class="settings-price-control rental-price-control"><input id="m-rental-${prefix}-price" type="number" min="0" step="any" value="${esc(preset.price??'')}" placeholder="留空表示未设置"><select id="m-rental-${prefix}-price-unit" aria-label="${label}单位"><option value="" ${!preset.unit?'selected':''}>请选择单位</option><option value="cny" ${preset.unit==='cny'?'selected':''}>元</option><option value="game" ${preset.unit==='game'?'selected':''}>哈夫币</option></select></div></div></div></div>`;};
  const ratio=QingchangRentalModel.ratioCoinsToWan(rentalRatioPreset(lease,quick));
- const suitMode=lease?.suitBillingMode||quick.defaultSuitBillingMode||'suit';
  const settlementMode=lease?.settlementMode||quick.defaultRentalSettlementMode||'per-order';
+ const balanceField=(key,label,value)=>`<div class="field"><label for="m-rental-${key}">${label}</label><input id="m-rental-${key}" data-coin-format inputmode="decimal" value="${esc(value??'')}" placeholder="例如 1亿 或 100,000,000" autocomplete="off"><small class="coin-input-help" data-coin-help>${esc(coinInputHelpText(value??''))}</small></div>`;
  const body=`<div class="form-grid rental-form-grid">
   <div class="field"><label for="m-rental-remark">备注</label><input id="m-rental-remark" value="${esc(lease?.remark||'')}" autocomplete="off"></div>
   <div class="field"><label for="m-rental-login">登录账号（必填）</label><input id="m-rental-login" value="${esc(lease?.loginAccount||'')}" autocomplete="off"></div>
-  <div class="field"><label for="m-rental-password">密码</label><input id="m-rental-password" type="password" value="" placeholder="${editing?'留空表示不修改':'可暂缺，稍后补齐'}" autocomplete="new-password"></div>
-  <div class="field"><label for="m-rental-platform">登录平台</label><select id="m-rental-platform"><option value="" ${!lease?.platform?'selected':''}>未填写</option>${rentalStatusOptions(lease?.platform||'')}</select></div>
-  <div class="field"><label for="m-rental-region">区服</label><select id="m-rental-region">${rentalRegionOptions(lease?.region||'')}</select></div>
+   <div class="field"><label for="m-rental-password">密码</label><input id="m-rental-password" type="password" value="" placeholder="${editing?'留空表示不修改':'可稍后补'}" autocomplete="new-password"></div>
+  <div class="field"><label for="m-rental-platform">登录大区</label><select id="m-rental-platform">${rentalStatusOptions(lease?.platform||'')}</select></div>
+   <input id="m-rental-region" type="hidden" value="${esc(preservedRegion)}">
   <div class="field"><label for="m-rental-source">租号来源</label><input id="m-rental-source" value="${esc(lease?.source||'')}" placeholder="例如：某租号平台 / 号主" autocomplete="off"></div>
   <div class="field"><label for="m-rental-rented">租用时间</label><input id="m-rental-rented" type="date" value="${esc(lease?.rentedAt||'')}"></div>
   <div class="field"><label for="m-rental-expires">到期时间</label><input id="m-rental-expires" type="date" value="${esc(lease?.expiresAt||'')}"></div>
   <div class="field full"><label for="m-rental-note">补充说明</label><textarea id="m-rental-note">${esc(lease?.note||'')}</textarea></div>
 </div>
-<p class="workflow-note rental-form-note">密码可暂缺，列表会提示“登录资料还没填完”；到期时间可留空，未填时显示“未记录”，到期不会自动退号，也不会改账。</p><details class="order-create-options" open><summary>默认计费（只影响之后新建的使用记录）</summary><div class="form-grid">${field('ratio','1 元兑换多少万哈夫币',ratio,'number')}${priceField('suit','六套单价')}${priceField('helmet','六头单价')}${priceField('armor','六甲单价')}${priceField('ammo','AWM 子弹单价')}<div class="field"><label for="m-rental-suit-mode">头甲默认算法</label><select id="m-rental-suit-mode"><option value="suit" ${suitMode!=='split'?'selected':''}>按六套计费</option><option value="split" ${suitMode==='split'?'selected':''}>六头、六甲分开计费</option></select></div><div class="field"><label for="m-rental-settlement-mode">本次租用结算方式</label><select id="m-rental-settlement-mode"><option value="per-order" ${settlementMode!=='whole'?'selected':''}>按单结</option><option value="whole" ${settlementMode==='whole'?'selected':''}>还号统一结</option></select></div></div><p class="workflow-note">比例、单价和单位按“本次手改 → 该租号专属值 → 设置页默认值”预填。这里不是已经发生的费用；开始订单时仍要核对本次余额。</p></details><label class="rental-save-check"><input type="checkbox" id="m-rental-new-round"> 如果平台、区服和登录账号已存在，登记为新一轮租用</label><div class="notice" style="margin-top:13px">登录账号只去掉首尾空白；密码按原样保存。修改默认比例不会改变已经开始或已结算的记录。</div>`;
+ <p class="workflow-note rental-form-note">密码可稍后补；到期时间不会自动退号，也不会改账。</p><section class="rental-opening-balance"><div><b>起租余额</b><small>可选。填一次后，快速记账会自动沿用最新剩余。</small></div><div class="form-grid">${balanceField('initial-haufcoin','起租初始哈夫币',qingchangDomain.formatCoinInput(lease?.initialHaufcoin))}${balanceField('initial-total-asset','初始总资产',qingchangDomain.formatCoinInput(lease?.initialTotalAsset))}</div></section><details class="order-create-options" open><summary>默认计费</summary><div class="form-grid"><div class="field"><label for="m-rental-suit-mode">头甲默认算法</label><select id="m-rental-suit-mode"><option value="suit" ${suitMode!=='split'?'selected':''}>按六套计费</option><option value="split" ${suitMode==='split'?'selected':''}>六头、六甲分开计费</option></select></div>${field('ratio','1 元兑换多少万哈夫币',ratio,'number')}${priceField('suit','六套单价')}${priceField('helmet','六头单价')}${priceField('armor','六甲单价')}${priceField('ammo','AWM 子弹单价')}<div class="field"><label for="m-rental-settlement-mode">本次租用结算方式</label><select id="m-rental-settlement-mode"><option value="per-order" ${settlementMode!=='whole'?'selected':''}>按单结</option><option value="whole" ${settlementMode==='whole'?'selected':''}>还号统一结</option></select></div></div><p class="workflow-note">这里只是以后记账的默认参考价，不会改动之前的旧账。</p></details><label class="rental-save-check"><input type="checkbox" id="m-rental-new-round"> 如果登录大区和登录账号已存在，登记为新一轮租用</label>`;
  modal(editing?'编辑租号资料':'添加租号账号',body,'保存');
+  queueMicrotask(syncRentalDefaultPriceRows);
 }
 function openRentalImportPaste(){
  accountModal={kind:'rental-import-paste'};
@@ -933,7 +1513,7 @@ function rentalImportPreviewHtml(){
   const current=row.duplicate?QingchangRentalModel.currentRental(state,row):null;
   return `<article class="rental-import-row ${row.missingLogin?'has-error':''}" data-import-row="${index}"><div class="rental-import-row-head"><b>第 ${index+1} 行</b><span class="metric-note">源第 ${row.sourceLine||'—'} 行</span>${row.missingLogin?'<span class="pill red">缺少登录账号</span>':''}${row.missingPassword?'<span class="pill orange">还差密码</span>':''}${row.duplicate?`<span class="pill orange">重复：${esc(QingchangRentalModel.displayName(row.duplicate))}</span>`:row.inBatchDuplicate!=null?`<span class="pill orange">与本批第 ${row.inBatchDuplicate+1} 行重复</span>`:''}<span class="rental-row-spacer"></span><label><input type="checkbox" data-import-include="${index}" ${row.skip?'':'checked'}> 导入</label>${row.duplicate?`<select data-import-resolution="${index}" aria-label="重复账号处理方式"><option value="skip" ${row.resolution==='skip'||!row.resolution?'selected':''}>跳过（默认）</option><option value="update" ${row.resolution==='update'?'selected':''} ${current?'':'disabled title="没有可更新的当前租用资料"'}>更新当前租用资料</option><option value="new" ${row.resolution==='new'?'selected':''}>登记为新一轮租用</option></select>`:''}</div><div class="rental-import-fields">${[
    ['remark','备注名','text'],['login','登录账号','text']
-  ].map(([key,label,type])=>`<div class="field"><label>${label}</label><input type="${type}" data-import-field="${key}" data-import-index="${index}" value="${esc(key==='login'?row.loginAccount:row.remark)}" autocomplete="off"></div>`).join('')}<div class="field"><label>密码</label><div class="rental-import-password"><input id="import-password-${index}" type="password" data-import-field="password" data-import-index="${index}" value="${esc(row.password||'')}" autocomplete="off"><button class="btn sm" data-act="rental-import-reveal" data-target="import-password-${index}" aria-label="显示或隐藏第 ${index+1} 行密码">显示</button></div></div><div class="field"><label>平台</label><select data-import-field="platform" data-import-index="${index}"><option value="" ${!row.platform?'selected':''}>未填写</option>${QingchangRentalModel.PLATFORMS.map(platform=>`<option ${row.platform===platform?'selected':''}>${esc(platform)}</option>`).join('')}</select></div>${[
+   ].map(([key,label,type])=>`<div class="field"><label>${label}</label><input type="${type}" data-import-field="${key}" data-import-index="${index}" value="${esc(key==='login'?row.loginAccount:row.remark)}" autocomplete="off"></div>`).join('')}<div class="field"><label>密码</label><div class="rental-import-password"><input id="import-password-${index}" type="password" data-import-field="password" data-import-index="${index}" value="${esc(row.password||'')}" autocomplete="off"><button class="btn sm" data-act="rental-import-reveal" data-target="import-password-${index}" aria-label="显示或隐藏第 ${index+1} 行密码">显示</button></div></div><div class="field"><label>平台</label><select data-import-field="platform" data-import-index="${index}">${rentalStatusOptions(row.platform||'')}</select></div>${[
    ['region','区服','text'],['source','租号来源','text'],['expires','到期时间','date'],['ratio','比例（万/元）','number'],['suitPrice','六套单价','number'],['ammoPrice','子弹单价','number']
   ].map(([key,label,type])=>`<div class="field"><label>${label}</label><input type="${type}" ${type==='number'?'min="0" step="any"':''} data-import-field="${key}" data-import-index="${index}" value="${esc(key==='expires'?QingchangRentalModel.normalizeDate(row.expiresAt):key==='ratio'?row.ratio:key==='suitPrice'?row.suitPrice:key==='ammoPrice'?row.ammoPrice:key==='source'?row.source:row.region)}" autocomplete="off"></div>`).join('')}</div>${row.duplicate?'<p class="rental-import-note">更新只改备注、来源、租期和默认单价，不覆盖旧密码、旧使用记录或旧订单金额。</p>':''}</article>`;
  }).join('')}</div><p class="rental-import-note">密码默认隐藏；确认导入后才会保存。缺少登录账号的行必须补齐或取消勾选。</p>`;
@@ -968,13 +1548,15 @@ async function openRentalForOrder(lease){
  const guard=await rentalGuard(lease,{askExpired:false});
  if(!guard.ok)return toast(guard.message,true);
  const orders=(state.orders||[]).filter(order=>['未开始','进行中','已暂停'].includes(order.status));
- accountModal={kind:'rental-order',id:lease.id};
+ const defaultSplitCount=qingchangDomain.normalizeSplitCount(state.settings.quick?.defaultSplitCount);
+ accountModal={kind:'rental-order',id:lease.id,splitCount:defaultSplitCount};
  const itemField=(key,label,value='')=>`<div class="field"><label for="m-rental-${key}">${label}</label><input id="m-rental-${key}" type="number" min="0" step="any" value="${esc(value??'')}"></div>`;
  const unitField=prefix=>`<div class="field" data-rental-price-unit><label for="m-rental-${prefix}-unit">单价单位</label><select id="m-rental-${prefix}-unit"><option value="">请选择</option><option value="game">哈夫币（按比例折算）</option><option value="cny">人民币（直接计算）</option></select></div>`;
  const prices=Object.fromEntries(['suit','helmet','armor','ammo'].map(prefix=>[prefix,rentalPricePreset(lease,prefix)]));
    const defaultCommission=qingchangDomain.normalizeCommissionRate(state.settings.quick?.defaultCommissionRate)??0;
-   const body=`<div class="notice">账号：<strong>${esc(QingchangRentalModel.displayName(lease))}</strong> · ${esc(rentalPlatformText(lease))} · 登录账号 ${esc(QingchangRentalModel.maskAccount(lease.loginAccount))}<br>本次仍要核对开始余额或开始总资产；比例、单价和单位会按“租号专属值 → 设置页默认值”带入。比例只填万位：450000 币/元应填 45；裸数字 0.1 表示 0.1 币，不是 0.1M。</div><div class="form-grid" style="margin-top:14px"><div class="field"><label for="m-rental-order-mode">使用方式</label><select id="m-rental-order-mode"><option value="new">新建订单</option><option value="existing" ${orders.length?'':'disabled'}>加入现有订单</option></select></div><div class="field" data-rental-new-only><label for="m-rental-order-name">订单名称</label><input id="m-rental-order-name" placeholder="例如：体验单-98保688w" autocomplete="off"></div><div class="field" data-rental-new-only><label for="m-rental-order-commission">俱乐部抽成（%）</label><input id="m-rental-order-commission" type="number" min="0" max="100" step="0.1" value="${esc(defaultCommission)}"><small data-rental-commission-help>0 表示私单；收入和抽成可在接单跟踪里继续填。</small></div><div class="field"><label for="m-rental-order-basis">本单计费依据</label><select id="m-rental-order-basis"><option value="">请选择计费依据</option><option value="asset">总资产差额估算（不拆分物品）</option><option value="cash-items">纯币差额＋另收费项目</option></select><small>加入旧订单时沿用该订单的计费依据；旧版订单保持原值。</small></div></div><div class="form-grid" style="margin-top:13px"><div class="field" data-rental-start="asset"><label for="m-rental-order-start-total">开始总资产</label><input id="m-rental-order-start-total" data-coin-format placeholder="例如 317,814,999 或 317.8M" autocomplete="off"><small class="coin-input-help" data-coin-help>填游戏里显示的数字，例如 317,814,999 或 317.8M</small></div><div class="field" data-rental-start="cash-items legacy"><label for="m-rental-order-start">开始现金余额</label><input id="m-rental-order-start" data-coin-format placeholder="例如 317,814,999 或 317.8M" autocomplete="off"><small class="coin-input-help" data-coin-help>填游戏里显示的数字，例如 317,814,999 或 317.8M</small></div><div class="field"><label for="m-rental-order-ratio">租号比例 · 1 元兑换（万哈夫币）</label><input id="m-rental-order-ratio" type="number" min="0" step="any" value="${esc(QingchangRentalModel.ratioCoinsToWan(rentalRatioPreset(lease)))}"></div><div class="field"><label for="m-rental-suit-mode">头甲怎么算</label><select id="m-rental-suit-mode"><option value="suit">按六套计费</option><option value="split">六头、六甲分开计费</option></select></div></div><details class="order-create-options" data-rental-items="cash-items legacy"><summary>另收费项目（按需填写）</summary>${[['suit','六套'],['helmet','六头'],['armor','六甲'],['ammo','AWM 子弹']].map(([prefix,label])=>`<div class="order-create-optional" data-rental-head-item="${prefix}"><label><input type="checkbox" id="m-rental-${prefix}-used"> 本单${label}需要另收</label><div data-rental-item="${prefix}" hidden><div class="form-grid">${itemField(prefix+'-start','开始数量')}${itemField(prefix+'-end','结束数量')}${itemField(prefix+'-price','单价',prices[prefix].price)}${unitField(prefix)}</div></div></div>`).join('')}<p class="workflow-note">按套只算六套；分开算只算六头和六甲。另收费项目只按双方约定计算，不从纯币余额重复扣；旧账原有关系仍保留。</p><p class="workflow-note" data-rental-legacy-note hidden>旧版计费按人民币单价计算；旧记录仍保持原套价算法。</p></details><div data-rental-order-existing hidden style="margin-top:13px"><div class="field"><label for="m-rental-order-existing">加入哪一笔订单</label><select id="m-rental-order-existing"><option value="">请选择订单</option>${orders.map(order=>{const current=QingchangWorkflowProgress.currentSegment(order);return `<option value="${esc(order.id)}">${esc(order.name||'未命名订单')} · ${esc(order.status)}${current?` · 当前账号 ${esc(current.accountName||'未填写备注')}`:''}</option>`;}).join('')}</select></div><p class="rental-import-note" data-rental-existing-note>已有当前账号的订单会先进入换号流程，不会静默替换。</p></div><p class="workflow-note">保存后会立即开始使用这个账号；未使用的其他租号不会产生消耗记录。</p>`;
- modal('用这个租号开始订单',body,'保存并使用');
+   const body=`<div class="notice">账号：<strong>${esc(QingchangRentalModel.displayName(lease))}</strong> · ${esc(rentalPlatformText(lease))} · 登录账号 ${esc(QingchangRentalModel.maskAccount(lease.loginAccount))}<br>本次仍要核对开始余额或开始总资产；比例、单价和单位会按“租号专属值 → 设置页默认值”带入。比例只填万位：450000 币/元应填 45。</div><div class="form-grid" style="margin-top:14px"><div class="field"><label for="m-rental-order-mode">使用方式</label><select id="m-rental-order-mode"><option value="new">新建订单</option><option value="existing" ${orders.length?'':'disabled'}>加入现有订单</option></select></div><div class="field" data-rental-new-only><label for="m-rental-order-name">订单名称</label><input id="m-rental-order-name" placeholder="例如：体验单-98保688w" autocomplete="off"></div><div class="field" data-rental-new-only><label for="m-rental-order-commission">俱乐部抽成（%）</label><input id="m-rental-order-commission" type="number" min="0" max="100" step="0.1" value="${esc(defaultCommission)}"><small data-rental-commission-help>0 表示私单；收入和抽成可在接单跟踪里继续填。</small></div><div class="field"><label for="m-rental-order-basis">本单计费依据</label><select id="m-rental-order-basis"><option value="">请选择计费依据</option><option value="asset">总资产差额估算（不拆分物品）</option><option value="cash-items">纯币差额＋另收费项目</option></select><small>加入旧订单时沿用该订单的计费依据；旧版订单保持原值。</small></div></div><div class="form-grid" style="margin-top:13px"><div class="field" data-rental-start="asset"><label for="m-rental-order-start-total">开始总资产</label><input id="m-rental-order-start-total" data-coin-format placeholder="例如 1亿 或 8000万" autocomplete="off"><small class="coin-input-help" data-coin-help>可以直接粘贴游戏里看到的数字</small></div><div class="field" data-rental-start="cash-items legacy"><label for="m-rental-order-start">开始现金余额</label><input id="m-rental-order-start" data-coin-format placeholder="例如 1亿 或 8000万" autocomplete="off"><small class="coin-input-help" data-coin-help>可以直接粘贴游戏里看到的数字</small></div><div class="field"><label for="m-rental-order-ratio">租号比例 · 1 元兑换（万哈夫币）</label><input id="m-rental-order-ratio" type="number" min="0" step="any" value="${esc(QingchangRentalModel.ratioCoinsToWan(rentalRatioPreset(lease)))}"></div><div class="field"><label for="m-rental-suit-mode">头甲怎么算</label><select id="m-rental-suit-mode"><option value="suit">按六套计费</option><option value="split">六头、六甲分开计费</option></select></div></div><details class="order-create-options" data-rental-items="cash-items legacy"><summary>另收费项目（按需填写）</summary>${[['suit','六套'],['helmet','六头'],['armor','六甲'],['ammo','AWM 子弹']].map(([prefix,label])=>`<div class="order-create-optional" data-rental-head-item="${prefix}"><label><input type="checkbox" id="m-rental-${prefix}-used"> 本单${label}需要另收</label><div data-rental-item="${prefix}" hidden><div class="form-grid">${itemField(prefix+'-start','开始数量')}${itemField(prefix+'-end','结束数量')}${itemField(prefix+'-price','单价',prices[prefix].price)}${unitField(prefix)}</div></div></div>`).join('')}<p class="workflow-note">按套只算六套；分开算只算六头和六甲。另收费项目只按双方约定计算，不从纯币余额重复扣；旧账原有关系仍保留。</p><p class="workflow-note" data-rental-legacy-note hidden>旧版计费按人民币单价计算；旧记录仍保持原套价算法。</p></details><div data-rental-order-existing hidden style="margin-top:13px"><div class="field"><label for="m-rental-order-existing">加入哪一笔订单</label><select id="m-rental-order-existing"><option value="">请选择订单</option>${orders.map(order=>{const current=QingchangWorkflowProgress.currentSegment(order);return `<option value="${esc(order.id)}">${esc(order.name||'未命名订单')} · ${esc(order.status)}${current?` · 当前账号 ${esc(current.accountName||'未填写备注')}`:''}</option>`;}).join('')}</select></div><p class="rental-import-note" data-rental-existing-note>已有当前账号的订单会先进入换号流程，不会静默替换。</p></div><p class="workflow-note">保存后会立即开始使用这个账号；未使用的其他租号不会产生消耗记录。</p>`;
+  modal('用这个租号开始订单',body,'保存并使用');
+  $('#m-rental-order-commission')?.closest('.field')?.insertAdjacentHTML('afterend',`<div class="field" data-rental-new-only><label>收入归属</label><div class="qc-segment order-rental-split" role="radiogroup" aria-label="收入归属"><label class="qc-segment-option${defaultSplitCount===1?' is-selected':''}"><input type="radio" name="rental-order-split" value="1" ${defaultSplitCount===1?'checked':''}><span>1人独享</span></label><label class="qc-segment-option${defaultSplitCount===2?' is-selected':''}"><input type="radio" name="rental-order-split" value="2" ${defaultSplitCount===2?'checked':''}><span>2人平分</span></label></div><small>只影响本人收入，不改变订单总收入。</small></div>`);
   $('#m-rental-suit-mode').value=lease.suitBillingMode==='split'?'split':'suit';
   for(const prefix of ['suit','helmet','armor','ammo']){const node=$('#m-rental-'+prefix+'-unit');if(node)node.value=prices[prefix].unit;}
  syncRentalOrderControls();
@@ -985,7 +1567,7 @@ function syncRentalOrderControls(){
  const target=existing?state.orders.find(x=>x.id===$('#m-rental-order-existing')?.value):null;
  let basis=existing?(target?(!Object.hasOwn(target,'billingBasis')?'legacy':target.billingBasis):''):($('#m-rental-order-basis')?.value||'');
  if(existing){const select=$('#m-rental-order-basis');if(select){select.value=['asset','cash-items'].includes(basis)?basis:'';select.disabled=true;}}
- const newOnly=document.querySelector('[data-rental-new-only]');if(newOnly)newOnly.hidden=existing;
+  for(const newOnly of document.querySelectorAll('[data-rental-new-only]')||[])newOnly.hidden=existing;
  const existingBlock=document.querySelector('[data-rental-order-existing]');if(existingBlock)existingBlock.hidden=!existing;
  document.querySelectorAll('[data-rental-start]').forEach(n=>{n.hidden=!(n.dataset.rentalStart||'').split(/\s+/).includes(basis);});
  document.querySelectorAll('[data-rental-items]').forEach(n=>{n.hidden=!(n.dataset.rentalItems||'').split(/\s+/).includes(basis);});
@@ -1133,11 +1715,11 @@ function rentalSettlementForm(draft,lease,options={}){
   </div>
   <section class="rental-settlement-method-panel" data-rental-settlement-panel="asset" ${method==='asset'?'':'hidden'}>
    <h3>总资产差额</h3><p>只用于总资产模式。不要在这里再重复加头甲或子弹。</p>
-    <div class="form-grid"><div class="field"><label for="rental-settlement-start-total">开始总资产</label><input id="rental-settlement-start-total" data-coin-format inputmode="decimal" value="${esc(draft.startTotalText||draft.startTotal||'')}" placeholder="例如 317,814,999 或 317.8M"><small class="coin-input-help" data-coin-help>${esc(coinInputHelpText(draft.startTotalText||draft.startTotal||''))}</small></div><div class="field"><label for="rental-settlement-end-total">结束总资产</label><input id="rental-settlement-end-total" data-coin-format inputmode="decimal" value="${esc(draft.endTotalText||draft.endTotal||'')}" placeholder="例如 317,814,999 或 317.8M"><small class="coin-input-help" data-coin-help>${esc(coinInputHelpText(draft.endTotalText||draft.endTotal||''))}</small></div></div>
+    <div class="form-grid"><div class="field"><label for="rental-settlement-start-total">开始总资产</label><input id="rental-settlement-start-total" data-coin-format inputmode="decimal" value="${esc(draft.startTotalText||draft.startTotal||'')}" placeholder="例如 1亿 或 8000万"><small class="coin-input-help" data-coin-help>${esc(coinInputHelpText(draft.startTotalText||draft.startTotal||''))}</small></div><div class="field"><label for="rental-settlement-end-total">结束总资产</label><input id="rental-settlement-end-total" data-coin-format inputmode="decimal" value="${esc(draft.endTotalText||draft.endTotal||'')}" placeholder="例如 1亿 或 8000万"><small class="coin-input-help" data-coin-help>${esc(coinInputHelpText(draft.endTotalText||draft.endTotal||''))}</small></div></div>
   </section>
   <section class="rental-settlement-method-panel" data-rental-settlement-panel="cash" ${method==='cash'?'':'hidden'}>
    <h3>纯币与约定另收费</h3><p>先按哈夫币净消耗折算；没有另收费时，六套、六头、六甲和子弹都填 0。</p>
-     <div class="form-grid"><div class="field"><label for="rental-settlement-start-cash">开始哈夫币</label><input id="rental-settlement-start-cash" data-coin-format inputmode="decimal" value="${esc(draft.startCashText||draft.startCashBalance||'')}" placeholder="例如 317,814,999 或 317.8M"><small class="coin-input-help" data-coin-help>${esc(coinInputHelpText(draft.startCashText||draft.startCashBalance||''))}</small></div><div class="field"><label for="rental-settlement-end-cash">结束哈夫币</label><input id="rental-settlement-end-cash" data-coin-format inputmode="decimal" value="${esc(draft.endCashText||draft.endCashBalance||'')}" placeholder="例如 317,814,999 或 317.8M"><small class="coin-input-help" data-coin-help>${esc(coinInputHelpText(draft.endCashText||draft.endCashBalance||''))}</small></div><div class="field"><label for="rental-settlement-billable">或直接填应计费哈夫币</label><input id="rental-settlement-billable" data-coin-format inputmode="decimal" value="${esc(draft.billableCoins??'')}" placeholder="可选，例如 6,000,000"><small class="coin-input-help" data-coin-help>${esc(coinInputHelpText(draft.billableCoins??''))}</small></div></div>
+     <div class="form-grid"><div class="field"><label for="rental-settlement-start-cash">开始哈夫币</label><input id="rental-settlement-start-cash" data-coin-format inputmode="decimal" value="${esc(draft.startCashText||draft.startCashBalance||'')}" placeholder="例如 1亿 或 8000万"><small class="coin-input-help" data-coin-help>${esc(coinInputHelpText(draft.startCashText||draft.startCashBalance||''))}</small></div><div class="field"><label for="rental-settlement-end-cash">结束哈夫币</label><input id="rental-settlement-end-cash" data-coin-format inputmode="decimal" value="${esc(draft.endCashText||draft.endCashBalance||'')}" placeholder="例如 1亿 或 8000万"><small class="coin-input-help" data-coin-help>${esc(coinInputHelpText(draft.endCashText||draft.endCashBalance||''))}</small></div><div class="field"><label for="rental-settlement-billable">或直接填应计费哈夫币</label><input id="rental-settlement-billable" data-coin-format inputmode="decimal" value="${esc(draft.billableCoins??'')}" placeholder="可选，例如 6000万"><small class="coin-input-help" data-coin-help>${esc(coinInputHelpText(draft.billableCoins??''))}</small></div></div>
     <section class="rental-settlement-extra" data-rental-settlement-extras>
       <button type="button" class="rental-settlement-extra-toggle${extrasOpen?' is-open':''}" data-act="rental-settlement-toggle-extras" aria-expanded="${extrasOpen}"><span>商行另收的装备和费用</span><small>${extrasOpen?'收起':'展开'}</small></button>
       <div class="qc-collapse${extrasOpen?' is-open':''}" data-rental-settlement-extras-collapse aria-hidden="${!extrasOpen}"><div>
@@ -1393,8 +1975,13 @@ async function saveRentalSettlement(draft,confirmed=true){
  for(const shot of ['startAsset','startCash','endAsset','endCash'])draft=rentalSettlementSnapshotInput(draft,shot);
  const input={...draft,leaseId:lease.id,confirmed,markReturned:confirmed&&draft.markReturned!==false};
  const result=QingchangAccountingLedger.upsertRentalSettlement(state,input,{now:safeNow()});
- await commitState(result.state);
+ const nextState=confirmed&&input.markReturned
+  ? QingchangRentalModel.clearDefaultQuickLease(result.state,lease.id)
+  : result.state;
+ await commitState(nextState);
+ if(confirmed)trackTelemetry('rental_settle');
  rentalSelectedId=lease.id;
+ rentalBalanceCalibrationId='';
  await closeAccountModal({skipDirty:true});
  render();
  const settlementId=result.settlement.id;
@@ -1421,9 +2008,9 @@ async function registerRentalReturnOnly(leaseId){
   confirmLabel:'登记已归还',
   cancelLabel:'暂不登记'
  }))return;
- const next=structuredClone(state),item=next.rentalLeases.find(x=>x.id===lease.id);
+ const next=QingchangRentalModel.clearDefaultQuickLease(structuredClone(state),lease.id),item=next.rentalLeases.find(x=>x.id===lease.id);
  item.returnedAt=safeNow();item.updatedAt=safeNow();next.demo=false;
- await commitState(next);render();toast('已登记归还；不会重复扣号钱');
+ await commitState(next);rentalBalanceCalibrationId='';render();toast('已登记归还；不会重复扣号钱');
 }
 
 function openOrderIncomeAllocation(orderId){
@@ -1459,7 +2046,7 @@ function openAccountingExpenseEditor(expenseId=''){
   <div class="field"><label for="accounting-expense-lease">关联租号（可选）</label><select id="accounting-expense-lease"><option value="">不关联</option>${leases}</select></div>
   <div class="field full accounting-rental-mode" data-accounting-rental-mode-wrap hidden><span class="field-label">这笔已付号钱怎么记</span><label class="accounting-rental-mode-option${draft.rentalMode==='settlement'?' is-selected':''}"><input type="radio" name="accounting-rental-mode" value="settlement" ${draft.rentalMode==='settlement'?'checked':''}><span><b>登记还号统一结</b><small>打开这个租期的同一条整期结算，把金额填入实付；重复登记只更正原记录。</small></span></label><label class="accounting-rental-mode-option${draft.rentalMode!=='settlement'?' is-selected':''}"><input type="radio" name="accounting-rental-mode" value="independent" ${draft.rentalMode!=='settlement'?'checked':''}><span><b>独立附加费用</b><small>这是整期租金以外的补付、装备损耗等额外号钱，会单独进入租号详情。</small></span></label></div>
   <div class="field full"><label for="accounting-expense-note">备注</label><textarea id="accounting-expense-note" maxlength="500" placeholder="例如：额外装备损耗、补付租金">${esc(draft.note||'')}</textarea></div>
- </div><div class="notice">选“登记还号统一结”会复用原整期结算；只有明确选择“独立附加费用”才会新增第二条租号支出。</div>`,expense?'保存更正':'继续');
+ </div><div class="notice">选“登记还号统一结”会直接更新这轮租号的总账单，不会重复扣钱；只有明确选择“独立附加费用”才会新增第二条租号支出。</div>`,expense?'保存更正':'继续');
  accountModal.draft=structuredClone(draft);
  syncAccountingExpenseControls();
 }
@@ -1514,6 +2101,13 @@ async function dismissModalLayer(){
 }
 async function closeAccountModal(options={}){
  if(!accountModal||accountModalClosing)return false;
+  if(accountModal.kind==='app-update'){
+    const phase=String(updaterStatus.phase||accountModal.phase||'');
+    if(phase==='installing')return false;
+    if(!options.skipUpdateDismiss&&['available','ready'].includes(phase)&&updaterStatus.mandatory!==true){
+      dismissedUpdateVersion=String(updaterStatus.availableVersion||'');
+    }
+  }
  if(accountModal.kind==='quick-entry'&&accountModal.quickDirty&&!options.skipDirty){
   accountModalClosing=true;
   const discard=await window.QingchangDialogs.confirm({
@@ -1581,10 +2175,62 @@ async function rentalOpenOrder(orderId){
  else{settlementFocus={orderId:order.id,step:3};orderRecordId='';orderEditingRecord=false;page='settlement';renderWithMotion();window.scrollTo(0,0);}
 }
 async function rentalAction(act,target){
- if(act==='rental-filter'){rentalFilter=target.dataset.rentalFilter||'all';rentalSelectedId='';renderWithMotion('.rental-workspace');return true;}
- if(act==='rental-reset-filter'){rentalFilter='all';rentalSearch='';rentalSelectedId='';render();return true;}
- if(act==='rental-show'){rentalSelectedId=target.dataset.id||'';renderWithMotion('.rental-workspace',{axis:'x',direction:1,distance:10});const body=document.querySelector('.rental-inspector .account-inspector-body');if(body)body.scrollTop=0;document.querySelector('[data-rental-detail-title]')?.focus({preventScroll:true});return true;}
- if(act==='rental-close-detail'){rentalSelectedId='';renderWithMotion('.rental-workspace',{axis:'x',direction:-1,distance:10});return true;}
+ if(act==='rental-filter'){rentalFilter=target.dataset.rentalFilter||'all';rentalSelectedId='';rentalBalanceCalibrationId='';renderWithMotion('.rental-workspace');return true;}
+ if(act==='rental-reset-filter'){rentalFilter='all';rentalSearch='';rentalSelectedId='';rentalBalanceCalibrationId='';render();return true;}
+ if(act==='rental-show'){rentalSelectedId=target.dataset.id||'';rentalBalanceCalibrationId='';renderWithMotion('.rental-workspace',{axis:'x',direction:1,distance:10});const body=document.querySelector('.rental-inspector .account-inspector-body');if(body)body.scrollTop=0;document.querySelector('[data-rental-detail-title]')?.focus({preventScroll:true});return true;}
+ if(act==='rental-close-detail'){rentalSelectedId='';rentalBalanceCalibrationId='';renderWithMotion('.rental-workspace',{axis:'x',direction:-1,distance:10});return true;}
+ if(act==='rental-set-default'){
+  const lease=rentalLeaseById(target.dataset.id);if(!lease)return true;
+  const current=state.settings?.quick?.defaultLeaseId||'';
+  const next=current===lease.id?QingchangRentalModel.clearDefaultQuickLease(state,lease.id):QingchangRentalModel.setDefaultQuickLease(state,lease.id);
+  next.demo=false;await commitState(next);render();
+  toast(current===lease.id?'已取消默认号；仍会使用最近一次记账的可用租号':`已设为默认号：${QingchangRentalModel.displayName(lease)}`);
+  return true;
+ }
+ if(act==='rental-balance-calibrate'){
+  const leaseId=target.dataset.id||'';
+  const opening=rentalBalanceCalibrationId!==leaseId;
+  rentalBalanceCalibrationId=opening?leaseId:'';
+  const collapse=document.querySelector('[data-rental-balance-calibrate-collapse]');
+  const action=document.querySelector(`[data-act="rental-balance-calibrate"][data-id="${CSS.escape(leaseId)}"]`);
+  collapse?.classList.toggle('is-open',opening);
+  collapse?.setAttribute('aria-hidden',String(!opening));
+  if(action){action.textContent=opening?'收起校准':'校准余额';action.setAttribute('aria-expanded',String(opening));}
+  if(opening)requestAnimationFrame(()=>document.querySelector('[data-rental-calibration-cash]')?.focus({preventScroll:true}));
+  return true;
+ }
+ if(act==='rental-balance-calibration-save'){
+  const lease=rentalLeaseById(target.dataset.id);if(!lease)return true;
+  const read=input=>{
+   const parsed=qingchangDomain.parseAmount(input?.value??'');
+   if(!parsed.ok)throw Error(parsed.error);
+   return parsed.value;
+  };
+  try{
+   const haufcoin=read(document.querySelector('[data-rental-calibration-cash]'));
+   const totalAsset=read(document.querySelector('[data-rental-calibration-total]'));
+   if(haufcoin==null&&totalAsset==null)throw Error('请至少填写当前哈夫币或当前总资产');
+   const calibration=QingchangRentalModel.normalizeCalibration({haufcoin,totalAsset,at:safeNow(),note:'手动核对'},{now:safeNow()});
+   const next=structuredClone(state),item=next.rentalLeases.find(row=>row.id===lease.id);
+   if(!item)throw Error('租号资料已不存在');
+   item.balanceCalibration=calibration;item.updatedAt=safeNow();next.demo=false;
+   await commitState(next);rentalBalanceCalibrationId='';render();
+   const summary=document.querySelector('[data-rental-balance-summary]');
+   QingchangMotion.confirm?.(summary);
+   toast('余额已校准；撤销后会恢复为按已确认账单自动推算');
+  }catch(error){toast(quickErrorMessage(error),true);}
+  return true;
+ }
+ if(act==='rental-balance-calibration-clear'){
+  const lease=rentalLeaseById(target.dataset.id);if(!lease)return true;
+  const next=structuredClone(state),item=next.rentalLeases.find(row=>row.id===lease.id);
+  if(item){item.balanceCalibration=null;item.updatedAt=safeNow();}
+  next.demo=false;await commitState(next);rentalBalanceCalibrationId='';render();
+  const summary=document.querySelector('[data-rental-balance-summary]');
+  QingchangMotion.confirm?.(summary);
+  toast('已撤销校准，恢复为按最近一笔已确认账单推算');
+  return true;
+ }
  if(act==='rental-new'){openRentalEditor();return true;}
  if(act==='rental-edit'){const lease=rentalLeaseById(target.dataset.id);if(lease)openRentalEditor(lease);return true;}
  if(act==='rental-import'){openRentalImportPaste();return true;}
@@ -1705,7 +2351,7 @@ async function rentalAction(act,target){
      confirmLabel:'停用账号',
      cancelLabel:'取消'
     }))return true;
-   const next=structuredClone(state),item=next.rentalLeases.find(x=>x.id===lease.id);item.archivedAt=safeNow();item.updatedAt=safeNow();next.demo=false;await commitState(next);render();toast('租号资料已停用；历史订单和金额保留');return true;
+   const next=QingchangRentalModel.clearDefaultQuickLease(structuredClone(state),lease.id),item=next.rentalLeases.find(x=>x.id===lease.id);item.archivedAt=safeNow();item.updatedAt=safeNow();next.demo=false;await commitState(next);rentalBalanceCalibrationId='';render();toast('租号资料已停用；历史订单和金额保留');return true;
   }
    if(!await window.QingchangDialogs.confirm({
     title:'删除这条误录资料？',
@@ -1714,7 +2360,7 @@ async function rentalAction(act,target){
     cancelLabel:'取消',
     danger:true
    }))return true;
-  const next=structuredClone(state);next.rentalLeases=next.rentalLeases.filter(x=>x.id!==lease.id);next.demo=false;await commitState(next);if(rentalSelectedId===lease.id)rentalSelectedId='';render();toast('误录的租号资料已删除');return true;
+  const next=QingchangRentalModel.clearDefaultQuickLease(structuredClone(state),lease.id);next.rentalLeases=next.rentalLeases.filter(x=>x.id!==lease.id);next.demo=false;await commitState(next);if(rentalSelectedId===lease.id)rentalSelectedId='';rentalBalanceCalibrationId='';render();toast('误录的租号资料已删除');return true;
  }
  return false;
 }
@@ -1784,6 +2430,16 @@ function focusLoadoutCode(codeId){
     QingchangMotion.confirm?.(node,{background:'#edf7f2',shadow:'0 0 0 3px #2f9b762e'});
     setTimeout(()=>node.classList.remove('is-focused'),1800);
   });
+}
+function syncRentalDefaultPriceRows(){
+ if(accountModal?.kind!=='rental-edit')return;
+ const mode=$('#m-rental-suit-mode')?.value==='split'?'split':'suit';
+ document.querySelectorAll('[data-rental-default-price]').forEach(node=>{
+  const prefix=node.dataset.rentalDefaultPrice;
+  const visible=prefix==='ammo'||(mode==='split'?['helmet','armor'].includes(prefix):prefix==='suit');
+  node.classList.toggle('is-open',visible);
+  node.setAttribute('aria-hidden',String(!visible));
+ });
 }
 async function copyLoadoutCode(codeId){
   const code=QingchangLoadoutsModel.codeById(state,codeId);
@@ -1953,7 +2609,7 @@ function renderSetup() {
       <section class="card">
         <div class="card-head"><div><h2>开播前检查</h2><p>硬件信息本机读取；测速需手动点击并向 Cloudflare 发送测试数据。</p></div><button class="btn" data-act="speed-test">测速上行</button></div>
         <div class="grid half" id="system-info">
-          <div class="metric"><div class="metric-label">处理器逻辑核心</div><div class="metric-value" style="font-size:19px" data-hw="cpu">读取中</div></div>
+          <div class="metric"><div class="metric-label">处理器线程</div><div class="metric-value" style="font-size:19px" data-hw="cpu">读取中</div></div>
           <div class="metric"><div class="metric-label">内存</div><div class="metric-value" style="font-size:19px" data-hw="memory">读取中</div></div>
         </div>
         <div class="notice${QingchangPreflightModel.uploadAssessment(s.lastUploadMbps,s.lastUploadAt).level==='green' ? ' green' : s.lastUploadMbps ? ' warn' : ''}" style="margin-top:12px" data-speed-status>${s.lastUploadMbps ? `<strong>${esc(QingchangPreflightModel.uploadAssessment(s.lastUploadMbps,s.lastUploadAt).title)}</strong><br>${esc(QingchangPreflightModel.uploadAssessment(s.lastUploadMbps,s.lastUploadAt).detail)} 最近一次下载约 ${Number(s.lastDownloadMbps || 0).toFixed(1)} Mbps。` : '点击“测速上行”后运行一次测试；测速期间不发送账号、截图或其他产品数据。测速服务会看到这次请求的公网 IP。'}</div>
@@ -1976,15 +2632,744 @@ ${s.mode==='douyin'?`<section class="card"><div class="card-head"><div><h2>直�
 }
 function renderSetupPlan() { const p=state.settings.setup.profile;const up=Number(state.settings.setup.lastUploadMbps)||0;const cap=p==='stable'?3500:p==='quality'?8000:6000;const rate=up?`建议不高于 ${Math.min(cap,Math.floor(up*600))} Kbps`:'测速后显示建议';const conf=p==='stable'?['1280 × 720','30 FPS','H.264 软/硬件编码',rate]:p==='quality'?['1920 × 1080','60 FPS','优先硬件编码',rate]:['1920 × 1080','60 FPS','优先可用硬件编码',rate];return `<div class="grid four">${conf.map((x,i)=>`<div class="sub-card"><span class="metric-note">${['输出分辨率','帧率','编码建议','网络建议'][i]}</span><h3 style="margin:7px 0 0">${x}</h3></div>`).join('')}</div>`; }
 
+function currentRollbackSnapshot(){
+  try{
+    return QingchangRollbackCenter.aggregateRollback({
+      state,
+      psoStatus:rollbackCenterData?.psoStatus || maintenanceStatus,
+      repairStatus:rollbackCenterData?.repairStatus,
+      gameSessionStatus:rollbackCenterData?.gameSessionStatus || gameSessionStatus
+    });
+  }catch(error){
+    return {items:[],pendingCount:0,directCount:0,guidanceCount:0,empty:true,emptyTitle:'备份记录暂时无法整理，请稍后重新读取。',error:error.message};
+  }
+}
+function vibranceRemainingSeconds(){
+  if(!nvidiaVibranceStatus.previewEndsAt)return 0;
+  return Math.max(0,Math.ceil((Number(nvidiaVibranceStatus.previewEndsAt)-Date.now())/1000));
+}
+function vibranceStatusLabel(){
+  const percent=Number(nvidiaVibranceDraft)||50;
+  if(nvidiaVibranceStatus.activeReason==='preview'&&nvidiaVibranceStatus.previewEndsAt){
+    return `试看中 · ${percent}%（${vibranceRemainingSeconds()} 秒后自动恢复）`;
+  }
+  if(nvidiaVibranceStatus.activeReason==='game'||gameSessionStatus.heldTypes?.includes('nvidiaVibrance')){
+    return `游戏护航中 · ${percent}%`;
+  }
+  if(nvidiaVibranceStatus.active)return `当前已增强 · ${nvidiaVibranceStatus.currentPercent||percent}%`;
+  return `原色 50%`;
+}
+function renderGameSessionCard(){
+  if(gameSessionStatus.recoveryReadFailed){
+    return `<section class="card game-session-card" data-game-session><div class="card-head"><div><h2>开游自动护航</h2><p>${esc(gameSessionStatus.lastError)}</p></div><button class="btn sm" data-act="game-session-stop" ${gameSessionActionBusy?'disabled':''}>重新读取并还原</button></div></section>`;
+  }
+  const config=gameSessionStatus.config||{};
+  const enabled=gameSessionStatus.enabled===true;
+  const active=gameSessionStatus.state==='active';
+  const heldCount=Array.isArray(gameSessionStatus.held)?gameSessionStatus.held.length:0;
+  const statusText=!enabled?'未开启':active?`护航中 · 已接管 ${heldCount} 项`:'待命中 · 等待进入三角洲';
+  const statusTone=active?'green':enabled?'blue':'';
+  const vibranceAvailable=nvidiaVibranceStatus.supported===true;
+  const vibranceHeld=gameSessionStatus.heldTypes?.includes('nvidiaVibrance');
+  const itemRow=(type,title,detail,checked,disabled=false,extra='')=>`<div class="game-session-option${disabled?' is-unavailable':''}" data-game-session-option="${type}">
+    <div class="game-session-option-copy"><b>${esc(title)}</b><small>${esc(detail)}</small>${extra}</div>
+    <label class="settings-switch"><input type="checkbox" data-game-session-item="${type}" ${checked?'checked':''} ${!enabled||disabled||gameSessionActionBusy?'disabled':''}><span class="settings-switch-track" aria-hidden="true"></span><span class="settings-switch-text">${checked?'开启':'关闭'}</span></label>
+  </div>`;
+  const backgroundExtra=gameSessionStatus.backgroundConfigured?'':'<button class="text-action" data-act="game-session-choose-background">去选后台程序</button>';
+  return `<section class="card game-session-card" data-game-session>
+    <header class="game-session-head">
+      <div class="game-session-heading"><span class="game-session-pulse ${active?'is-active':enabled?'is-waiting':''}" aria-hidden="true"></span><div><h2>开游自动护航</h2><p>平时不动你的电脑，检测到《三角洲行动》启动后自动接管，退出游戏自动恢复原状。</p></div></div>
+      <div class="game-session-master"><span class="pill ${statusTone}" data-game-session-status>${statusText}</span><label class="settings-switch"><input type="checkbox" data-game-session-master ${enabled?'checked':''} ${gameSessionActionBusy?'disabled':''}><span class="settings-switch-track" aria-hidden="true"></span><span class="settings-switch-text">${enabled?'已开启':'总开关'}</span></label></div>
+    </header>
+    ${active?`<div class="game-session-now"><div><b>本次已生效</b><span>${heldCount?gameSessionStatus.held.map(item=>`<i class="${item.type==='nvidiaVibrance'?'warm':''}">${esc(item.type==='nvidiaVibrance'?`${item.label} ${nvidiaVibranceDraft}%`:item.label)}</i>`).join(''):'正在检查可用的自动项目'}</span></div><button class="btn sm" data-act="game-session-stop" ${gameSessionActionBusy?'disabled':''}>提前结束本次护航并还原</button></div>`:''}
+    ${gameSessionStatus.notices?.length?`<div class="game-session-feedback is-notice">${gameSessionStatus.notices.map(esc).join('<br>')}</div>`:''}
+    ${gameSessionStatus.errors?.length?`<div class="game-session-feedback is-error">${gameSessionStatus.errors.map(esc).join('<br>')}</div>`:''}
+    <div class="qc-collapse game-session-options${enabled?' is-open':''}" aria-hidden="${!enabled}"><div>
+      <div class="game-session-options-head"><span>自动接管项目</span><small>某一项不可用或失败，不会影响其他项目</small></div>
+      ${itemRow('powerPlan','高性能电源','进入游戏切到高性能；笔记本使用电池时自动跳过。',config.powerPlan!==false)}
+      ${itemRow('backgroundThrottle','后台资源让位','只让已选的后台程序暂时让出资源；你原本手动开启的不会被误关。',config.backgroundThrottle!==false,false,backgroundExtra)}
+      ${itemRow('preventSleep','对局防息屏','护航期间保持屏幕常亮，退出游戏后立即结束。',config.preventSleep!==false)}
+      ${vibranceAvailable?itemRow('nvidiaVibrance',`画面色彩增强 · ${Number(config.vibrancePercent)||75}%`,'进入游戏自动增强色彩，退出游戏恢复桌面原色。',config.nvidiaVibrance!==false,vibranceHeld):''}
+    </div></div>
+  </section>`;
+}
+function renderNvidiaVibranceCard(){
+  if(nvidiaVibranceStatus.recoveryReadFailed){
+    return `<section class="card nvidia-vibrance-card" data-nvidia-vibrance><div class="card-head"><div><h2>画面色彩增强</h2><p>${esc(nvidiaVibranceStatus.lastError)}</p></div><button class="btn sm" data-act="nvidia-vibrance-preview" ${nvidiaVibranceActionBusy?'disabled':''}>重新读取并还原</button></div></section>`;
+  }
+  if(nvidiaVibranceStatus.supported===false){
+    return `<section class="card nvidia-vibrance-card is-unavailable" data-nvidia-vibrance><div class="nvidia-vibrance-empty"><span aria-hidden="true">○</span><div><h2>画面色彩增强（数字震动）</h2><p>${esc(nvidiaVibranceStatus.reason||'当前电脑未检测到支持色彩增强的 NVIDIA 显示输出')}</p></div></div></section>`;
+  }
+  if(nvidiaVibranceStatus.supported==null){
+    return `<section class="card nvidia-vibrance-card is-loading" data-nvidia-vibrance><div class="nvidia-vibrance-empty"><span class="nvidia-vibrance-spinner" aria-hidden="true"></span><div><h2>画面色彩增强（数字震动）</h2><p>正在检查本机 NVIDIA 显示输出…</p></div></div></section>`;
+  }
+  const percent=Math.max(50,Math.min(100,Number(nvidiaVibranceDraft)||50));
+  const previewActive=nvidiaVibranceStatus.activeReason==='preview'&&vibranceRemainingSeconds()>0;
+  const gameHeld=gameSessionStatus.heldTypes?.includes('nvidiaVibrance')||nvidiaVibranceStatus.activeReason==='game';
+  const locked=nvidiaVibranceActionBusy||gameHeld;
+  return `<section class="card nvidia-vibrance-card" data-nvidia-vibrance>
+    <div class="card-head nvidia-vibrance-head"><div><h2>画面色彩增强（数字震动）</h2><p>桌面保持舒适原色，进入三角洲时再由开游自动护航增强。数字越大，颜色越浓。</p></div><span class="pill ${nvidiaVibranceStatus.activeReason==='game'||gameHeld?'green':previewActive?'blue':''}" data-vibrance-status-label>${esc(vibranceStatusLabel())}</span></div>
+    <div class="nvidia-vibrance-body">
+      <div class="nvidia-vibrance-presets" aria-label="高频色彩档位">
+        ${[[50,'原色'],[65,'通透'],[75,'浓郁']].map(([value,label])=>`<button class="nvidia-vibrance-preset${percent===value?' is-selected':''}" data-act="nvidia-vibrance-preset" data-value="${value}" ${locked?'disabled':''}><span>${label}</span><b>${value}%</b></button>`).join('')}
+      </div>
+      <div class="nvidia-vibrance-slider-row">
+        <div class="nvidia-vibrance-slider-copy"><span>精确强度</span><b data-vibrance-value>${percent}%</b></div>
+        <input type="range" min="50" max="100" step="1" value="${percent}" data-nvidia-vibrance-range aria-label="色彩增强强度" style="--vibrance-progress:${(percent-50)*2}%" ${locked?'disabled':''}>
+        <div class="nvidia-vibrance-scale"><span>原色</span><span>浓郁</span></div>
+      </div>
+    </div>
+    <div class="nvidia-vibrance-actions">
+      <button class="btn ${previewActive?'':'primary'}" data-act="nvidia-vibrance-preview" ${locked&&!previewActive?'disabled':''}>${previewActive?`立即恢复原色 · ${vibranceRemainingSeconds()} 秒`:'试看 5 秒效果'}</button>
+      <span>${gameHeld?'退出游戏或结束本次护航后，桌面会自动恢复原色。':'试看结束会自动恢复；所选强度会用于下次开游自动护航。'}</span>
+    </div>
+    <p class="nvidia-vibrance-hint">建议配合“开游自动护航”使用：平时桌面保持舒适原色，进入《三角洲行动》自动增强色彩，退出游戏自动恢复。</p>
+  </section>`;
+}
+function nvidiaBackupPath(value){
+  if(typeof value==='string')return value;
+  return String(value?.file||value?.path||'').trim();
+}
+function nvidiaPresetLabel(value){
+  return value==='performance'?'性能优先':'清晰流畅';
+}
+function nvidiaModelLabel(value){
+  return {off:'关闭模型覆盖',C:'C 模型',J:'J 模型',K:'K 模型',L:'L 模型',M:'M 模型'}[value]||'K 模型';
+}
+function nvidiaResultSummary(result,config){
+  const preset=result?.preset||config.nvidiaPreset||'clarity';
+  const model=result?.model||config.nvidiaModel||'K';
+  const dlaa=result?.dlaa??config.nvidiaDlaa===true;
+  return `NVIDIA 驱动（${nvidiaPresetLabel(preset)}） + ${nvidiaModelLabel(model)}${dlaa?' + DLAA':''}`;
+}
+function nvidiaResultTone(result){
+  if(result?.status==='verified')return {tone:'green',label:'已写入并核验 ✓'};
+  if(result?.status==='restored')return {tone:'green',label:'已恢复原配置 ✓'};
+  if(result?.status==='imported-unverified')return {tone:'orange',label:'已提交导入 · 待复核'};
+  if(result?.status==='failed')return {tone:'red',label:'应用未完成'};
+  return {tone:'',label:'尚未应用'};
+}
+function renderNvidiaDlssCard(){
+  if(nvidiaDlssStatus.supported===false){
+    return `<section class="card nvidia-dlss-card is-unavailable" data-nvidia-dlss><div class="nvidia-dlss-empty"><span aria-hidden="true">○</span><div><h2>NVIDIA 驱动与 DLSS</h2><p>${esc(nvidiaDlssStatus.reason||'这台电脑没有检测到可用的 NVIDIA 驱动，当前不需要显示相关设置。')}</p></div></div></section>`;
+  }
+  if(nvidiaDlssStatus.supported==null){
+    return `<section class="card nvidia-dlss-card is-loading" data-nvidia-dlss><div class="nvidia-dlss-empty"><span class="nvidia-dlss-spinner" aria-hidden="true"></span><div><h2>NVIDIA 驱动与 DLSS</h2><p>正在只读检查 NVIDIA 驱动和《三角洲行动》安装位置…</p></div></div></section>`;
+  }
+  const config=state.settings.optimization||{};
+  const preset=config.nvidiaPreset||(state.role==='主播'?'clarity':'performance');
+  const model=config.nvidiaModel||'K';
+  const dlaa=config.nvidiaDlaa===true;
+  const game=nvidiaDlssStatus.executable||config.nvidiaGame||optimizationInfo?.gamePath||'';
+  const backup=nvidiaBackupPath(config.nvidiaBackup);
+  const result=nvidiaDlssStatus.result||config.nvidiaLastApply||null;
+  const resultTone=nvidiaResultTone(result);
+  const resultSummary=nvidiaResultSummary(result,config);
+  const resultComplete=result?.verified===true;
+  const phase=nvidiaDlssStatus.phaseMessage||'';
+  const phasePercent=Number(nvidiaDlssStatus.percent)||0;
+  const presetChoices=[
+    ['clarity','清晰流畅 · 主播','远景更清楚，文字更稳'],
+    ['performance','性能优先 · 陪玩','减少拖影，给帧数留余量']
+  ];
+  const models=[
+    ['K','推荐','均衡清晰'],
+    ['J','初代锐度','喜欢经典锐度'],
+    ['L','新一代','抗拖影更干净'],
+    ['M','偏性能','兼顾清晰与高帧'],
+    ['C','经典','旧驱动习惯'],
+    ['off','关闭','完全交给游戏']
+  ];
+  return `<section class="card nvidia-dlss-card" data-nvidia-dlss>
+    <header class="nvidia-dlss-head">
+      <div><h2>NVIDIA 驱动与 DLSS</h2><p>轻场自动找到游戏并写入所选画面方案；每次应用前先备份，完成后再自动回读核验。</p></div>
+      <span class="pill ${resultTone.tone}" data-nvidia-result-label>${esc(resultTone.label)}</span>
+    </header>
+    <div class="nvidia-game-status ${game?'is-found':'is-missing'}" data-nvidia-game-status>
+      <span class="nvidia-game-dot" aria-hidden="true"></span>
+      <div><b>${game?(nvidiaDlssStatus.sourceLabel==='手动选择'?'已选择《三角洲行动》':'已自动找到《三角洲行动》'):'还没有找到《三角洲行动》'}</b><small title="${esc(game)}">${game?esc(game):'先启动游戏，或点右侧按钮手动选择游戏程序。'}</small></div>
+      <button class="text-action" data-act="select-nvidia-game">${game?'更换':'手动选择'}</button>
+      ${!game&&!nvidiaDlssStatus.detecting?'<button class="text-action" data-act="detect-nvidia-game">重新查找</button>':''}
+    </div>
+    <div class="nvidia-dlss-section">
+      <div class="nvidia-dlss-section-head"><b>驱动方案</b><small>按主要用途选择，之后仍可在同一位置更换</small></div>
+      <div class="nvidia-preset-choices" role="radiogroup" aria-label="NVIDIA 驱动方案">
+        ${presetChoices.map(([value,title,detail])=>`<button class="nvidia-preset-choice${preset===value?' is-selected':''}" data-act="nvidia-preset-choice" data-value="${value}" role="radio" aria-checked="${preset===value}"><span>${title}</span><small>${detail}</small></button>`).join('')}
+      </div>
+    </div>
+    <div class="nvidia-dlss-section">
+      <div class="nvidia-dlss-section-head"><b>DLSS 超分辨率模型</b><small>K 模型适合大多数电脑；不确定时保持推荐</small></div>
+      <div class="nvidia-model-grid" role="radiogroup" aria-label="DLSS 超分辨率模型">
+        ${models.map(([value,tag,detail])=>`<button class="nvidia-model-choice${model===value?' is-selected':''}" data-act="nvidia-model-choice" data-value="${value}" role="radio" aria-checked="${model===value}"><span><b>${value==='off'?'关闭':value+' 模型'}</b>${tag==='推荐'?'<i>推荐</i>':''}</span><small>${detail}</small></button>`).join('')}
+      </div>
+      <button class="nvidia-dlaa-row${dlaa?' is-on':''}" data-act="nvidia-dlaa-toggle" aria-pressed="${dlaa}">
+        <span><b>强制 DLAA 原生抗锯齿</b><small>不降分辨率，画面最锐利；帧数富余时推荐</small></span>
+        <span class="nvidia-dlaa-switch" aria-hidden="true"><i></i></span>
+      </button>
+    </div>
+    <div class="nvidia-dlss-progress qc-collapse${phase?' is-open':''}" data-nvidia-phase-wrap aria-hidden="${!phase}"><div>
+      <div class="nvidia-dlss-progress-copy"><span>${esc(phase||'准备就绪')}</span><b data-nvidia-progress-label>${phasePercent?phasePercent+'%':''}</b></div>
+      <div class="nvidia-dlss-progress-track"><i data-nvidia-progress style="transform:scaleX(${Math.max(0,Math.min(100,phasePercent))/100})"></i></div>
+    </div></div>
+    <div class="nvidia-dlss-actions">
+      <button class="btn primary nvidia-dlss-apply" data-act="apply-nvidia-preset" ${!game||nvidiaDlssBusy?'disabled':''}>${nvidiaDlssBusy?'正在处理…':'备份并应用到驱动'}</button>
+      ${backup?`<button class="btn quiet" data-act="restore-nvidia-preset" ${nvidiaDlssBusy?'disabled':''}>恢复原驱动配置</button>`:''}
+      <button class="text-action" data-act="open-nvidia-app">打开 NVIDIA App</button>
+      ${result&&!resultComplete?`<button class="text-action" data-act="recheck-nvidia-preset" ${nvidiaDlssBusy?'disabled':''}>重新回读核验</button>`:''}
+    </div>
+    ${result?`<div class="nvidia-verification qc-collapse is-open is-${esc(resultTone.tone||'blue')}" data-nvidia-verification aria-hidden="false"><div>
+      <span class="nvidia-verification-icon" aria-hidden="true">${resultComplete?'✓':result.status==='failed'?'!':'…'}</span>
+      <div><b>${esc(resultTone.label)}</b><p>${esc(result.message||resultSummary)}</p><small>${esc(resultSummary)}${result.at?` · ${new Date(result.at).toLocaleTimeString('zh-CN',{hour12:false})}`:''}</small></div>
+      ${backup?`<button class="text-action" data-act="open-nvidia-backup">定位备份</button>`:''}
+    </div></div>`:''}
+  </section>`;
+}
+function renderPcCheckupCard(){
+  const labels={ok:'正常',warn:'建议处理',unknown:'未读到'};
+  const report=pcCheckupReport;
+  const issues=report?(report.items||[]).filter(item=>item.status!=='ok'):[];
+  const healthy=report?(report.items||[]).filter(item=>item.status==='ok'):[];
+  const summary=report?`${report.okCount} 项正常，${report.warnCount} 项建议处理${report.unknownCount?`，${report.unknownCount} 项未读到`:''}`:'7 项只读检查，约 3 秒完成';
+  const checkedTime=report?new Date(report.checkedAt).toLocaleTimeString('zh-CN',{hour12:false}):'';
+  let itemIndex=0;
+  const itemAttrs=()=>`style="--checkup-index:${itemIndex++}"`;
+  return `<section class="card pc-checkup-card" id="pc-checkup" data-pc-checkup>
+    <header class="pc-checkup-card-head">
+      <div><h2>游戏前电脑体检</h2><p>${report?'只读检查完成；未读写游戏文件。':'7 项只读检查，约 3 秒完成。不会修改注册表或系统设置。'}</p>${report?`<b class="pc-checkup-verdict" data-pc-checkup-summary>${esc(summary)}</b>`:''}</div>
+      <div class="pc-checkup-card-actions">${report?`<span>上次体检 ${checkedTime}</span><button class="btn sm" data-act="pc-checkup-run" ${pcCheckupBusy?'disabled':''}>重新体检</button>`:'<span class="pill blue">只读检测</span>'}</div>
+    </header>
+    ${pcCheckupError?`<div class="notice warn">${esc(pcCheckupError)}</div>`:''}
+    ${pcCheckupBusy?`<div class="pc-checkup-loading" aria-live="polite"><div class="pc-checkup-loading-copy"><span></span><div><b>正在读取这台电脑…</b><small>刷新率、游戏模式、录屏、空间、供电、内存和显卡会并行检查。</small></div></div><div class="pc-checkup-skeleton" aria-hidden="true">${Array.from({length:6},()=>'<i></i>').join('')}</div></div>`:''}
+    ${!report&&!pcCheckupBusy?`<div class="pc-checkup-intro"><div><b>先花 3 秒看看影响游戏和直播的关键项</b><p>只读取本机现状；结果会告诉你哪些可以直接在轻场处理。</p></div><button class="btn primary" data-act="pc-checkup-run">开始 3 秒体检</button></div>`:''}
+    ${report&&!pcCheckupBusy?`<div class="pc-checkup-results" aria-live="polite">
+      ${issues.length?`<section class="pc-checkup-issue-group" aria-label="建议处理"><div class="pc-checkup-group-title"><h3>建议处理</h3><span>${issues.length} 项</span></div><div class="pc-checkup-issues${issues.length===1?' is-single':''}">${issues.map(item=>`<article class="pc-checkup-item is-${item.status}" data-checkup-item="${esc(item.id)}" ${itemAttrs()}>
+        <div class="pc-checkup-item-head"><span class="pc-checkup-dot" aria-hidden="true"></span><b>${esc(item.title)}</b><span>${labels[item.status]||'未读到'}</span></div>
+        <strong>${esc(item.currentValue)}</strong><p>${esc(item.summary)}</p>
+        ${item.actionLabel?`<div class="pc-checkup-item-actions"><button class="btn sm primary" data-act="pc-checkup-action" data-target="${esc(item.actionTarget||'')}" data-checkup-id="${esc(item.id)}">${esc(item.actionLabel)}</button></div>`:''}
+      </article>`).join('')}</div></section>`:''}
+      ${healthy.length?`<section class="pc-checkup-ok-group" aria-label="运行正常"><div class="pc-checkup-group-title"><h3>运行正常</h3><span>${healthy.length} 项</span></div><div class="pc-checkup-ok-list">${healthy.map(item=>`<article class="pc-checkup-ok-row" data-checkup-item="${esc(item.id)}" ${itemAttrs()}>
+        <span class="pc-checkup-dot" aria-hidden="true"></span><div class="pc-checkup-ok-main"><div><b>${esc(item.title)}</b><span>正常</span></div><strong>${esc(item.currentValue)}</strong></div><p>${esc(item.summary)}</p>
+      </article>`).join('')}</div></section>`:''}
+    </div>`:''}
+  </section>`;
+}
+function renderRollbackCenter(){
+  const snapshot=currentRollbackSnapshot(),bulk=QingchangRollbackCenter.bulkSystemPowerItems(snapshot);
+  const sourceError=[rollbackCenterData?.psoStatus?.error,rollbackCenterData?.repairStatus?.error,rollbackCenterData?.gameSessionStatus?.lastError].filter(Boolean).join('；');
+  return `<div class="optimization-panel rollback-center" role="tabpanel" data-rollback-center>
+    <section class="card rollback-promise"><div><span class="rollback-shield" aria-hidden="true">✓</span><div><h2>所有改动，都留好回头路</h2><p>轻场所有改动都会先保存原值，可随时在这里查看并恢复。</p></div></div></section>
+    ${rollbackCenterError||sourceError?`<div class="notice warn">${esc(rollbackCenterError||sourceError)}</div>`:''}
+    <div class="rollback-summary"><div><strong>${snapshot.pendingCount}</strong><span>项可恢复记录</span></div><div><strong>${snapshot.directCount}</strong><span>项可在轻场直接恢复</span></div><div><strong>${snapshot.guidanceCount}</strong><span>项需打开文件查看指引</span></div><button class="btn rollback-bulk-restore" data-act="rollback-restore-system" ${!bulk.length||optimizationApplying?'disabled':''}>一键恢复所有系统与电源设置</button></div>
+    ${snapshot.items.length?`<div class="rollback-list">${snapshot.items.map(item=>`<div class="rollback-item-shell" data-rollback-shell="${esc(item.id)}"><article class="rollback-item" data-rollback-item="${esc(item.id)}">
+      <div class="rollback-category">${esc(item.category)}</div>
+      <div class="rollback-copy"><h3>${esc(item.title)}</h3><p>${esc(item.detail)}</p><small>${esc(QingchangRollbackCenter.formatUpdatedAt(item.updatedAt))}</small></div>
+      <button class="btn sm ${item.canRestoreDirectly?'':'quiet'}" data-act="rollback-restore" data-id="${esc(item.id)}">${item.canRestoreDirectly?'恢复此项':'打开备份文件'}</button>
+    </article></div>`).join('')}</div>`:`<div class="rollback-empty" role="status"><span aria-hidden="true">✓</span><div><h3>${esc(snapshot.emptyTitle)}</h3><p>之后在优化、显卡、缓存或掉帧修复中产生的备份，会自动汇总到这里。</p></div></div>`}
+    <p class="rollback-boundary">“一键恢复”只处理轻场的系统设置与电源计划。游戏着色器缓存、显卡配置、显卡名称和掉帧修复需要逐项恢复，并遵守“先退出游戏 / Steam”的提示。</p>
+  </div>`;
+}
+function flashOptimizationTarget(selector){
+  requestAnimationFrame(()=>{
+    const node=$(selector);
+    if(!node)return;
+    node.classList.add('rollback-target-highlight');
+    node.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth',block:'center'});
+    setTimeout(()=>node.classList.remove('rollback-target-highlight'),1200);
+  });
+}
+function waitForUi(ms){return new Promise(resolve=>setTimeout(resolve,ms));}
+function animatePcCheckupResults(){
+  if(!pcCheckupRevealPending||page!=='optimize')return;
+  pcCheckupRevealPending=false;
+  requestAnimationFrame(()=>{
+    document.querySelectorAll('[data-pc-checkup] [data-checkup-item]').forEach((node,index)=>{
+      QingchangMotion.settle(node,{duration:200,delay:Math.min(index*8,48)});
+    });
+  });
+}
+function animatePcCheckupFix(itemId){
+  if(page!=='optimize')return;
+  requestAnimationFrame(()=>{
+    const item=document.querySelector(`[data-checkup-item="${itemId}"]`);
+    if(item&&!QingchangMotion.reduced()&&item.animate){
+      item.animate([
+        {backgroundColor:'#fffdf9',borderColor:'#f1e4cf'},
+        {backgroundColor:'#fbfefc',borderColor:'#deeee7'}
+      ],{duration:200,easing:QingchangMotion.EASE_APPLE});
+    }
+    QingchangMotion.springPop(item?.querySelector('.pc-checkup-dot'));
+    QingchangMotion.valuePulse(document.querySelector('[data-pc-checkup-summary]'));
+    QingchangMotion.valuePulse(document.querySelector('[data-rollback-count]'));
+  });
+}
+async function handlePcCheckupTarget(target,itemId='',button=null){
+  try{
+    const fixMap={
+      'checkup:apply-game-mode':['gameMode','Windows 游戏模式已开启'],
+      'checkup:apply-capture':['capture','Windows 后台录屏已关闭'],
+      'checkup:apply-power':['power','已切换到高性能电源计划']
+    };
+    if(fixMap[target]){
+      if(pcCheckupBusy)return;
+      button?.classList.add('q-action-pending');
+      button?.setAttribute('aria-busy','true');
+      const [kind,message]=fixMap[target];
+      const applied=kind==='power'
+        ? await applyPerformancePower(false,{deferRender:true,quiet:true})
+        : await applyOptimizationTweak(kind,{deferRender:true,quiet:true});
+      if(!applied)return;
+      await runPcCheckup({silentRefresh:true,transitionId:itemId,successMessage:message});
+      return;
+    }
+    if(target==='windows-display'){await api.openWindowsDisplaySettings();return;}
+    if(['maintenance:background','maintenance:storage'].includes(target)){
+      page='optimize';optimizationEntry='optimize';optimizationTab='maintenance';maintenanceView=target==='maintenance:storage'?'cache':'background';render();
+      refreshMaintenance();flashOptimizationTarget(maintenanceView==='cache'?'.cache-workspace':'.background-workspace');
+      return;
+    }
+    if(target==='optimization:nvidia'){page='optimize';optimizationEntry='optimize';optimizationTab='nvidia';render();loadOptimizationInfo();return;}
+  }catch(error){toast(error.message,true);}
+}
+async function runPcCheckup({silentRefresh=false,transitionId='',successMessage=''}={}){
+  if(pcCheckupBusy)return;
+  pcCheckupBusy=true;pcCheckupError='';
+  if(!silentRefresh&&page==='optimize')render();
+  let completed=false;
+  try{pcCheckupReport=await api.pcCheckup();completed=true;}
+  catch(error){pcCheckupError=error.message||'电脑体检未完成，请稍后重试';toast(pcCheckupError,true);}
+  finally{
+    pcCheckupBusy=false;
+    if(page==='optimize'){
+      pcCheckupRevealPending=!silentRefresh&&completed;
+      pcCheckupTransitionId=silentRefresh&&completed?transitionId:'';
+      render();
+      requestAnimationFrame(()=>{
+        animatePcCheckupResults();
+        if(pcCheckupTransitionId){const id=pcCheckupTransitionId;pcCheckupTransitionId='';animatePcCheckupFix(id);}
+      });
+    }
+  }
+  if(completed&&silentRefresh&&successMessage)toast(successMessage);
+  return completed;
+}
+function applyGameSessionStatus(value){
+  if(!value||typeof value!=='object')return;
+  const previousSignature=JSON.stringify({
+    enabled:gameSessionStatus.enabled,
+    state:gameSessionStatus.state,
+    held:gameSessionStatus.heldTypes,
+    notices:gameSessionStatus.notices,
+    errors:gameSessionStatus.errors,
+    config:gameSessionStatus.config,
+    backgroundConfigured:gameSessionStatus.backgroundConfigured
+  });
+  gameSessionStatus={...gameSessionStatus,...value};
+  if(Number(value.config?.vibrancePercent)>=50){
+    nvidiaVibranceDraft=Number(value.config.vibrancePercent);
+  }
+  const nextSignature=JSON.stringify({
+    enabled:gameSessionStatus.enabled,
+    state:gameSessionStatus.state,
+    held:gameSessionStatus.heldTypes,
+    notices:gameSessionStatus.notices,
+    errors:gameSessionStatus.errors,
+    config:gameSessionStatus.config,
+    backgroundConfigured:gameSessionStatus.backgroundConfigured
+  });
+  if(previousSignature!==nextSignature&&page==='optimize'&&['overview','nvidia','rollback'].includes(optimizationTab)&&!appBackgroundMode)render();
+}
+function applyNvidiaVibranceStatus(value){
+  if(!value||typeof value!=='object')return;
+  nvidiaVibranceStatus={...nvidiaVibranceStatus,...value};
+  if(!value.activeReason&&!value.active)nvidiaVibranceDraft=Number(gameSessionStatus.config?.vibrancePercent)||nvidiaVibranceDraft;
+  if(page==='optimize'&&optimizationTab==='nvidia'&&!appBackgroundMode)render();
+}
+function paintNvidiaVibranceDraft(value){
+  const percent=Math.max(50,Math.min(100,Math.round(Number(value)||50)));
+  nvidiaVibranceDraft=percent;
+  const range=$('[data-nvidia-vibrance-range]');
+  if(range){
+    range.value=String(percent);
+    range.style.setProperty('--vibrance-progress',`${(percent-50)*2}%`);
+  }
+  const label=$('[data-vibrance-value]');
+  if(label)label.textContent=`${percent}%`;
+  document.querySelectorAll('[data-act="nvidia-vibrance-preset"]').forEach(button=>button.classList.toggle('is-selected',Number(button.dataset.value)===percent));
+}
+async function configureGameSession(change,button=null,success=''){
+  if(gameSessionActionBusy)return false;
+  gameSessionActionBusy=true;
+  button?.classList.add('q-action-pending');
+  button?.setAttribute('aria-busy','true');
+  try{
+    gameSessionStatus=await api.configureGameSession(change);
+    if(success)toast(success);
+    QingchangMotion.valuePulse(document.querySelector('[data-game-session-status]'));
+    return true;
+  }catch(error){toast(error.message||'游戏护航设置未保存',true);return false;}
+  finally{gameSessionActionBusy=false;button?.classList.remove('q-action-pending');button?.removeAttribute('aria-busy');if(page==='optimize')render();}
+}
+async function chooseNvidiaVibrance(percent,button=null){
+  if(nvidiaVibranceActionBusy)return;
+  const value=Math.max(50,Math.min(100,Math.round(Number(percent)||50)));
+  paintNvidiaVibranceDraft(value);
+  if(gameSessionStatus.heldTypes?.includes('nvidiaVibrance')||nvidiaVibranceStatus.activeReason==='game'){
+    await configureGameSession({vibrancePercent:value},button,'已保存为下次开游使用的色彩强度');
+    return;
+  }
+  nvidiaVibranceActionBusy=true;
+  button?.classList.add('q-action-pending');
+  try{
+    gameSessionStatus=await api.configureGameSession({vibrancePercent:value});
+    nvidiaVibranceStatus=await api.previewNvidiaVibrance(value,5000);
+    QingchangMotion.valuePulse(document.querySelector('[data-vibrance-value]'));
+  }catch(error){toast(error.message||'暂时无法试看色彩效果',true);}
+  finally{nvidiaVibranceActionBusy=false;button?.classList.remove('q-action-pending');if(page==='optimize'&&optimizationTab==='nvidia')render();}
+}
+async function toggleNvidiaVibrancePreview(button=null){
+  if(nvidiaVibranceActionBusy)return;
+  nvidiaVibranceActionBusy=true;
+  button?.classList.add('q-action-pending');
+  try{
+    if(nvidiaVibranceStatus.recoveryReadFailed||nvidiaVibranceStatus.activeReason==='preview'){
+      nvidiaVibranceStatus=await api.restoreNvidiaVibrance();
+      toast('已恢复桌面原色');
+    }else{
+      nvidiaVibranceStatus=await api.previewNvidiaVibrance(nvidiaVibranceDraft,5000);
+    }
+  }catch(error){toast(error.message||'色彩效果暂时无法切换',true);}
+  finally{nvidiaVibranceActionBusy=false;button?.classList.remove('q-action-pending');if(page==='optimize'&&optimizationTab==='nvidia')render();}
+}
+function paintNvidiaDlssChoices(){
+  const config=state.settings.optimization||{};
+  document.querySelectorAll('[data-act="nvidia-preset-choice"]').forEach(button=>{
+    const selected=button.dataset.value===(config.nvidiaPreset||(state.role==='主播'?'clarity':'performance'));
+    button.classList.toggle('is-selected',selected);
+    button.setAttribute('aria-checked',String(selected));
+  });
+  document.querySelectorAll('[data-act="nvidia-model-choice"]').forEach(button=>{
+    const selected=button.dataset.value===(config.nvidiaModel||'K');
+    button.classList.toggle('is-selected',selected);
+    button.setAttribute('aria-checked',String(selected));
+  });
+  const dlaa=document.querySelector('[data-act="nvidia-dlaa-toggle"]');
+  if(dlaa){
+    dlaa.classList.toggle('is-on',config.nvidiaDlaa===true);
+    dlaa.setAttribute('aria-pressed',String(config.nvidiaDlaa===true));
+  }
+}
+function chooseNvidiaPreset(value){
+  if(!['performance','clarity'].includes(value)||nvidiaDlssBusy)return;
+  const config=state.settings.optimization||= {};
+  config.nvidiaPreset=value;
+  delete config.nvidiaPending;
+  persist();
+  paintNvidiaDlssChoices();
+}
+function chooseNvidiaModel(value){
+  if(!['off','C','J','K','L','M'].includes(value)||nvidiaDlssBusy)return;
+  const config=state.settings.optimization||= {};
+  config.nvidiaModel=value;
+  delete config.nvidiaPending;
+  persist();
+  paintNvidiaDlssChoices();
+}
+function toggleNvidiaDlaa(){
+  if(nvidiaDlssBusy)return;
+  const config=state.settings.optimization||= {};
+  config.nvidiaDlaa=config.nvidiaDlaa!==true;
+  delete config.nvidiaPending;
+  persist();
+  paintNvidiaDlssChoices();
+  QingchangMotion.valuePulse(document.querySelector('[data-act="nvidia-dlaa-toggle"]'));
+}
+async function ensureNvidiaDlssDetection(force=false){
+  if(nvidiaDlssDetectionPromise)return nvidiaDlssDetectionPromise;
+  if(!force&&nvidiaDlssStatus.checkedAt)return nvidiaDlssStatus;
+  const config=state.settings.optimization||{};
+  nvidiaDlssStatus={...nvidiaDlssStatus,detecting:true,error:''};
+  nvidiaDlssDetectionPromise=api.nvidiaPresetStatus(config.nvidiaGame||'').then(value=>{
+    nvidiaDlssStatus={...nvidiaDlssStatus,...value,detecting:false,error:''};
+    if(value?.found&&value.executable){
+      config.nvidiaGame=value.executable;
+      persist();
+    }
+    return nvidiaDlssStatus;
+  }).catch(error=>{
+    nvidiaDlssStatus={
+      ...nvidiaDlssStatus,
+      supported:false,
+      detecting:false,
+      error:error.message||'NVIDIA 驱动状态暂时无法读取',
+      reason:`暂时无法检查 NVIDIA 驱动：${error.message||'请稍后重试'}`
+    };
+    return nvidiaDlssStatus;
+  }).finally(()=>{
+    nvidiaDlssDetectionPromise=null;
+    if(page==='optimize'&&optimizationTab==='nvidia')render();
+  });
+  return nvidiaDlssDetectionPromise;
+}
+function paintNvidiaDlssProgress(value){
+  if(!value||typeof value!=='object')return;
+  nvidiaDlssStatus={
+    ...nvidiaDlssStatus,
+    phase:String(value.stage||''),
+    phaseMessage:String(value.message||''),
+    percent:Math.max(0,Math.min(100,Number(value.percent)||0))
+  };
+  const wrap=document.querySelector('[data-nvidia-phase-wrap]');
+  if(wrap){wrap.classList.add('is-open');wrap.setAttribute('aria-hidden','false');}
+  const message=wrap?.querySelector('.nvidia-dlss-progress-copy > span');
+  if(message)message.textContent=nvidiaDlssStatus.phaseMessage;
+  const percent=wrap?.querySelector('[data-nvidia-progress-label]');
+  if(percent)percent.textContent=nvidiaDlssStatus.percent?`${Math.round(nvidiaDlssStatus.percent)}%`:'';
+  const bar=wrap?.querySelector('[data-nvidia-progress]');
+  if(bar)bar.style.transform=`scaleX(${nvidiaDlssStatus.percent/100})`;
+}
+async function applyNvidiaPreset(button=null){
+  if(nvidiaDlssBusy)return;
+  const config=state.settings.optimization||= {};
+  const options={
+    preset:config.nvidiaPreset||(state.role==='主播'?'clarity':'performance'),
+    model:config.nvidiaModel||'K',
+    dlaa:config.nvidiaDlaa===true,
+    executable:nvidiaDlssStatus.executable||config.nvidiaGame||optimizationInfo?.gamePath||''
+  };
+  if(!options.executable)return toast('请先选择《三角洲行动》的游戏程序',true);
+  const accepted=await confirmSystemChange('备份并应用 NVIDIA 画面方案',[
+    '轻场会先备份当前显卡设置，再应用所选驱动方案和 DLSS 选项。',
+    '写入完成后会自动回读；只有结果一致才会显示“已写入并核验”。',
+    '不会修改游戏文件；之后可随时恢复这次操作前的驱动配置。'
+  ],'备份并应用');
+  if(!accepted)return;
+  nvidiaDlssBusy=true;
+  nvidiaDlssStatus={...nvidiaDlssStatus,phase:'backup',phaseMessage:'正在备份原配置',percent:8,result:null};
+  button?.classList.add('q-action-pending');
+  button?.setAttribute('aria-busy','true');
+  paintNvidiaDlssProgress(nvidiaDlssStatus);
+  try{
+    const result=await api.applyNvidiaPreset(options);
+    config.nvidiaPreset=options.preset;
+    config.nvidiaModel=options.model;
+    config.nvidiaDlaa=options.dlaa;
+    config.nvidiaGame=options.executable;
+    config.nvidiaLastApply={...result,preset:options.preset,model:options.model,dlaa:options.dlaa};
+    if(result?.backup){
+      config.nvidiaBackup={
+        file:result.backup,
+        at:result.at||Date.now(),
+        summary:nvidiaResultSummary(result,config)
+      };
+      config.nvidiaBackupAt=result.at||Date.now();
+    }
+    delete config.nvidiaPending;
+    nvidiaDlssStatus={...nvidiaDlssStatus,result:config.nvidiaLastApply,phase:'',phaseMessage:'',percent:0};
+    await saveNow();
+    toast(result?.message||'NVIDIA 驱动设置已处理',result?.status==='failed');
+  }catch(error){
+    const result={status:'failed',message:error.message||'NVIDIA 驱动设置未完成',at:Date.now(),preset:options.preset,model:options.model,dlaa:options.dlaa};
+    config.nvidiaLastApply=result;
+    nvidiaDlssStatus={...nvidiaDlssStatus,result,phase:'',phaseMessage:'',percent:0};
+    await saveNow().catch(()=>{});
+    toast(result.message,true);
+  }finally{
+    nvidiaDlssBusy=false;
+    button?.classList.remove('q-action-pending');
+    button?.removeAttribute('aria-busy');
+    if(page==='optimize'&&optimizationTab==='nvidia'){
+      render();
+      requestAnimationFrame(()=>{
+        QingchangMotion.springPop(document.querySelector('[data-nvidia-result-label]'));
+        QingchangMotion.valuePulse(document.querySelector('[data-rollback-count]'));
+      });
+    }
+  }
+}
+async function recheckNvidiaPreset(button=null){
+  if(nvidiaDlssBusy)return;
+  const config=state.settings.optimization||{};
+  const options={
+    preset:config.nvidiaPreset||'clarity',
+    model:config.nvidiaModel||'K',
+    dlaa:config.nvidiaDlaa===true,
+    executable:nvidiaDlssStatus.executable||config.nvidiaGame||''
+  };
+  nvidiaDlssBusy=true;
+  button?.classList.add('q-action-pending');
+  try{
+    const verified=await api.recheckNvidiaPreset(options);
+    const result={
+      ...verified,
+      preset:options.preset,
+      model:options.model,
+      dlaa:options.dlaa,
+      message:verified.verified?'回读确认驱动参数与所选方案一致':'回读结果仍与所选方案不一致，可重新应用或恢复备份'
+    };
+    config.nvidiaLastApply=result;
+    nvidiaDlssStatus={...nvidiaDlssStatus,result,phase:'',phaseMessage:'',percent:0};
+    await saveNow();
+    toast(result.message,!verified.verified);
+  }catch(error){toast(error.message||'驱动配置暂时无法回读',true);}
+  finally{
+    nvidiaDlssBusy=false;
+    button?.classList.remove('q-action-pending');
+    if(page==='optimize'&&optimizationTab==='nvidia')render();
+  }
+}
+async function restoreNvidiaPreset(button=null){
+  if(nvidiaDlssBusy)return;
+  const config=state.settings.optimization||{};
+  const backup=nvidiaBackupPath(config.nvidiaBackup);
+  if(!backup)return toast('没有可恢复的 NVIDIA 驱动备份',true);
+  const accepted=await confirmSystemChange('恢复上次 NVIDIA 驱动配置',[
+    '将把轻场应用前保存的原配置写回，并自动回读确认。',
+    '恢复期间请不要让其他驱动工具同时修改 NVIDIA 设置。',
+    '如果回读未一致，备份会继续保留，方便再次尝试。'
+  ],'恢复原配置');
+  if(!accepted)return;
+  nvidiaDlssBusy=true;
+  button?.classList.add('q-action-pending');
+  paintNvidiaDlssProgress({stage:'restore',message:'正在恢复原驱动配置',percent:30});
+  try{
+    const result=await api.restoreNvidiaPreset(backup);
+    const history={
+      ...result,
+      preset:config.nvidiaPreset||'clarity',
+      model:config.nvidiaModel||'K',
+      dlaa:config.nvidiaDlaa===true
+    };
+    config.nvidiaLastApply=history;
+    if(result.verified===true){
+      delete config.nvidiaBackup;
+      delete config.nvidiaBackupAt;
+      toast('原 NVIDIA 驱动配置已恢复并核验');
+    }else{
+      toast(result.message||'恢复请求已提交，但尚未完成回读核验',true);
+    }
+    nvidiaDlssStatus={...nvidiaDlssStatus,result:history,phase:'',phaseMessage:'',percent:0};
+    await saveNow();
+  }catch(error){toast(error.message||'原 NVIDIA 驱动配置未恢复',true);}
+  finally{
+    nvidiaDlssBusy=false;
+    button?.classList.remove('q-action-pending');
+    if(page==='optimize'&&optimizationTab==='nvidia')render();
+  }
+}
+async function selectNvidiaGameProgram(){
+  try{
+    const file=await api.selectNvidiaGame();
+    if(!file)return;
+    const config=state.settings.optimization||= {};
+    config.nvidiaGame=file;
+    delete config.nvidiaPending;
+    nvidiaDlssStatus={
+      ...nvidiaDlssStatus,
+      supported:true,
+      found:true,
+      executable:file,
+      sourceLabel:'手动选择',
+      checkedAt:Date.now(),
+      error:'',
+      reason:''
+    };
+    await saveNow();
+    if(page==='optimize'&&optimizationTab==='nvidia')render();
+  }catch(error){toast(error.message||'游戏程序暂时无法选择',true);}
+}
+async function stopGameSession(button=null){
+  if(gameSessionActionBusy)return;
+  gameSessionActionBusy=true;button?.classList.add('q-action-pending');
+  try{
+    gameSessionStatus=await api.stopGameSession();
+    toast('本次护航已结束，自动接管的项目正在恢复');
+  }catch(error){toast(error.message||'本次护航暂时无法结束',true);}
+  finally{gameSessionActionBusy=false;button?.classList.remove('q-action-pending');if(page==='optimize')render();}
+}
+async function loadRollbackCenter(){
+  if(rollbackCenterBusy)return;
+  rollbackCenterBusy=true;rollbackCenterError='';if(page==='optimize'&&optimizationTab==='rollback')render();
+  try{rollbackCenterData=await api.rollbackCenterStatus();}
+  catch(error){rollbackCenterError=error.message||'备份记录暂时无法读取';}
+  finally{rollbackCenterBusy=false;if(page==='optimize'&&optimizationTab==='rollback')render();}
+}
+async function animateRollbackItemRestore(id,button){
+  const shell=[...document.querySelectorAll('[data-rollback-shell]')].find(node=>node.dataset.rollbackShell===id);
+  if(!shell)return;
+  const restoreButton=button||shell.querySelector('[data-act="rollback-restore"]');
+  if(restoreButton){
+    restoreButton.classList.remove('q-action-pending');
+    restoreButton.removeAttribute('aria-busy');
+    restoreButton.classList.add('is-restored');
+    restoreButton.textContent='已恢复 ✓';
+    restoreButton.disabled=true;
+  }
+  await waitForUi(QingchangMotion.reduced()?0:140);
+  shell.classList.add('is-removing');
+  await waitForUi(QingchangMotion.reduced()?0:200);
+}
+async function restoreRollbackItem(id,button=null){
+  const snapshot=currentRollbackSnapshot(),item=snapshot.items.find(row=>row.id===id);
+  if(!item)return toast('这条恢复记录已经不存在',true);
+  let restored=false;
+  try{
+    if(['nvidia-profile','nvidia-nip'].includes(item.restoreKind)){
+      const accepted=await confirmSystemChange('恢复 NVIDIA 原驱动配置',[
+        '将把这次画面方案应用前的驱动配置写回本机，并自动回读确认。',
+        '恢复期间请不要让其他驱动工具同时修改 NVIDIA 设置。',
+        '如果回读未一致，备份会继续保留，不会假装恢复成功。'
+      ],'恢复原配置');
+      if(!accepted)return;
+      const result=await api.restoreNvidiaPreset(item.restoreRef.file);
+      if(result.verified!==true)throw new Error(result.message||'驱动配置尚未完成回读核验');
+      const config=state.settings.optimization ||= {};
+      delete config.nvidiaBackup;
+      delete config.nvidiaBackupAt;
+      config.nvidiaLastApply={...result,status:'restored',verified:true,message:'原 NVIDIA 驱动配置已恢复并核验'};
+      nvidiaDlssStatus={...nvidiaDlssStatus,result:config.nvidiaLastApply};
+      await saveNow();toast('原 NVIDIA 驱动配置已恢复并核验');
+      restored=true;
+    }
+    if(item.restoreKind==='optimization-tweak'){
+      const accepted=await confirmSystemChange(`恢复${item.title}`,['将把这项设置恢复到轻场应用前保存的原值。','如果其他程序在此期间修改过同一项，轻场会拒绝覆盖。'],'恢复原设置');
+      if(!accepted)return;
+      await api.restoreOptimization(item.restoreRef.id,item.restoreRef.before);
+      const config=state.settings.optimization ||= {};
+      delete config.tweakBackup?.[item.restoreRef.id];
+      delete config.tweakBackupAt?.[item.restoreRef.id];
+      const group=Object.entries(OPT_GROUPS).find(([,actions])=>actions.some(([key])=>key===item.restoreRef.id))?.[0];
+      if(['mouse','keyboard'].includes(group))await api.syncOptimizationInput(group,true);
+      optimizationInfo=null;await saveNow();toast('已恢复这项系统设置');
+      restored=true;
+    }else if(item.restoreKind==='power-plan'){
+      restored=await restorePerformancePower({deferRender:true,quiet:true});
+    }else if(item.restoreKind==='gpu-spoof'){
+      restored=await restoreGpuNameOverride({deferRender:true,quiet:true});
+    }else if(item.restoreKind==='pso-cache'){
+      restored=await maintenanceAction('restore-cache',item.restoreRef.id,{deferRender:true,quiet:true});
+    }else if(item.restoreKind==='frame-repair'){
+      const accepted=await window.QingchangDialogs.confirm({title:'恢复这次修复前的文件？',message:'会恢复这次修复保存的缓存和配置。新生成的缓存会另外保留，运行库不会降级。',confirmLabel:'恢复备份',cancelLabel:'取消',danger:true});
+      if(!accepted)return;
+      await api.repairRestore(item.restoreRef.runId);toast('本次修复备份已恢复');restored=true;
+    }else if(item.restoreKind==='game-session-item'){
+      gameSessionStatus=await api.restoreGameSessionItem(item.restoreRef.type);
+      toast('这项游戏护航设置已恢复');
+      restored=true;
+    }
+    if(!restored)return;
+    await animateRollbackItemRestore(id,button);
+    rollbackCenterData=await api.rollbackCenterStatus();
+    rollbackCenterError='';
+  }catch(error){rollbackCenterError=error.message;toast(error.message,true);}
+  finally{if(page==='optimize'&&optimizationTab==='rollback')render();}
+}
+
 function renderOptimizationLegacy() {
   const streamer = state.role === '主播';
   const liveMonitor=state.settings.optimization?.liveMonitor||'douyin';
   const liveMonitorControl=streamer?`<label class="live-monitor-select">直播软件<select class="select" data-live-monitor ${optimizationSampling?'disabled':''}><option value="douyin" ${liveMonitor==='douyin'?'selected':''}>抖音直播伴侣</option><option value="obs" ${liveMonitor==='obs'?'selected':''}>OBS Studio</option></select></label>`:'';
   const info = optimizationInfo;
   const nvidia = state.settings.optimization || {};
-  const nvidiaPreset = nvidia.nvidiaPreset || (streamer ? 'clarity' : 'performance');
-  const nvidiaModel = nvidia.nvidiaModel || (streamer ? 'K' : 'C');
-  const nvidiaGame = nvidia.nvidiaGame || info?.gamePath || '';
   const backup = state.settings.optimization?.previousPowerGuid;
   const powerLabel = !info ? '正在读取' : info.highPerformance ? '高性能' : info.powerGuid === '381b4222-f694-41f0-9685-ff5bb260df2e' ? '平衡' : '自定义 / 其他方案';
   const gameItems = streamer ? [
@@ -2007,38 +3392,38 @@ function renderOptimizationLegacy() {
   const activeTweak = id => { const value = ({ mouseSpeed:'0', mouseThreshold1:'0', mouseThreshold2:'0', keyboardDelay:'0', keyboardSpeed:'31', startupDelay:0, windowAnimation:'0', lastAccess:0x80000003, shortNames:1, nvmeMemory:1, nvmeLog:0, nvmeIdle:0 })[id]; return info?.tweaks?.[id]?.value === value && info?.tweaks?.[id]?.type === (typeof value === 'string' ? 'REG_SZ' : 'REG_DWORD'); };
   const diag = optimizationDiagnosis;
   const preflightHtml = `<div class="optimization-preflight"><div class="preflight-row"><b>游戏</b><span>${streamer ? '启动三角洲并进入实际对局，让游戏持续运行。' : '进入常玩的对局场景，保持平时使用的画质设置。'}</span></div><div class="preflight-row"><b>${streamer ? '直播' : '采样'}</b><span>${streamer ? (liveMonitor==='douyin'?'打开直播伴侣；推流统计需要当前实际推流产生的新记录。':'打开 OBS 并保持预览；读取跳帧前先连接 OBS。') : '检查时保持游戏在前台，避免切换窗口影响负载。'}</span></div><div class="preflight-row"><b>检查结果</b><span>${streamer ? (liveMonitor==='douyin'?'读取本机推流帧率、编码输入帧率和码率；缺失指标单独标注。':'显示硬件负载，并读取 OBS 渲染与输出跳帧。') : '显示 CPU、内存和显卡负载，并尝试读取温度；游戏 FPS 以游戏内计数器为准。'}</span></div></div>`;
+  const rollbackCount=currentRollbackSnapshot().pendingCount;
+  const optimizationTabs=[['overview','检测与方案'],['comparison','优化对比'],['nvidia','显卡与 DLSS'],['maintenance','后台与维护'],['advanced','更多系统设置'],['rollback',`备份与还原${rollbackCount?` <span class="optimization-tab-count" data-rollback-count>${rollbackCount}</span>`:''}`]];
   return `${heading('GAME & PC', '游戏与电脑优化', streamer ? '主播版：先检查游戏与推流能否稳定并行。' : '陪玩版：先检查实际对局的帧率与响应。', '<button class="btn" data-act="refresh-optimization">重新检测</button>')}
     <div class="optimization-tabs" role="tablist" aria-label="优化设置分类">
-      ${[['overview','检测与方案'],['comparison','优化对比'],['nvidia','显卡与 DLSS'],['maintenance','后台与维护'],['advanced','更多系统设置']].map(([key,label])=>`<button type="button" role="tab" class="optimization-tab ${optimizationTab===key?'is-active':''}" aria-selected="${optimizationTab===key}" data-act="optimization-tab" data-tab="${key}">${label}</button>`).join('')}
+      ${optimizationTabs.map(([key,label])=>`<button type="button" role="tab" class="optimization-tab ${optimizationTab===key?'is-active':''}" aria-selected="${optimizationTab===key}" data-act="optimization-tab" data-tab="${key}">${label}</button>`).join('')}
     </div>
     <div class="optimization-panel" role="tabpanel" ${optimizationTab==='overview'?'':'hidden'}>
     <section class="card optimize-overview" style="margin-top:16px"><div class="card-head"><div><h2>这台电脑</h2><p>读取 Windows 硬件与当前电源计划；不会修改游戏文件。</p></div><span class="pill blue">本机检测</span></div>
       ${optimizationError ? `<div class="notice warn">${esc(optimizationError)}</div>` : ''}
-      <div class="grid four"><div class="metric"><div class="metric-label">处理器</div><div class="optimize-value">${esc(info?.cpu || '读取中…')}</div><div class="metric-note">${info ? `${info.cpuCores} 个逻辑核心` : ''}</div></div><div class="metric"><div class="metric-label">显卡</div><div class="optimize-value">${esc(info?.gpus?.join(' / ') || (info ? '未识别' : '读取中…'))}</div></div><div class="metric"><div class="metric-label">内存</div><div class="optimize-value">${info ? `${info.memoryGb} GB` : '读取中…'}</div></div><div class="metric"><div class="metric-label">当前电源计划</div><div class="optimize-value">${powerLabel}</div></div></div>
+      <div class="grid four"><div class="metric"><div class="metric-label">处理器</div><div class="optimize-value">${esc(info?.cpu || '读取中…')}</div><div class="metric-note">${info ? `${info.cpuCores} 线程` : ''}</div></div><div class="metric"><div class="metric-label">显卡</div><div class="optimize-value">${esc(info?.gpus?.join(' / ') || (info ? '未识别' : '读取中…'))}</div></div><div class="metric"><div class="metric-label">内存</div><div class="optimize-value">${info ? `${info.memoryGb} GB` : '读取中…'}</div></div><div class="metric"><div class="metric-label">当前电源计划</div><div class="optimize-value">${powerLabel}</div></div></div>
       <p class="optimize-help">${esc(memoryTip)}</p></section>
+    ${renderPcCheckupCard()}
+    ${renderGameSessionCard()}
     <section class="card" style="margin-top:16px"><div class="card-head"><div><h2>${streamer ? '主播稳播方案' : '陪玩高帧方案'}</h2><p>${streamer ? '先做游戏与推流并行检查；方案仅启用游戏模式并关闭 Windows 重复录屏，不改动显卡全局配置。' : '先做实际对局检查；方案启用游戏模式、关闭 Windows 后台录屏，并切换 Windows 高性能电源计划。'}</p></div><span class="pill blue">逐项备份 · 可恢复</span></div><div class="optimize-actions"><button class="btn primary" data-act="apply-role-optimization" ${!info || optimizationSampling || optimizationApplying ? 'disabled' : ''}>${optimizationApplying ? '正在应用…' : `应用${streamer ? '主播稳播' : '陪玩高帧'}方案`}</button>${hasOptimizationBackup ? `<button class="btn" data-act="restore-all-optimization" ${optimizationApplying ? 'disabled' : ''}>恢复轻场修改的系统设置</button>` : ''}</div><p class="optimize-help">鼠标、键盘和存储驱动等选项会改变个人操作习惯或系统行为，请在下方按需单独应用。</p></section>
     <section class="card stability-card"><div class="card-head"><div><h2>${streamer ? '游戏与推流稳定性' : '高帧率运行检查'}</h2><p>${streamer ? '先启动游戏与所选直播软件，再运行负载检查；读取该软件对应的本机统计。' : '进入实际对局后运行 12 秒检查，观察 CPU、显卡、显存和温度。实际游戏 FPS 仍以游戏内计数器为准。'}</p>${liveMonitorControl}</div></div>${diag ? '' : preflightHtml}<button class="btn primary" data-act="sample-optimization" ${optimizationSampling ? 'disabled' : ''}>${optimizationSampling ? '正在采样…' : '开始 12 秒检查'}</button>${diag ? `<div class="grid four stability-results"><div class="metric"><div class="metric-label">CPU 峰值</div><strong>${diag.cpuMax ?? '—'}%</strong></div><div class="metric"><div class="metric-label">内存峰值</div><strong>${diag.memoryMax}%</strong></div><div class="metric"><div class="metric-label">显卡负载峰值</div><strong>${diag.gpuMax == null ? '未取得' : `${diag.gpuMax}%`}</strong></div><div class="metric"><div class="metric-label">显卡温度峰值</div><strong>${diag.tempMax == null ? '未取得' : `${diag.tempMax}°C`}</strong></div></div>${diag.mate?renderMateDiagnosis(diag.mate):''}${diag.obs ? `<div class="notice" style="margin-top:12px">OBS：渲染跳帧 ${diag.obs.renderSkipped} 帧，编码跳帧 ${diag.obs.outputSkipped} 帧；末次帧率 ${diag.obs.fps} FPS。${diag.obs.renderSkipped || diag.obs.outputSkipped ? '建议降低游戏帧率上限或推流负载后重测。' : '本次采样未发现 OBS 跳帧。'}</div>` : streamer && liveMonitor==='obs' ? '<p class="optimize-help">未取得 OBS 数据，请先在开播设置中连接 OBS。</p>' : ''}<p class="optimize-help">${diag.memoryMax >= 90 ? '内存接近满载，建议先关闭不必要的后台程序。' : diag.gpuMax >= 95 && streamer ? '显卡负载接近满载，建议为推流编码留余量。' : '建议在相同对局场景下应用一项设置、重测一次。'}</p>` : ''}</section>
     <div class="optimization-settings-flow"><div class="optimization-settings-main">    <section class="card"><div class="card-head"><div><h2>${streamer ? '游戏与直播设置' : '游戏画面与响应'}</h2><p>按下面的顺序在游戏内检查，每改一项就对比一次实际画面和帧率。</p></div></div><div class="optimize-list">${gameItems.map(([key, title, detail]) => { const checked = Boolean(state.settings.optimization?.checks?.[state.role]?.[key]); return `<div class="optimize-item"><div class="optimize-item-head"><b>${title}</b><button class="btn sm ${checked ? 'primary' : ''}" data-act="toggle-opt-check" data-id="${key}" aria-pressed="${checked}">${checked ? '已检查' : '标记已检查'}</button></div><p>${detail}</p></div>`; }).join('')}</div>${streamer ? '<button class="btn" data-nav="setup">去开播设置与滤镜</button>' : ''}</section>
-</div><div class="optimization-settings-side">    <section class="card"><div class="card-head"><div><h2>可恢复的系统优化</h2><p>每项先保存本机原值，应用后回读校验。Windows 设置不会改动游戏文件。</p></div></div><div class="optimize-list">${tweakRow('gameMode', 'Windows 游戏模式', '让 Windows 优先处理游戏负载；主播与陪玩都建议先启用。', info?.tweaks?.gameMode?.value === 1, ['gameMode'])}${tweakRow('capture', '关闭 Windows 后台游戏捕获', '减少重复录屏占用；使用 OBS 或直播伴侣录制时可考虑启用。此项会同时关闭 Windows 游戏录制入口。', info?.tweaks?.backgroundCapture?.value === 0 && info?.tweaks?.appCapture?.value === 0, ['backgroundCapture','appCapture'])}</div></section>      <section class="card"><div class="card-head"><div><h2>Windows 电源计划</h2><p>切换前会记住原方案；可以从这里恢复。</p></div></div><div class="optimize-power"><div><span>当前方案</span><strong>${powerLabel}</strong></div><div><span>轻场可应用</span><strong>Windows 高性能</strong></div></div><div class="notice">高性能计划可能提高耗电与发热。请在插电状态下观察实际帧率和温度；如果没有改善，可恢复原方案。</div><div class="optimize-actions">${info && !info.highPerformance ? '<button class="btn primary" data-act="apply-performance-power">启用高性能计划</button>' : ''}${backup && info?.highPerformance ? '<button class="btn" data-act="restore-performance-power">恢复原电源计划</button>' : ''}${info?.highPerformance && !backup ? '<span class="pill green">已经使用高性能计划</span>' : ''}</div></section></div></div>
+</div><div class="optimization-settings-side">    <section class="card"><div class="card-head"><div><h2>可恢复的系统优化</h2><p>修改前会自动留备份，随时可一键还原，不会动游戏文件。</p></div></div><div class="optimize-list">${tweakRow('gameMode', 'Windows 游戏模式', '让 Windows 优先处理游戏负载；主播与陪玩都建议先启用。', info?.tweaks?.gameMode?.value === 1, ['gameMode'])}${tweakRow('capture', '关闭 Windows 后台游戏捕获', '减少重复录屏占用；使用 OBS 或直播伴侣录制时可考虑启用。此项会同时关闭 Windows 游戏录制入口。', info?.tweaks?.backgroundCapture?.value === 0 && info?.tweaks?.appCapture?.value === 0, ['backgroundCapture','appCapture'])}</div></section>      <section class="card"><div class="card-head"><div><h2>Windows 电源计划</h2><p>切换前会记住原方案；可以从这里恢复。</p></div></div><div class="optimize-power"><div><span>当前方案</span><strong>${powerLabel}</strong></div><div><span>轻场可应用</span><strong>Windows 高性能</strong></div></div><div class="notice">高性能计划可能提高耗电与发热。请在插电状态下观察实际帧率和温度；如果没有改善，可恢复原方案。</div><div class="optimize-actions">${info && !info.highPerformance ? '<button class="btn primary" data-act="apply-performance-power">启用高性能计划</button>' : ''}${backup && info?.highPerformance ? '<button class="btn" data-act="restore-performance-power">恢复原电源计划</button>' : ''}${info?.highPerformance && !backup ? '<span class="pill green">已经使用高性能计划</span>' : ''}</div></section></div></div>
     </div>
     <div class="optimization-panel" role="tabpanel" ${optimizationTab==='advanced'?'':'hidden'}>
-    <div class="grid two optimize-columns" style="margin-top:16px"><section class="card"><div class="card-head"><div><h2>鼠标与键盘</h2><p>输入行为会影响操作习惯，分别选择是否应用。</p></div></div><div class="optimize-list">${tweakRow('mouse', '关闭 Windows 指针加速', '仅调整系统鼠标曲线，不改变鼠标硬件 DPI；游戏若使用原始输入，效果取决于游戏。', ['mouseSpeed','mouseThreshold1','mouseThreshold2'].every(activeTweak), ['mouseSpeed','mouseThreshold1','mouseThreshold2'])}${tweakRow('keyboard', '缩短键盘重复延迟', '调整按住按键后的重复速度；不会提高游戏设备的轮询率。', ['keyboardDelay','keyboardSpeed'].every(activeTweak), ['keyboardDelay','keyboardSpeed'])}</div></section>
+    <div class="grid two optimize-columns" style="margin-top:16px"><section class="card"><div class="card-head"><div><h2>鼠标与键盘</h2><p>输入行为会影响操作习惯，分别选择是否应用。</p></div></div><div class="optimize-list">${tweakRow('mouse', '关闭 Windows 指针加速', '让鼠标按你实际移动的距离响应，不额外加速；不会改变鼠标 DPI。', ['mouseSpeed','mouseThreshold1','mouseThreshold2'].every(activeTweak), ['mouseSpeed','mouseThreshold1','mouseThreshold2'])}${tweakRow('keyboard', '缩短键盘重复延迟', '按住按键时更快开始连续触发；不会改变键盘的按键手感。', ['keyboardDelay','keyboardSpeed'].every(activeTweak), ['keyboardDelay','keyboardSpeed'])}</div></section>
     <section class="card"><div class="card-head"><div><h2>系统细项</h2><p>每项独立应用、独立恢复；请按实际用途选择。</p></div></div>${info && !info.elevated ? '<button class="btn sm" data-act="elevate-qingchang">请求管理员权限以修改系统项</button>' : ''}<div class="optimize-list">${tweakRow('startup', '关闭开机启动延迟', '影响登录后程序启动顺序，不是对局帧率设置。', activeTweak('startupDelay'), ['startupDelay'])}${tweakRow('animation', '关闭窗口最小化动画', '影响 Windows 桌面动画，重新登录后可能才完全生效。', activeTweak('windowAnimation'), ['windowAnimation'])}${tweakRow('lastAccess', '关闭 NTFS 最后访问更新', '文件系统设置；需管理员权限，通常需重启后生效。', activeTweak('lastAccess'), ['lastAccess'], true)}${tweakRow('shortNames', '关闭 8.3 短文件名创建', '文件系统设置；需管理员权限，可能影响依赖短文件名的旧程序。', activeTweak('shortNames'), ['shortNames'], true)}${tweakRow('nvme', 'NVMe 参数', '修改三项存储驱动参数；仅在使用 Windows NVMe 驱动时考虑。需管理员权限及重启。', ['nvmeMemory','nvmeLog','nvmeIdle'].every(activeTweak), ['nvmeMemory','nvmeLog','nvmeIdle'], true)}</div></section></div>
     ${streamer ? '' : `<section class="card" style="margin-top:16px"><div class="card-head"><div><h2>实际帧率对比</h2><p>在同一张地图、同一画质和同一场景里，分别读取游戏内平均 FPS，再记录优化前后数值。</p></div></div><div class="grid two"><label>优化前 FPS<input type="number" min="1" max="1000" step="1" data-fps="before" value="${esc(state.settings.optimization?.fpsBefore || '')}"></label><label>优化后 FPS<input type="number" min="1" max="1000" step="1" data-fps="after" value="${esc(state.settings.optimization?.fpsAfter || '')}"></label></div><div class="optimize-actions" style="margin-top:14px"><button class="btn primary" data-act="save-fps-comparison">保存对比</button>${Number(state.settings.optimization?.fpsBefore) > 0 && Number(state.settings.optimization?.fpsAfter) > 0 ? `<span class="pill blue">${Number(state.settings.optimization.fpsAfter) - Number(state.settings.optimization.fpsBefore) >= 0 ? '+' : ''}${Number(state.settings.optimization.fpsAfter) - Number(state.settings.optimization.fpsBefore)} FPS</span>` : ''}</div></section>`}
     </div>
     <div class="optimization-panel" role="tabpanel" ${optimizationTab==='nvidia'?'':'hidden'}>
     <div class="nvidia-workspace">
-    <section class="card" id="nvidia-config" style="margin-top:16px"><div class="card-head"><div><h2>NVIDIA 驱动与 DLSS</h2><p>根据所选方案生成驱动配置，并在 NVIDIA Profile Inspector 中确认导入。</p></div><span class="pill blue">配置导入</span></div>
-      <div class="nvidia-settings-grid"><div class="nvidia-field"><label class="field-label" for="nvidia-preset">驱动方案</label><select class="select" id="nvidia-preset" data-nvidia-field="preset"><option value="clarity" ${nvidiaPreset==='clarity'?'selected':''}>清晰流畅 · 主播</option><option value="performance" ${nvidiaPreset==='performance'?'selected':''}>性能优先 · 陪玩</option></select></div><div class="nvidia-field"><label class="field-label" for="nvidia-model">DLSS 超分辨率模型</label><select class="select" id="nvidia-model" data-nvidia-field="model"><option value="K" ${nvidiaModel==='K'?'selected':''}>K 模型</option><option value="C" ${nvidiaModel==='C'?'selected':''}>C 模型</option><option value="off" ${nvidiaModel==='off'?'selected':''}>关闭驱动模型覆盖</option></select></div></div>
-      <div class="nvidia-game-row"><div class="nvidia-game-path"><span>游戏程序</span><strong>${nvidiaGame ? esc(nvidiaGame) : '尚未选择游戏程序'}</strong></div><button class="btn sm" data-act="select-nvidia-game">选择游戏程序</button></div>
-      <div class="notice" style="margin-top:14px">驱动方案写入 NVIDIA 全局配置；DLSS 模型只绑定所选游戏程序。导入前会导出当前已自定义的驱动配置。游戏是否使用所选模型，请在 NVIDIA 叠加层的 DLSS 统计信息中确认。</div>
-      <div class="optimize-actions" style="margin-top:14px"><button class="btn primary" data-act="prepare-nvidia" ${!nvidiaGame || !info ? 'disabled' : ''}>生成配置并备份</button>${nvidia.nvidiaPending?.file ? '<button class="btn primary" data-act="import-nvidia">导入已生成配置</button>' : ''}<button class="btn" data-act="open-nvidia-app">打开 NVIDIA App</button>${nvidia.nvidiaBackup ? '<button class="btn" data-act="open-nvidia-backup">定位原配置备份</button>' : ''}</div>
-      ${nvidia.nvidiaPending?.file ? '<p class="optimize-help">配置文件已生成。点击“导入”会通过 NVIDIA Profile Inspector 写入驱动；导入后仍需在游戏里确认模型是否生效。</p>' : ''}</section>
+    ${renderNvidiaVibranceCard()}
+    ${renderNvidiaDlssCard()}
     <details class="card nvidia-secondary" id="gpu-name-config" ${nvidia.gpuSpoofBackup?'open':''}><summary><span><b>显卡名称改写</b><small>独立的设备名称设置 · 需要管理员权限</small></span><span class="pill">${nvidia.gpuSpoofApplied?'已写入':'展开设置'}</span></summary><div class="nvidia-secondary-body"><p>将 Windows 中 NVIDIA 显卡的显示名称改为 GTX 1050 Ti；原始名称先加密保存，重启后检查。</p>
       <div class="notice">这项操作只改设备和驱动的名称字段，不改变真实显卡型号、显存或性能，也无法保证游戏会按此名称识别显卡。请勿把它当作提帧方案。</div>
       <div class="optimize-actions" style="margin-top:14px">${nvidia.gpuSpoofBackup ? '<button class="btn" data-act="restore-gpu-spoof">恢复原始显卡名称</button>' : '<button class="btn" data-act="apply-gpu-spoof" '+(!info?.elevated?'disabled':'')+'>改写为 GTX 1050 Ti</button>'}${!info?.elevated ? '<button class="btn sm" data-act="elevate-qingchang">以管理员身份重新打开</button>' : ''}${nvidia.gpuSpoofApplied ? '<span class="pill blue">已写入 · 重启后检查</span>' : ''}</div></div></details>
     </div>
-    </div>${optimizationTab==='comparison' ? performancePage?.render()||'' : ''}${optimizationTab==='maintenance' ? renderMaintenance() : ''}`;
+    </div>${optimizationTab==='comparison' ? performancePage?.render()||'' : ''}${optimizationTab==='maintenance' ? renderMaintenance() : ''}${optimizationTab==='rollback' ? renderRollbackCenter() : ''}`;
 }
 
 function renderOptimization(){if(optimizationEntry==='monitor'&&optimizationTab==='overview')return QingchangToolPages.monitor(renderMonitorControls(),state.role,{...monitorStatus,busy:monitorBusy});const key=optimizationTab==='overview'?'optimize':optimizationTab;return QingchangToolPages.optimization(renderOptimizationLegacy(),key,{state,info:optimizationInfo});}
@@ -2056,7 +3441,7 @@ function renderMaintenance() {
   const navigation=`<div class="maintenance-nav" aria-label="维护工具"><div>${[['background','后台程序'],['cache','游戏缓存'],['history','操作记录']].map(([key,label])=>`<button class="maintenance-nav-item ${maintenanceView===key?'selected':''}" data-act="maintenance-view" data-view="${key}">${label}</button>`).join('')}</div><span>设置与恢复记录均保存在本机</span></div>`;
   let content='';
   if(maintenanceView==='background')content=`<section class="card background-workspace"><div class="background-heading"><div><h2>把资源留给${state.role==='主播'?'游戏和推流':'游戏'}</h2><p>勾选后台程序，再选择资源让位或内存清理。</p></div><button class="btn sm" data-act="refresh-maintenance" ${disabled}>${maintenanceBusy?'读取中…':'刷新程序'}</button></div><div class="background-body"><section class="background-programs"><div class="background-list-head"><b>可选择的后台程序</b><span>已选 ${config.names.length} 项</span></div><div class="background-table-heading"><span>程序 / 进程数</span><span>内存</span><span>状态</span></div><div class="background-program-list">${rows.length?rows.map(x=>`<label class="background-program"><input type="checkbox" data-memory-name="${esc(x.name.toLowerCase())}" ${config.names.includes(x.name.toLowerCase())?'checked':''} ${disabled||resource.count?'disabled':''}><span class="program-name"><b>${esc(x.name)}</b><small>${x.count?x.count+' 个后台进程':'当前未运行'}</small></span><span class="program-memory">${Math.round(x.memoryMb)} MB</span><span class="program-state ${runningNames.has(x.name.toLowerCase())?'active':''}">${runningNames.has(x.name.toLowerCase())?(resource.active?'已让位':'待恢复'):'—'}</span></label>`).join(''):'<div class="empty">暂未发现可选择的后台程序<br>打开其他程序后，可点击刷新。</div>'}</div><p class="background-footnote">自动排除游戏、推流、音频、系统及当前前台程序。</p></section><aside class="background-controls"><div class="resource-control"><div class="control-caption"><span>后台资源让位</span><span class="pill ${resource.active?'green':''}">${resource.active?'运行中':resource.count?'待恢复':'未启动'}</span></div><h3>${resource.count?resource.count+' 个进程'+(resource.active?'正在让位':'等待恢复'):'减少后台程序争用'}</h3><p>降低调度优先级，支持时开启 Windows 效率模式。每 5 秒检查一次，程序切到前台后恢复原设置。</p><button class="btn ${resource.count?'':'primary'}" data-act="${resource.count?'stop-background':'start-background'}" ${maintenanceBusy||(!resource.count&&!config.names.length)?'disabled':''}>${resource.count?'停止并恢复原设置':'启用所选后台程序'}</button><small>作用于本次已运行的进程；新开的进程需重新启用。</small>${resource.lastResult?.rows?.some(x=>!x.ok)?`<div class="notice warn">${resource.lastResult.rows.filter(x=>!x.ok).slice(0,2).map(x=>esc(x.name+'：'+x.error)).join('<br>')}</div>`:''}</div><div class="memory-control"><div class="control-caption"><span>内存清理</span><b>${Number.isFinite(s?.memoryPercent)?s.memoryPercent+'%':'—'} <small>当前占用</small></b></div><div class="memory-meter"><i style="width:${Math.max(0,Math.min(100,s?.memoryPercent||0))}%"></i></div><div class="memory-policy"><label><input type="checkbox" data-memory-enabled ${config.enabled?'checked':''} ${disabled}>自动清理</label><select class="select" aria-label="自动清理阈值" data-memory-threshold ${disabled}>${[70,75,80,85,90,95].map(x=>`<option value="${x}" ${config.threshold===x?'selected':''}>占用达到 ${x}%</option>`).join('')}</select></div><p>持续超过阈值 30 秒后清理，每次至少间隔 10 分钟。</p><button class="btn" data-act="clean-memory" ${maintenanceBusy||!config.names.length?'disabled':''}>立即清理所选程序</button>${s?.lastResult?`<small class="memory-last-result">上次工作集减少 <b>${s.lastResult.releasedMb} MB</b> · ${stamp(s.lastResult.at)}</small>`:''}</div></aside></div></section>`;
-  if(maintenanceView==='cache')content=`<section class="card cache-workspace"><div class="card-head"><div><h2>三角洲着色器缓存</h2><p>检查缓存大小，备份后重建；保留恢复入口。</p></div><span class="pill blue">PSO 缓存</span></div><div class="cache-tool-layout"><div><div class="nvidia-game-path"><span>游戏程序</span><strong>${esc(state.settings.optimization?.nvidiaGame||optimizationInfo?.gamePath||'尚未选择')}</strong></div><div class="optimize-actions"><button class="btn" data-act="select-maintenance-game" ${disabled}>选择游戏程序</button><button class="btn" data-act="inspect-cache" ${disabled}>检查缓存</button></div>${maintenanceCache?`<div class="cache-summary"><b>${maintenanceCache.exists?(maintenanceCache.bytes/1024/1024).toFixed(1)+' MB':'未发现缓存'}</b><span>${maintenanceCache.files} 个文件${maintenanceCache.complete?'':' · 统计未完成'}</span><small>${esc(maintenanceCache.path)}</small></div>`:`<div class="cache-before-check"><b>检查 → 备份 → 游戏重新生成</b><p>选择游戏程序后，点击“检查缓存”查看大小。</p></div>`}<button class="btn primary" data-act="backup-cache" ${maintenanceBusy||!maintenanceCache?.exists?'disabled':''}>备份并重建缓存</button><p class="optimize-help">需先退出游戏。首次启动会重新编译着色器，加载可能变慢。</p></div><aside class="cache-restore-list"><h3>可恢复的备份</h3>${(s?.backups||[]).length?(s.backups).map(x=>`<div class="cache-backup-row"><div><b>${stamp(x.at)}</b><span>${(x.bytes/1024/1024).toFixed(1)} MB · ${esc(x.backup)}</span></div><button class="btn sm" data-act="restore-cache" data-id="${esc(x.id)}" ${disabled}>恢复</button></div>`).join(''):'<p>还没有缓存备份。重建前会自动保存原缓存。</p>'}</aside></div></section>`;
+  if(maintenanceView==='cache')content=`<section class="card cache-workspace"><div class="card-head"><div><h2>三角洲着色器缓存</h2><p>检查缓存大小，备份后重建；保留恢复入口。</p></div><span class="pill blue">游戏缓存</span></div><div class="cache-tool-layout"><div><div class="nvidia-game-path"><span>游戏程序</span><strong>${esc(state.settings.optimization?.nvidiaGame||optimizationInfo?.gamePath||'尚未选择')}</strong></div><div class="optimize-actions"><button class="btn" data-act="select-maintenance-game" ${disabled}>选择游戏程序</button><button class="btn" data-act="inspect-cache" ${disabled}>检查缓存</button></div>${maintenanceCache?`<div class="cache-summary"><b>${maintenanceCache.exists?(maintenanceCache.bytes/1024/1024).toFixed(1)+' MB':'未发现缓存'}</b><span>${maintenanceCache.files} 个文件${maintenanceCache.complete?'':' · 统计未完成'}</span><small>${esc(maintenanceCache.path)}</small></div>`:`<div class="cache-before-check"><b>检查 → 备份 → 游戏重新生成</b><p>选择游戏程序后，点击“检查缓存”查看大小。</p></div>`}<button class="btn primary" data-act="backup-cache" ${maintenanceBusy||!maintenanceCache?.exists?'disabled':''}>备份并重建缓存</button><p class="optimize-help">需先退出游戏。首次启动会重新编译着色器，加载可能变慢。</p></div><aside class="cache-restore-list"><h3>可恢复的备份</h3>${(s?.backups||[]).length?(s.backups).map(x=>`<div class="cache-backup-row"><div><b>${stamp(x.at)}</b><span>${(x.bytes/1024/1024).toFixed(1)} MB · ${esc(x.backup)}</span></div><button class="btn sm" data-act="restore-cache" data-id="${esc(x.id)}" ${disabled}>恢复</button></div>`).join(''):'<p>还没有缓存备份。重建前会自动保存原缓存。</p>'}</aside></div></section>`;
   if(maintenanceView==='history')content=`<section class="card"><div class="card-head"><div><h2>优化与维护记录</h2><p>本机加密保存最近 80 次操作。</p></div><span class="pill">${history.length} 条记录</span></div>${history.length?`<div class="maintenance-history">${history.map(x=>`<div><span class="pill ${x.ok?'green':'orange'}">${x.ok?'完成':'请检查'}</span><section><b>${esc(x.label)}</b><p>${esc(x.detail)}</p></section><time>${stamp(x.at)}</time></div>`).join('')}</div>`:'<div class="empty">尚无操作记录。完成优化或恢复后会显示在这里。</div>'}</section>`;
   return navigation+error+content;
 }
@@ -2087,8 +3472,114 @@ function openUpdaterSettings(){
     document.getElementById('settings-update-title')?.scrollIntoView({block:'start',behavior:QingchangMotion.reduced()?'auto':'smooth'});
   });
 }
+function updateModalTitle(status=updaterStatus){
+  const version=String(status.availableVersion||'').trim();
+  if(status.phase==='available')return `发现新版本${version?` v${version}`:''}`;
+  if(status.phase==='downloading')return `正在下载更新${version?` v${version}`:''}`;
+  if(status.phase==='ready')return `更新包已就绪${version?` v${version}`:''}`;
+  if(status.phase==='installing')return '正在启动更新安装';
+  if(status.phase==='cancelled')return '更新下载已取消';
+  if(status.phase==='error')return '更新未完成';
+  return '软件更新';
+}
+function updateReleaseMarkup(status){
+  const version=String(status.availableVersion||'').trim();
+  const notes=Array.isArray(status.notes)?status.notes.filter(Boolean):[];
+  return `<div class="app-update-release">
+    <div class="app-update-release-meta"><strong>${version?`v${esc(version)}`:'当前更新'}</strong>${status.mandatory?'<span class="app-update-mandatory">重要更新</span>':''}<span>发布于 ${esc(status.releasedAt||'未知日期')}</span></div>
+    ${notes.length?`<h3>更新要点</h3><ul>${notes.map(note=>`<li>${esc(note)}</li>`).join('')}</ul>`:''}
+  </div>`;
+}
+function updateProgressMarkup(status){
+  const percent=Math.max(0,Math.min(100,Number(status.percent)||0));
+  const bytes=window.QingchangUpdateUi?.formatBytes?.(status.downloadedBytes)||'0 B';
+  const total=window.QingchangUpdateUi?.formatBytes?.(status.totalBytes)||'0 B';
+  const rate=window.QingchangUpdateUi?.formatRate?.(status.bytesPerSecond)||'—';
+  return `<div class="app-update-progress" aria-label="更新下载进度">
+    <div class="app-update-progress-track"><i data-update-modal-progress-fill style="transform:scaleX(${percent/100})"></i></div>
+    <div class="app-update-progress-meta"><b data-update-modal-percent>${percent.toFixed(0)}%</b><span data-update-modal-bytes>${esc(bytes)} / ${esc(total)}</span><span data-update-modal-rate>${esc(rate)}</span></div>
+  </div>`;
+}
+function updateModalBody(status=updaterStatus){
+  const phase=String(status.phase||'');
+  const message=String(status.message||'').trim();
+  const block=String(status.installBlockReason||'').trim();
+  if(phase==='downloading')return `<div class="app-update-content">${updateReleaseMarkup(status)}${updateProgressMarkup(status)}<p class="app-update-note">下载在后台完成；可以收起弹窗继续使用轻场，下载不会中断。</p></div>`;
+  if(phase==='ready')return `<div class="app-update-content">${updateReleaseMarkup(status)}${updateProgressMarkup({...status,percent:100})}<div class="app-update-install-note"><b>重启前请留一点时间</b><p>${esc(window.QingchangUpdateUi?.INSTALL_WAIT_HINT||'')}</p></div>${block||(message&&message!=='更新包已校验，可以重启更新')?`<p class="app-update-blocked" role="status">${esc(block||message)}</p>`:''}</div>`;
+  if(phase==='installing')return `<div class="app-update-content app-update-installing">
+    <div class="app-update-installing-mark" aria-hidden="true"><i></i></div>
+    <h3>轻场即将关闭并完成替换</h3>
+    <p>${esc(window.QingchangUpdateUi?.INSTALLING_HINT||'')}</p>
+  </div>`;
+  if(phase==='error'||phase==='cancelled')return `<div class="app-update-content">${updateReleaseMarkup(status)}<div class="app-update-error-note"><b>${phase==='cancelled'?'下载已取消':'这次更新没有完成'}</b><p>${esc(message||'请检查网络后重试；当前轻场可以继续正常使用。')}</p></div></div>`;
+  return `<div class="app-update-content">${updateReleaseMarkup(status)}<p class="app-update-note">安装包下载后会自动检查文件是否完整安全；更新会保留原有账号、订单和设置。</p></div>`;
+}
+function updateModalFoot(status=updaterStatus){
+  const phase=String(status.phase||'');
+  if(phase==='installing')return '<div class="modal-foot app-update-foot"><button class="btn primary" type="button" disabled>正在安装更新…</button></div>';
+  if(phase==='downloading')return '<div class="modal-foot app-update-foot"><button class="btn" type="button" data-act="update-background-download">后台下载</button><button class="btn" type="button" data-act="update-cancel">取消下载</button></div>';
+  if(phase==='ready')return `<div class="modal-foot app-update-foot">${status.mandatory?'':'<button class="btn" type="button" data-act="update-later">稍后再说</button>'}<button class="btn primary" type="button" data-act="update-install" ${status.installBlockReason?'disabled':''}>重启并更新</button></div>`;
+  if(phase==='error'||phase==='cancelled')return '<div class="modal-foot app-update-foot"><button class="btn" type="button" data-act="close-modal">关闭</button><button class="btn primary" type="button" data-act="update-download">重试下载</button></div>';
+  return `<div class="modal-foot app-update-foot">${status.mandatory?'':'<button class="btn" type="button" data-act="update-later">稍后再说</button>'}<button class="btn primary" type="button" data-act="update-download">立即下载更新</button></div>`;
+}
+function isUpdateInstalling(){return accountModal?.kind==='app-update'&&String(updaterStatus.phase||'')==='installing';}
+function openUpdateModal(trigger=null){
+  if(accountModal&&accountModal.kind!=='app-update')return;
+  const returnFocusNode=accountModal?.kind==='app-update'?(accountModal.returnFocusNode||null):(trigger instanceof Element?trigger:document.activeElement instanceof Element?document.activeElement:null);
+  accountModal={
+    kind:'app-update',
+    title:updateModalTitle(),
+    body:updateModalBody(),
+    phase:String(updaterStatus.phase||''),
+    returnFocusNode,
+    version:(Number(accountModal?.version)||0)+1
+  };
+  renderModalLayer({focus:true});
+}
+function syncUpdateModal({focus=false}={}){
+  if(accountModal?.kind!=='app-update')return false;
+  const signature=[updaterStatus.phase,updaterStatus.availableVersion,updaterStatus.mandatory,updaterStatus.installBlockReason,updaterStatus.message].join('|');
+  if(accountModal.signature===signature){
+    paintUpdaterStatus(updaterStatus);
+    return false;
+  }
+  accountModal.title=updateModalTitle();
+  accountModal.body=updateModalBody();
+  accountModal.phase=String(updaterStatus.phase||'');
+  accountModal.signature=signature;
+  accountModal.version=(Number(accountModal.version)||0)+1;
+  renderModalLayer({focus});
+  return true;
+}
+function updaterUiContext(){
+  const recordingActive=['starting','recording','saving'].includes(String(recordingStatus?.phase||''));
+  const liveActive=state?.stream?.active===true;
+  const highlightBusy=['scanning','exporting','canceling'].includes(String(highlightCutStatus?.phase||''));
+  const hasOpenModal=!!accountModal||!!modalLayer.querySelector('.modal-back')||!!document.querySelector('.qc-dialog-back');
+  return {page,recordingActive,liveActive,highlightBusy,hasOpenModal,dismissedVersion:dismissedUpdateVersion};
+}
+function maybeAutoOpenUpdatePrompt(){
+  if(!state||accountModal)return false;
+  const version=String(updaterStatus.availableVersion||'').trim();
+  const key=`${version}:${updaterStatus.phase}`;
+  if(autoOpenedUpdatePrompts.has(key))return false;
+  if(!window.QingchangUpdateUi?.shouldAutoOpenUpdateModal?.(updaterStatus,updaterUiContext()))return false;
+  autoOpenedUpdatePrompts.add(key);
+  openUpdateModal();
+  return true;
+}
+function paintUpdateChips(status=updaterStatus){
+  const attention=window.QingchangUpdateUi?.isUpdateAttention?.(status)===true;
+  const label=window.QingchangUpdateUi?.topbarChipLabel?.(status)||'';
+  document.querySelectorAll('[data-update-chip]').forEach(node=>{
+    node.hidden=!attention;
+    const text=node.querySelector('[data-update-chip-label]');
+    if(text)text.textContent=label||'软件更新';
+    node.setAttribute('aria-label',label||'软件更新');
+    node.title=label||'软件更新';
+  });
+}
 function paintUpdaterStatus(status=updaterStatus){
-  if(page!=='settings'||QingchangSettingsPage.getTab()!=='privacy')return;
   const percent=Math.max(0,Math.min(100,Number(status.percent)||0));
   const fill=document.querySelector('[data-updater-progress-fill]');
   if(fill)fill.style.transform=`scaleX(${percent/100})`;
@@ -2104,6 +3595,15 @@ function paintUpdaterStatus(status=updaterStatus){
   if(rateNode)rateNode.textContent=window.QingchangUpdateUi?.formatRate(status.bytesPerSecond)||'—';
   const blocked=document.querySelector('[data-updater-blocked]');
   if(blocked)blocked.textContent=String(status.installBlockReason||'');
+  const modalFill=document.querySelector('[data-update-modal-progress-fill]');
+  if(modalFill)modalFill.style.transform=`scaleX(${percent/100})`;
+  const modalPercent=document.querySelector('[data-update-modal-percent]');
+  if(modalPercent)modalPercent.textContent=`${percent.toFixed(0)}%`;
+  const modalBytes=document.querySelector('[data-update-modal-bytes]');
+  if(modalBytes)modalBytes.textContent=`${window.QingchangUpdateUi?.formatBytes(status.downloadedBytes)||'0 B'} / ${window.QingchangUpdateUi?.formatBytes(status.totalBytes)||'0 B'}`;
+  const modalRate=document.querySelector('[data-update-modal-rate]');
+  if(modalRate)modalRate.textContent=window.QingchangUpdateUi?.formatRate(status.bytesPerSecond)||'—';
+  paintUpdateChips(status);
 }
 function applyUpdaterStatus(value){
   if(!value||typeof value!=='object')return updaterStatus;
@@ -2118,16 +3618,17 @@ function applyUpdaterStatus(value){
     previousBlockReason!==(updaterStatus.installBlockReason||'')||
     previousSafetyBusy!==(updaterStatus.safetyBusy===true);
   updateWorkspaceNavigation();
+  syncUpdateModal({focus:phaseChanged});
   if(page==='settings'&&QingchangSettingsPage.getTab()==='privacy'&&phaseChanged)render();
   else paintUpdaterStatus();
   const version=String(updaterStatus.availableVersion||'');
   const attention=window.QingchangUpdateUi?.isUpdateAttention?.(updaterStatus)===true;
-  if(attention&&version&&updateNoticeVersion!==version){
-    updateNoticeVersion=version;
-    const recordingActive=['starting','recording','saving'].includes(String(recordingStatus?.phase||''));
-    const liveActive=state?.stream?.active===true;
-    if(window.QingchangUpdateUi.shouldAnnounceUpdate(updaterStatus,{recordingActive,liveActive})){
-      toast(`发现新版本 v${version}`,false,true,5000,{label:'查看更新',onClick:openUpdaterSettings});
+  const autoOpened=maybeAutoOpenUpdatePrompt();
+  if(attention&&version&&!autoOpened&&!accountModal){
+    const noticeKey=`${version}:${updaterStatus.phase}`;
+    if(updateNoticeVersion!==noticeKey){
+      updateNoticeVersion=noticeKey;
+      toast(updateModalTitle(),false,true,5000,{label:'查看更新',onClick:()=>openUpdateModal()});
     }
   }
   return updaterStatus;
@@ -2185,7 +3686,7 @@ function renderPageContent() {
   if (page === 'settings') return renderSettings();
   return renderWelcome();
 }
-function renderPage(){const content=renderPageContent(),key=currentToolKey()||(page==='highlights'?'highlights':'');return key?QingchangToolPages.frame(content,key,QingchangToolTask.resolve(toolOrigin,state)):content;}
+function renderPage(){const content=renderPageContent(),key=currentToolKey()||(page==='highlights'?'highlights':''),hideTaskbar=page==='recording'&&recordingPrimaryNav&&(recordingSubpage==='recordings'||(recordingSubpage==='highlight'&&!(highlightCutStatus?.segments||[]).length));return key?QingchangToolPages.frame(content,key,QingchangToolTask.resolve(toolOrigin,state),{hideTaskbar}):content;}
 function rememberToolControls(){if(mountedToolKey!=='monitor')return;const controls=[...document.querySelectorAll('[data-monitor-field],[data-alert-option],[data-alert-value],#monitor-display,#monitor-top,#monitor-opacity,[data-monitor-game],[data-monitor-source],[data-monitor-gpu]')];if(controls.length)toolControlDrafts.set('monitor',controls.map(n=>({id:n.id,attrs:{...n.dataset},value:n.value,checked:n.checked})));}
 function restoreToolControls(){if(currentToolKey()!=='monitor')return;for(const saved of toolControlDrafts.get('monitor')||[]){const node=saved.id?document.getElementById(saved.id):[...document.querySelectorAll('input,select')].find(n=>Object.entries(saved.attrs).every(([k,v])=>n.dataset[k]===v));if(node){if(node.type==='checkbox')node.checked=saved.checked;else node.value=saved.value;}}}
 function workspaceCrumbsHtml(){
@@ -2195,9 +3696,9 @@ function workspaceCrumbsHtml(){
 function updateWorkspaceNavigation(){
  const sidebar=$('.d-sidebar',shellLayer);
  if(!sidebar)return;
- const role=state?.role||'主播',activeNavPage=page==='stream-review'?'highlights':page,toolKey=currentToolKey();
- const shortcutTools=role==='打手'?['optimize','monitor','repair']:['optimize','monitor','sound','network'];
- const overviewActive=page==='tools'||!!toolKey&&!shortcutTools.includes(toolKey);
+ const role=state?.role||'主播',activeNavPage=page==='stream-review'?'highlights':page==='recording'&&recordingSubpage==='highlight'?'':page,toolKey=currentToolKey();
+ const shortcutTools=role==='打手'?['optimize','monitor','repair','highlight-cut']:['optimize','monitor','sound','network','highlight-cut'];
+ const overviewActive=page==='tools'||!!toolKey&&!shortcutTools.includes(toolKey)&&!['recording','highlights'].includes(toolKey);
  for(const node of $$('.nav-link',sidebar)){
   let active=false;
   if(node.dataset.nav==='tools')active=overviewActive;
@@ -2256,26 +3757,31 @@ function render() {
  if(state&&QingchangAccountActivity.rollover(state))persist();
  rememberToolControls();
  const context=QingchangWorkbenchContext.capture(appRoot);
- const sidebarScroll=$('.d-sidebar')?.scrollTop||0,oldTools=$('[data-tools-role]');
+ const sidebarScroll=$('.sidebar-nav-scroll')?.scrollTop||0,oldTools=$('[data-tools-role]');
  if(oldTools&&page!=='tools')toolsViews[oldTools.dataset.toolsRole].scroll=scrollY;
  const view=page==='setup'?setupToolTab:'off';if(view!==previousPreflightView){previousPreflightView=view;preflightPage?.leave();}
+ highlightCutPageCleanup?.();highlightCutPageCleanup=()=>{};
  renderShell();
  scheduleAccountingRowsHydration($('.q-content',shellLayer));
  renderModalLayer({focus:false});
  renderQuickImageViewer({focus:false});
- const sidebar=$('.d-sidebar');if(sidebar)sidebar.scrollTop=sidebarScroll;
+ const sidebarScrollArea=$('.sidebar-nav-scroll');if(sidebarScrollArea)sidebarScrollArea.scrollTop=sidebarScroll;
  renderReleaseUX();
  if(page==='streamer-home')paintWorkflowLiveStatus(monitorStatus||{});
  if(page==='stream-review'&&streamReviewData&&!streamReviewLoading&&!streamReviewError)QingchangStreamReviewPage.mount(appRoot);
+ if(page==='recording'&&recordingSubpage==='highlight')mountHighlightCutPage();
  if(page==='titles')drawTitle();
  if(page==='setup'){fillSystemInfo();if(setupToolTab==='filters')streamFilterPage?.mount();}
  if(page==='optimize'&&['optimize','nvidia','advanced'].includes(currentToolKey())&&!optimizationInfo&&!optimizationError)loadOptimizationInfo();
+ if(page==='optimize'&&optimizationTab==='nvidia'&&!nvidiaDlssStatus.checkedAt&&!nvidiaDlssStatus.detecting)ensureNvidiaDlssDetection();
  if(currentToolKey()==='monitor'&&!monitorLoaded){monitorLoaded=true;refreshMonitorControls();}
  QingchangWorkbenchContext.restore(appRoot,context);
  syncOrderCreateControls();syncUploadSlots();restoreToolControls();mountedToolKey=currentToolKey()||'';
  paintMonitorReadings(monitorStatus);
  if(currentToolKey()){document.querySelectorAll('.diagnostic-heading [data-act="workflow-return-diagnostic"]').forEach(n=>n.remove());mountOutputHandoff();}
  syncOverlayState();
+  paintUpdateChips();
+  maybeAutoOpenUpdatePrompt();
 
  if(page==='tools'&&context.page!=='tools')window.scrollTo(0,currentToolsView().scroll||0);
 }
@@ -2761,16 +4267,22 @@ function accountModalHtml() {
   const closeOnly=preview||accountModal.kind==='loadout-view'||accountModal.kind==='setup-guide'||accountModal.closeOnly===true;
   const quick=accountModal.kind==='quick-entry';
   const settlement=accountModal.kind==='rental-settlement';
+  const appUpdate=accountModal.kind==='app-update';
+  const updateInstalling=appUpdate&&String(updaterStatus.phase||accountModal.phase||'')==='installing';
   const existingQuick=quick&&accountModal.draft&&state.quickEntries.some(item=>item.id===accountModal.draft.id);
-  const quickPreview=quick?QingchangAccountingLedger.quickEntryPreview(state,accountModal.draft):null;
-  const quickInitialNet=quickPreview?.pendingWhole&&quickPreview.net!=null?quickMoney(quickPreview.net):'还没算好';
-  const quickInitialHint=quickPreview?.pendingWhole?'号钱待还号统一结，不按单重复扣':'先填这次收入；没有收入也请填 0';
-  const foot=quick
-    ? `<div class="quick-entry-foot">${existingQuick?`<div class="quick-foot-left"><button type="button" class="btn quiet quick-foot-delete" data-act="quick-delete" data-id="${esc(accountModal.draft.id)}">删除整笔记录</button></div>`:'<div class="quick-foot-left"></div>'}<div class="quick-foot-net"><span>净收入</span><b id="quick-net-preview">${esc(quickInitialNet)}</b><small id="quick-foot-hint">${esc(quickInitialHint)}</small></div><div class="quick-foot-actions"><button class="btn" data-act="close-modal">取消</button>${accountModal.canDraft!==false?'<button class="btn" data-act="quick-save-draft">存为草稿</button>':''}<button class="btn primary" data-act="modal-submit">${esc(accountModal.actionLabel)}</button></div></div>`
+  const quickFooter=quick?QingchangQuickPage.footerState(state,accountModal.draft):null;
+  const quickInitialNet=quickFooter?.net!=null?quickMoney(quickFooter.net):'还没算好';
+  const quickInitialHint=quickFooter?.hint||'';
+  const quickPrimaryAction=quick?QingchangQuickLedger.primaryActionForEntry(accountModal.draft,state):'confirm';
+  const quickPrimaryLabel=quickPrimaryAction==='save-draft'?'先存着，去打单':accountModal.actionLabel;
+  const foot=appUpdate
+    ? updateModalFoot()
+    : quick
+    ? `<div class="quick-entry-foot">${existingQuick?`<div class="quick-foot-left"><button type="button" class="btn quiet quick-foot-delete" data-act="quick-delete" data-id="${esc(accountModal.draft.id)}">删除整笔记录</button></div>`:'<div class="quick-foot-left"></div>'}<div class="quick-foot-net"><span>净收入</span><b id="quick-net-preview">${esc(quickInitialNet)}</b><small id="quick-foot-hint">${esc(quickInitialHint)}</small></div><div class="quick-foot-actions"><button class="btn" data-act="close-modal">取消</button><button class="btn primary" data-act="modal-submit" data-quick-primary-action="${quickPrimaryAction}">${esc(quickPrimaryLabel)}</button></div></div>`
     : settlement
     ? rentalSettlementFootMarkup(accountModal.settlementDraft)
     : `<div class="modal-foot">${closeOnly?`<button class="btn primary" data-act="close-modal">${accountModal.kind==='setup-guide'?'知道了':'关闭'}</button>`:`<button class="btn" data-act="close-modal">取消</button>${accountModal.kind==='new-order'?'<button class="btn" data-act="order-create-draft">保存草稿</button>':''}<button class="btn primary" data-act="modal-submit">${esc(accountModal.actionLabel)}</button>`}</div>`;
-  return `<div class="modal-back" data-act="modal-back"><section class="modal${accountModal.wide?' wide':''}${quick?' quick-entry-dialog':''}${settlement?' rental-settlement-dialog':''}" role="dialog" aria-modal="true" aria-labelledby="qingchang-modal-title" tabindex="-1" data-modal-context="${esc((accountModal.kind||'modal')+':'+(accountModal.id||''))}" data-modal-version="${esc(accountModal.version||0)}"><div class="modal-head"><h2 id="qingchang-modal-title">${esc(accountModal.title)}</h2><button class="modal-close" type="button" data-act="close-modal" aria-label="关闭" title="关闭">×</button></div><div class="modal-body${quick?' quick-entry-body':''}">${accountModal.body}</div>${foot}</section></div>`;
+  return `<div class="modal-back" data-act="modal-back"><section class="modal${accountModal.wide?' wide':''}${quick?' quick-entry-dialog':''}${settlement?' rental-settlement-dialog':''}${appUpdate?' app-update-dialog':''}" role="dialog" aria-modal="true" aria-labelledby="qingchang-modal-title" tabindex="-1" data-modal-context="${esc((accountModal.kind||'modal')+':'+(accountModal.id||''))}" data-modal-version="${esc(accountModal.version||0)}" data-update-modal-phase="${esc(accountModal.phase||'')}"><div class="modal-head"><h2 id="qingchang-modal-title">${esc(accountModal.title)}</h2>${updateInstalling?'':'<button class="modal-close" type="button" data-act="close-modal" aria-label="关闭" title="关闭">×</button>'}</div><div class="modal-body${quick?' quick-entry-body':''}">${accountModal.body}</div>${foot}</section></div>`;
 }
 function quickImageViewerHtml(){
   if(!quickImageViewer)return '';
@@ -2899,10 +4411,11 @@ function openAccountModal(account = null) {
   modal(account ? '编辑账号资料' : '添加账号', body, account ? '保存修改' : '添加账号');
 }
 function openNewOrder() {
- accountModal={kind:'new-order',rentalLeaseId:'',orderBillingChoice:'coin'};
  const defaultCommission=qingchangDomain.normalizeCommissionRate(state.settings.quick?.defaultCommissionRate)??0;
+ const defaultSplitCount=qingchangDomain.normalizeSplitCount(state.settings.quick?.defaultSplitCount);
+ accountModal={kind:'new-order',rentalLeaseId:'',orderBillingChoice:'coin',orderSplitCount:defaultSplitCount};
  const fields=(key,label,type='text')=>'<div class="field"><label for="m-order-'+key+'">'+label+'</label><input id="m-order-'+key+'" type="'+type+'" '+(type==='number'?'min="0" step="any"':'')+' autocomplete="off"></div>';
- const coinField=(key,label)=>`<div class="field"><label for="m-order-${key}">${label}</label><input id="m-order-${key}" data-coin-format inputmode="decimal" autocomplete="off" placeholder="例如 317,814,999 或 317.8M"><small class="coin-input-help" data-coin-help>填游戏里显示的数字，例如 317,814,999 或 317.8M</small></div>`;
+ const coinField=(key,label)=>`<div class="field"><label for="m-order-${key}">${label}</label><input id="m-order-${key}" data-coin-format inputmode="decimal" autocomplete="off" placeholder="例如 1亿 或 8000万"><small class="coin-input-help" data-coin-help>可以直接粘贴游戏里看到的数字</small></div>`;
  const unitField=prefix=>`<div class="field"><label for="m-order-${prefix}-unit">单价单位</label><select id="m-order-${prefix}-unit"><option value="">请选择</option><option value="game">哈夫币（按比例折算）</option><option value="cny">人民币（直接计算）</option></select></div>`;
  const leases=QingchangRentalModel.availableLeases(state);
  const rentalOptions=leases.map(lease=>`<option value="${esc(lease.id)}">${esc(QingchangRentalModel.displayName(lease))} · ${esc(rentalPlatformText(lease))} · ${esc(QingchangRentalModel.maskAccount(lease.loginAccount))}${QingchangRentalModel.isExpired(lease)?' · 已到期':''}</option>`).join('');
@@ -2913,41 +4426,80 @@ function openNewOrder() {
      selected:'coin',
      values:{coin:'cash-items',asset:'asset',actual:'actual',none:'none'}
     })}<div class="field full" data-create-rental><label for="m-order-rental">从租号管理选择（可选）</label><div class="rental-pick-row"><select id="m-order-rental"><option value="">不使用租号资料，手动填写</option>${rentalOptions}</select><button class="btn" data-act="rental-copy-order" disabled>复制登录信息</button></div><small>选择后带入备注、区服和默认单价；已归还、归档或正在其他订单使用的账号不会出现在这里。</small></div><div class="field full"><label for="m-order-account-name">本单账号 / 备注（可选）</label><input id="m-order-account-name" value="" placeholder="例如 A号 / 朋友号；也可从上方租号资料带入" autocomplete="off"></div><div data-create-basis="asset">${coinField('start-total','开始总资产')}</div><div data-create-basis="cash-items">${coinField('start-balance','开始现金余额')}</div><div data-create-basis="asset cash-items">${fields('ratio','租号比例 · 1 元兑换（万哈夫币）','number')}</div><div class="field" data-create-choice="actual"><label for="m-order-actual-fee">本单实付号钱（元）</label><input id="m-order-actual-fee" type="number" min="0" step="0.01" placeholder="例如 80；明确不用付也请填 0"><small>填实付后不再要求开始余额和兑换比例。</small></div><div class="field"><label for="m-order-commission">俱乐部抽成（%）</label><input id="m-order-commission" type="number" min="0" max="100" step="0.1" value="${esc(defaultCommission)}"><small id="m-order-commission-help" data-commission-help>0 表示私单；填写收入后显示抽成与到手。</small></div></div><div class="notice" data-create-basis-hint>纯币会按开始、结束哈夫币差额计算；总资产按总资产差额计算；实付只需填写本单实际号钱。</div><details class="order-create-options" data-create-rental data-create-basis="cash-items"><summary>商行另收的装备和费用（按需填写）</summary><div class="field"><label for="m-order-suit-mode">头甲怎么算</label><select id="m-order-suit-mode"><option value="suit">按六套计费</option><option value="split">六头、六甲分开计费</option></select><small>切换后只计算当前算法，不会把按套和按件同时相加。</small></div>${[['suit','六套'],['helmet','六头'],['armor','六甲'],['ammo','AWM 子弹']].map(([prefix,label])=>`<div class="order-create-optional" data-create-head-item="${prefix}"><label><input type="checkbox" id="m-order-${prefix}-used"> 本单${label}需要另收</label><div data-create-item="${prefix}" hidden><div class="form-grid">${fields(prefix+'-start','开始数量','number')}${fields(prefix+'-price','单价','number')}${unitField(prefix)}</div></div></div>`).join('')}<p class="workflow-note">这些项目只按双方约定的数量、单价和单位另算，不表示再从纯币余额里扣一次。旧账原有计费关系仍保留查看。</p></details><details class="order-create-options"><summary>开始截图与约定收入（可选）</summary><div class="form-grid">${fileSlot('m-order-file','开始截图','此处截图仅留档；余额请核对后填写。')}${fields('income','约定订单收入（元，结算时仍可修改）','number')}</div></details><p class="workflow-note">余额可填 317,814,999、317.8M 或 0；裸数字按币计。比例只填万位：450000 币/元应填 45。收入和其他支出在结算时填写；不完整的信息可先保存草稿。</p>`;
- modal('新建订单并填写开始信息',body,'保存并开始');
+ const incomeSplitControl=`<div class="field"><label>收入归属</label><div class="qc-segment order-create-split" role="radiogroup" aria-label="收入归属"><label class="qc-segment-option${defaultSplitCount===1?' is-selected':''}"><input type="radio" name="order-create-split" value="1" ${defaultSplitCount===1?'checked':''}><span>1人独享</span></label><label class="qc-segment-option${defaultSplitCount===2?' is-selected':''}"><input type="radio" name="order-create-split" value="2" ${defaultSplitCount===2?'checked':''}><span>2人平分</span></label></div><small>只影响本人收入，不改变订单总收入。</small></div>`;
+ const bodyWithIncomeSplit=body.replace('</div></div><div class="notice" data-create-basis-hint>',`${incomeSplitControl}</div></div><div class="notice" data-create-basis-hint>`);
+ modal('新建订单并填写开始信息',bodyWithIncomeSplit,'保存并开始');
  syncOrderCreateControls();
   updateOrderCreateCommissionPreview();
 }
 function quickEntryModalOptions(){
   const ui=accountModal?.quickUi||{};
-  return {...(ui.advanced?{advanced:{...ui.advanced}}:{}),...(Object.hasOwn(ui,'wholeCostOpen')?{wholeCostOpen:ui.wholeCostOpen}:{}),...(accountModal?.autoCreatedSegmentIds?.length?{autoCreatedSegmentIds:[...accountModal.autoCreatedSegmentIds]}:{})};
+  return {...(ui.advanced?{advanced:{...ui.advanced}}:{}),...(Object.hasOwn(ui,'wholeCostOpen')?{wholeCostOpen:ui.wholeCostOpen}:{}),...(accountModal?.autoCreatedSegmentIds?.length?{autoCreatedSegmentIds:[...accountModal.autoCreatedSegmentIds]}:{}),...(accountModal?.carryoverStart?{carryoverStart:true}:{})};
 }
-function openQuickEntry(entry,isNew=false){
+function quickEnsureNumericSegment(entry){
+  let next=structuredClone(entry);
+  if(['asset','balance-items','balance-manual'].includes(next.rentalMode)&&!(next.segments||[]).length){
+    next=QingchangQuickLedger.ensureManualSegment(next,state.settings,{mode:next.rentalMode,now:safeNow()});
+  }
+  return next;
+}
+function quickApplyLeaseDefaults(source,lease,{includeStart=true,includeRatio=true}={}){
+  let next=structuredClone(source);
+  if(!lease)return {entry:next,carryoverStart:false};
+  next.rentalLeaseId=lease.id;
+  next=quickEnsureNumericSegment(next);
+  const segment=next.segments?.[0];
+  if(!segment)return {entry:next,carryoverStart:false};
+  segment.rentalLeaseId=lease.id;
+  segment.accountLabel=segment.accountLabel||QingchangRentalModel.displayName(lease);
+  if(includeRatio){
+    const ratio=rentalRatioPreset(lease);
+    if(ratio>0)segment.ratioCoinPerYuan=ratio;
+  }
+  let carryoverStart=false;
+  if(includeStart&&['asset','balance-manual','balance-items'].includes(next.rentalMode)){
+    const balance=QingchangAccountingLedger.leaseBalanceSummary(state,lease);
+    const field=next.rentalMode==='asset'?'startTotal':'startCashBalance';
+    const value=next.rentalMode==='asset'?balance?.currentTotalAsset:balance?.currentHaufcoin;
+    if(value!=null){
+      segment[field]=value;
+      segment[field==='startTotal'?'startTotalManual':'startCashManual']=value;
+      segment[field==='startTotal'?'startTotalSource':'startCashSource']='manual';
+      carryoverStart=true;
+    }
+  }
+  return {entry:next,carryoverStart};
+}
+function openQuickEntry(entry,isNew=false,{focusEnd=false,carryoverStart=false}={}){
   const trigger=document.activeElement;
   if(quickRetake&&quickRetake.entryId!==entry.id)quickRetake=null;
-  let draft=structuredClone(entry);
+  let draft=quickEnsureNumericSegment(entry);
   const originalSegmentIds=new Set((draft.segments||[]).map(segment=>segment.id));
-  if(draft.rentalMode==='balance-manual'&&!(draft.segments||[]).length){
-    draft=QingchangQuickLedger.ensureBalanceManualSegment(draft,state.settings,{now:safeNow()});
-  }
   const autoCreatedSegmentIds=(draft.segments||[]).filter(segment=>!originalSegmentIds.has(segment.id)).map(segment=>segment.id);
-  accountModal={kind:'quick-entry',id:entry.id,version:0,draft,isNew,canDraft:entry.status!=='confirmed',saveAsDraft:false,quickDirty:false,quickOverride:['asset','cash-items','balance-items','balance-manual'].includes(entry.rentalMode)&&entry.actualRentalFee!=null,quickUi:{advanced:{}},autoCreatedSegmentIds,returnFocus:trigger?{act:trigger.dataset?.act||'',id:trigger.dataset?.id||'',nav:trigger.dataset?.nav||'',nodeId:trigger.id||''}:null};
+  accountModal={kind:'quick-entry',id:entry.id,version:0,draft,isNew,canDraft:entry.status!=='confirmed',saveAsDraft:false,quickDirty:false,quickOverride:['asset','cash-items','balance-items','balance-manual'].includes(entry.rentalMode)&&entry.actualRentalFee!=null,quickUi:{advanced:{}},autoCreatedSegmentIds,carryoverStart,manualStartTouched:!isNew&&QingchangQuickLedger.entryBalanceValue(draft,'start')!=null,returnFocus:trigger?{act:trigger.dataset?.act||'',id:trigger.dataset?.id||'',nav:trigger.dataset?.nav||'',nodeId:trigger.id||''}:null};
   modal(entry.status==='confirmed'?'修改已确认记录':'快速记账',(quickRetake?QingchangQuickPage.retakeBanner(quickRetake):'')+QingchangQuickPage.entryModal(state,draft,quickEntryModalOptions()),entry.status==='confirmed'?'保存修改':'确认记账');
-  queueMicrotask(()=>{updateQuickPreview();const field=$('#quick-income');const dialog=document.querySelector('.modal');(field||dialog)?.focus({preventScroll:true});});
+  queueMicrotask(()=>{updateQuickPreview();const endSelector=draft.rentalMode==='asset'?'[data-quick-seg-end]':'[data-quick-seg-end-cash]';const field=focusEnd?$(endSelector):$('#quick-income');const dialog=document.querySelector('.modal');(field||dialog)?.focus({preventScroll:true});});
 }
 function openQuickNew(){
   const open=QingchangQuickLedger.openSegment(state);
   const draft=open?.entry||QingchangQuickLedger.summary(state,dayKey()).recent.find(entry=>entry.status!=='confirmed');
   if(draft){openQuickEntry(draft,false);return;}
-  const entry=QingchangQuickLedger.emptyEntry(safeNow(),id);
+  let entry=QingchangQuickLedger.emptyEntry(safeNow(),id);
   const quick=state.settings.quick||{};
-  const billingOption=quick.defaultBillingOption||QingchangQuickLedger.billingOptionForMode(quick.defaultBillingMode);
-  const fillMethod=quick.defaultFillMethod||QingchangQuickLedger.fillMethodForMode(quick.defaultBillingMode);
+  let billingOption=quick.defaultBillingOption;
+  if(!billingOption||billingOption==='unset')billingOption='coin';
+  let fillMethod=quick.defaultFillMethod||'manual';
+  if(!quick.defaultBillingMode&&!quick.defaultBillingOption)fillMethod='manual';
   entry.billingOption=billingOption;
   entry.fillMethod=fillMethod;
   entry.rentalMode=QingchangQuickLedger.modeForBilling(billingOption,fillMethod)
-    ||(QingchangQuickLedger.VALID_MODES.includes(quick.defaultBillingMode)?quick.defaultBillingMode:'');
+    ||(QingchangQuickLedger.VALID_MODES.includes(quick.defaultBillingMode)?quick.defaultBillingMode:'balance-manual');
   entry.commissionRate=qingchangDomain.normalizeCommissionRate(quick.defaultCommissionRate)??0;
-  openQuickEntry(entry,true);
+  entry.splitCount=qingchangDomain.normalizeSplitCount(quick.defaultSplitCount);
+  entry=quickEnsureNumericSegment(entry);
+  const lease=QingchangRentalModel.defaultQuickLease(state);
+  const applied=quickApplyLeaseDefaults(entry,lease);
+  openQuickEntry(applied.entry,true,{carryoverStart:applied.carryoverStart});
 }
 function openQuickForOrder(orderId){
   const order=state.orders.find(item=>item.id===orderId);
@@ -2959,17 +4511,20 @@ function openQuickForOrder(orderId){
   const amounts=QingchangOrderFlow.amounts(order);
   const entry=QingchangQuickLedger.emptyEntry(safeNow(),id);
   const orderLeases=[...new Set((order.segments||[]).map(segment=>segment.rentalLeaseId).filter(Boolean))];
-  const wholeLease=orderLeases.some(leaseId=>QingchangAccountingLedger.settlementMode(rentalLeaseById(leaseId))==='whole');
+  const orderBooking=QingchangAccountingLedger.orderRentalBooking(state,order);
+  const wholeLease=orderBooking.parts.every(part=>part.settledMode==='whole');
   const rentalMode=order.billingMode==='none'||wholeLease?'none':'manual';
   const actualRentalFee=order.billingMode==='none'||wholeLease
     ?null
     :order.actualRentalFee!==''&&order.actualRentalFee!=null
-      ?Number(order.actualRentalFee)
-      :amounts.costReady?Number(amounts.rentalCost):null;
+      ?qingchangDomain.round2(Number(order.actualRentalFee))
+      :amounts.costReady?qingchangDomain.round2(orderBooking.parts.reduce((sum,part)=>sum+part.amount,0)):null;
   Object.assign(entry,{
     orderId:order.id,
+    rentalBooking:order.rentalBooking,
     income:order.income===''||order.income==null?null:Number(order.income),
     commissionRate:qingchangDomain.normalizeCommissionRate(order.commissionRate)??0,
+    splitCount:qingchangDomain.normalizeSplitCount(order.splitCount),
     rentalMode,
     billingOption:wholeLease?'none':order.billingMode==='none'?'none':'actual',
     fillMethod:'manual',
@@ -2997,19 +4552,29 @@ function coinInputHelpText(value){
   if(parsed.normalized&&!parsed.ok)return parsed.error;
   const conversion=qingchangDomain.coinConversionHint(value);
   if(parsed.ok&&conversion)return `${qingchangDomain.formatCoinInput(parsed.value)||parsed.value} 币 · ${conversion}`;
-  return qingchangDomain.amountHelpText(value)||'填游戏里显示的数字，例如 317,814,999 或 317.8M';
+  return qingchangDomain.amountHelpText(value)||'可以直接粘贴游戏里看到的数字';
+}
+function takeHomePreviewText(income, rate, splitCount, format=quickMoney){
+  const normalizedRate=qingchangDomain.normalizeCommissionRate(rate);
+  const split=qingchangDomain.normalizeSplitCount(splitCount);
+  if(normalizedRate==null)return '俱乐部抽成应为 0 到 100，最多保留 1 位小数';
+  if(income==null)return split===2?'填写收入后显示抽成后金额与平分结果':'填写收入后显示抽成与到手';
+  const amount=qingchangDomain.commissionBreakdown(income,normalizedRate,0,0,split);
+  if(split===2)return normalizedRate>0
+    ?`抽后 ${format(amount.afterCommission)} ÷ 2人 = 本人到手 ${format(amount.takeHome)}`
+    :`无抽成 · 本人到手 ${format(amount.takeHome)}`;
+  if(normalizedRate<=0)return `无抽成 · 本人到手 ${format(amount.takeHome)}`;
+  return `抽成 ${format(amount.commissionAmount)} · 抽成后到手 ${format(amount.takeHome)}`;
 }
 function updateOrderCreateCommissionPreview(){
   const help=$('#m-order-commission-help');
   if(!help)return;
   const rate=qingchangDomain.normalizeCommissionRate($('#m-order-commission')?.value);
   if(rate==null){help.textContent='俱乐部抽成应为 0 到 100，最多保留 1 位小数';help.classList.add('is-error');return;}
-  help.classList.remove('is-error');
-  if(rate<=0){help.textContent='未启用；私单可保持 0';return;}
   const income=quickNumber($('#m-order-income')?.value);
-  if(income==null){help.textContent='填写收入后显示抽成与到手';return;}
-  const amount=qingchangDomain.commissionBreakdown(income,rate);
-  help.textContent=`抽成 ${quickMoney(amount.commissionAmount)} · 到手 ${quickMoney(amount.takeHome)}`;
+  const split=document.querySelector('input[name="order-create-split"]:checked')?.value;
+  help.textContent=takeHomePreviewText(income,rate,split,quickMoney);
+  help.classList.remove('is-error');
 }
 function paintCoinInputHelp(input){
   if(!input?.matches?.('[data-coin-format]'))return;
@@ -3033,13 +4598,15 @@ function quickManualValue(value,previousValue,previousManual,ocrValue){
   if(previousValue==null)return value;
   return Number(value)!==Number(previousValue)?value:null;
 }
-function quickSegmentsFromForm(entry){
-  const mode=document.querySelector('input[name="quick-rental-mode"]:checked')?.value||entry.rentalMode;
+function quickSegmentsFromForm(entry,modeOverride=''){
+  const mode=modeOverride||document.querySelector('input[name="quick-rental-mode"]:checked')?.value||entry.rentalMode;
   const selectedLeaseId=$('[data-quick-lease]')?.value||entry.rentalLeaseId||'';
   const balanceMode=mode==='balance-items'||mode==='balance-manual';
   const manualMode=mode==='balance-manual';
-  const cardRoot=mode==='balance-manual'
-    ?document.querySelector('[data-quick-mode-panel="balance-manual"]')
+  const fillMethod=document.querySelector('input[name="quick-fill-method"]:checked')?.value||(manualMode?'manual':'screenshot');
+  const manualNumeric=manualMode||(mode==='asset'&&fillMethod==='manual');
+  const cardRoot=manualNumeric
+    ?document.querySelector(`[data-quick-mode-panel="${mode}"]`)
     :document.querySelector('[data-quick-segment-wrap]');
   const cards=cardRoot?[...cardRoot.querySelectorAll('[data-quick-segment]')]:[];
   if(!cards.length)return (entry.segments||[]).map(segment=>({...segment}));
@@ -3058,16 +4625,16 @@ function quickSegmentsFromForm(entry){
       const node=balanceCard?.querySelector(selector)||card.querySelector(selector);
       const raw=String(node?.value??'').trim();
       const parsed=qingchangDomain.parseAmount(raw);
-      return {raw,value:parsed.ok?parsed.value:null};
+      return {present:Boolean(node),raw,value:parsed.ok?parsed.value:null};
     };
     const start=amount('[data-quick-seg-start]');
     const end=amount('[data-quick-seg-end]');
     const startCash=amount('[data-quick-seg-start-cash]');
     const endCash=amount('[data-quick-seg-end-cash]');
-    const startTotal=start.value;
-    const endTotal=end.value;
-    const startCashBalance=startCash.value;
-    const endCashBalance=endCash.value;
+    const startTotal=start.present?start.value:previous.startTotal;
+    const endTotal=end.present?end.value:previous.endTotal;
+    const startCashBalance=startCash.present?startCash.value:previous.startCashBalance;
+    const endCashBalance=endCash.present?endCash.value:previous.endCashBalance;
     const ratioValue=read('[data-quick-seg-ratio]');
     const suitMode=read('[data-quick-suit-mode]');
     const selectedSuitMode=suitMode==='split'?'split':suitMode==='suit'?'suit':previous.suitBillingMode||'suit';
@@ -3083,18 +4650,20 @@ function quickSegmentsFromForm(entry){
         ...(manualFee?{[prefix+'ManualFee']:quickNumber(manualFee.value)}:{[prefix+'ManualFee']:previous[prefix+'ManualFee']})
       };
     };
+    const markedEnd=(mode==='asset'?endTotal:endCashBalance)!=null;
     return {...previous,
       id,
       rentalLeaseId:selectedLeaseId||previous.rentalLeaseId||'',
-      accountLabel:card.querySelector('[data-quick-seg-label]')?.value||'',
+      accountLabel:card.querySelector('[data-quick-seg-label]')?card.querySelector('[data-quick-seg-label]').value:(previous.accountLabel||''),
+      endedAt:manualNumeric?(markedEnd?previous.endedAt||safeNow():''):previous.endedAt,
       startTotal,
       endTotal,
       startCashBalance,
       endCashBalance,
-      startTotalText:start.raw,
-      endTotalText:end.raw,
-      startCashText:startCash.raw,
-      endCashText:endCash.raw,
+      startTotalText:start.present?start.raw:previous.startTotalText||'',
+      endTotalText:end.present?end.raw:previous.endTotalText||'',
+      startCashText:startCash.present?startCash.raw:previous.startCashText||'',
+      endCashText:endCash.present?endCash.raw:previous.endCashText||'',
       startTotalManual:manualMode?startTotal:quickManualValue(startTotal,previous.startTotal,previous.startTotalManual,previous.startOcr?.ok?previous.startOcr.value:null),
       endTotalManual:manualMode?endTotal:quickManualValue(endTotal,previous.endTotal,previous.endTotalManual,previous.endOcr?.ok?previous.endOcr.value:null),
       startCashManual:manualMode?startCashBalance:quickManualValue(startCashBalance,previous.startCashBalance,previous.startCashManual,previous.startCashOcr?.ok?previous.startCashOcr.value:null),
@@ -3117,16 +4686,18 @@ function quickSegmentsFromForm(entry){
     };
   });
 }
-function quickEntryFromForm(entry){
-  const mode=document.querySelector('input[name="quick-rental-mode"]:checked')?.value||entry.rentalMode;
+function quickEntryFromForm(entry,modeOverride=''){
+  const mode=modeOverride||document.querySelector('input[name="quick-rental-mode"]:checked')?.value||entry.rentalMode;
   const rentalLeaseId=$('[data-quick-lease]')?.value||entry.rentalLeaseId||'';
   const balanceChoice=mode==='balance-items'||mode==='balance-manual';
   const feeInput=balanceChoice
     ?document.querySelector(`[data-quick-mode-panel="${mode}"] #quick-balance-actual-fee`)||$('#quick-balance-actual-fee')
     :$('#quick-actual-fee');
+  const commissionInput=$('#quick-commission-rate');
   return {...entry,
     income:quickNumber($('#quick-income')?.value),
-    commissionRate:qingchangDomain.normalizeCommissionRate($('#quick-commission-rate')?.value),
+    commissionRate:commissionInput?.validity?.badInput?null:qingchangDomain.normalizeCommissionRate(commissionInput?.value),
+    splitCount:qingchangDomain.normalizeSplitCount(document.querySelector('input[name="quick-split-count"]:checked')?.value??entry.splitCount),
     rentalMode:mode,
     billingOption:QingchangQuickLedger.billingOptionForMode(mode),
     fillMethod:QingchangQuickLedger.fillMethodForMode(mode),
@@ -3134,7 +4705,7 @@ function quickEntryFromForm(entry){
     actualRentalFee:quickNumber(feeInput?.value),
     otherExpenses:quickNumber($('#quick-other-expenses')?.value)??0,
     note:$('#quick-note')?.value||'',
-    segments:quickSegmentsFromForm(entry)
+    segments:quickSegmentsFromForm(entry,mode)
   };
 }
 function quickMoney(value){
@@ -3235,11 +4806,11 @@ function updateQuickPreview(){
   }
   if(balancePanels){
     const list=activePanel?.querySelector(balance?'[data-quick-balance-list]':'[data-quick-manual-list]');
-    if(list)list.hidden=override;
+    if(list)list.hidden=manualBalance?false:override;
     const overrideLine=activePanel?.querySelector('[data-quick-balance-override]');
     if(overrideLine){overrideLine.hidden=!override;const value=overrideLine.querySelector('b');if(value)value.textContent=override?quickMoney(draft.actualRentalFee):'';}
     const summary=activePanel?.querySelector(balance?'[data-quick-balance-summary]':'[data-quick-manual-auto]');
-    if(summary)summary.hidden=override;
+    if(summary)summary.hidden=manualBalance?false:override;
     const totalNode=activePanel?.querySelector('#quick-balance-total, #quick-manual-total');
     if(totalNode){
       const firstManualIssue=(draft.segments||[]).flatMap(segment=>QingchangQuickLedger.segmentProblems(segment,'balance-manual')).map(issue=>QingchangQuickPage.friendlyIssue(issue))[0]||'';
@@ -3303,38 +4874,46 @@ function updateQuickPreview(){
       if(feeBox&&override)feeBox.open=true;
     }
   }
-  const preview=QingchangAccountingLedger.quickEntryPreview(state,draft);
-  const net=preview.net;
-  const pendingWhole=preview.pendingWhole;
+  const assetManualPanel=mode==='asset'?activePanel?.querySelector('.quick-asset-manual-panel'):null;
+  if(assetManualPanel){
+    for(const input of assetManualPanel.querySelectorAll('[data-quick-amount-input]'))paintQuickAmountHelp(input);
+    const assetCalc=QingchangQuickPage.assetManualCalculation(draft);
+    const totalNode=assetManualPanel.querySelector('#quick-manual-total');
+    if(totalNode)totalNode.textContent=assetCalc.statusText;
+    const calc=assetManualPanel.querySelector('[data-quick-calculation]');
+    if(calc)calc.textContent=assetCalc.text;
+  }
+  const footer=QingchangQuickPage.footerState(state,draft);
+  const net=footer.net;
   const commissionNode=$('#quick-commission-preview');
+  const takeHomeNode=$('#quick-take-home-preview');
+  const previewText=QingchangQuickPage.quickCommissionText(draft.income,draft.commissionRate,draft.splitCount);
   if(commissionNode){
-    if(draft.commissionRate==null){
-      commissionNode.textContent='请填写 0 到 100，最多保留 1 位小数';
-      commissionNode.classList.add('is-error');
-    }else{
-      commissionNode.classList.remove('is-error');
-      if(draft.commissionRate<=0)commissionNode.textContent='未启用；私单可保持 0';
-      else if(draft.income==null)commissionNode.textContent='填写收入后显示抽成与到手';
-      else{
-        const commission=qingchangDomain.commissionBreakdown(draft.income,draft.commissionRate);
-        commissionNode.textContent=`抽成 ${quickMoney(commission.commissionAmount)} · 到手 ${quickMoney(commission.takeHome)}`;
-      }
-    }
+    commissionNode.textContent=previewText;
+    commissionNode.classList.toggle('is-error',draft.commissionRate==null);
+  }
+  if(takeHomeNode){
+    takeHomeNode.classList.toggle('is-open',Boolean(previewText));
+    takeHomeNode.setAttribute('aria-hidden',String(!previewText));
   }
   const estimate=QingchangQuickLedger.entryEstimate(draft);
   const issues=QingchangQuickPage.assetIssues(draft);
-  const rawIssues=QingchangQuickLedger.entryIssues(draft);
-  const entryPending=!pendingWhole&&rawIssues.length>0&&draft.actualRentalFee==null;
-  const incomeMissing=draft.income==null;
   const commissionInvalid=draft.commissionRate==null;
+  const primaryAction=QingchangQuickLedger.primaryActionForEntry(draft,state);
+  const saveDraft=primaryAction==='save-draft'&&accountModal.draft.status!=='confirmed';
   const netNode=$('#quick-net-preview'),estimateNode=$('#quick-estimate-preview'),feeNode=$('#quick-fee-status'),hintNode=$('#quick-foot-hint');
-  if(netNode){setAnimatedText(netNode,entryPending||net==null?(waitingBalance?QingchangQuickPage.CALC_AFTER_BALANCE:'还没算好'):quickMoney(net));netNode.classList.toggle('is-negative',!entryPending&&net!=null&&net<0);}
+  if(netNode){setAnimatedText(netNode,commissionInvalid?'请核对抽成':net==null?(waitingBalance?QingchangQuickPage.CALC_AFTER_BALANCE:'还没算好'):quickMoney(net));netNode.classList.toggle('is-negative',!commissionInvalid&&net!=null&&net<0);}
   if(estimateNode)estimateNode.textContent=estimate==null?(waitingBalance?QingchangQuickPage.CALC_AFTER_BALANCE:'还没算好'):quickMoney(estimate);
   if(feeNode)feeNode.textContent=QingchangQuickPage.feeStatus(draft);
-  const issueMarkup=draft.actualRentalFee!=null?'<span class="quick-issue is-clear">已按实际租号费确认，分项估算和截图明细仅留档。</span>':issues.length?issues.map(issue=>`<span class="quick-issue">${esc(issue)}</span>`).join(''):waitingBalance&&(cash||balance)?`<span class="quick-issue">${QingchangQuickPage.CALC_AFTER_BALANCE}</span>`:'<span class="quick-issue is-clear">数据完整，可以确认。</span>';
+  const issueMarkup=draft.actualRentalFee!=null?'<span class="quick-issue is-clear">已按实际租号费确认，分项估算和截图明细仅留档。</span>':issues.length?issues.map(issue=>`<span class="quick-issue">${esc(QingchangQuickPage.friendlyIssue(issue))}</span>`).join(''):waitingBalance&&(cash||balance)?`<span class="quick-issue">${QingchangQuickPage.CALC_AFTER_BALANCE}</span>`:'<span class="quick-issue is-clear">数据完整，可以确认。</span>';
   for(const node of [$('#quick-asset-issues'),$('#quick-cash-issues')])if(node)node.innerHTML=issueMarkup;
   const submit=document.querySelector('.quick-entry-foot [data-act="modal-submit"]');
-  if(submit){submit.disabled=entryPending||incomeMissing||commissionInvalid;submit.title=commissionInvalid?'俱乐部抽成应填写 0 到 100，最多保留 1 位小数':incomeMissing?'还差这次收入；没有收入也请填 0':entryPending?'先核对截图、补上缺的数字，或填写实际租号费':'';}
+  if(submit){
+    submit.textContent=saveDraft?'先存着，去打单':accountModal.draft.status==='confirmed'?'保存修改':'确认入账';
+    submit.dataset.quickPrimaryAction=saveDraft?'save-draft':'confirm';
+    submit.disabled=footer.disabled;
+    submit.title=saveDraft?'先保存开始余额，打完再回来填结束余额':footer.disabled?footer.hint:'';
+  }
   const cashTotal=$('#quick-cash-total'),cashCash=$('#quick-cash-cash'),cashItem=$('#quick-cash-item'),cashFee=$('#quick-cash-fee');
   const cashLabels=QingchangQuickPage.cashDeltaLabels(cashBreakdown);
   const cashLabelNodes={total:$('#quick-cash-total-label'),cash:$('#quick-cash-cash-label'),item:$('#quick-cash-item-label')};
@@ -3345,17 +4924,7 @@ function updateQuickPreview(){
   if(cashCash)cashCash.textContent=cashCashReady?QingchangQuickPage.formatCoins(Math.abs(cashBreakdown.cashCoins)):waitingBalance?QingchangQuickPage.CALC_AFTER_BALANCE:'还没填';
   if(cashItem)cashItem.textContent=cashItemReady?QingchangQuickPage.formatCoins(Math.abs(cashBreakdown.itemCoins)):waitingBalance?QingchangQuickPage.CALC_AFTER_BALANCE:'还没填';
   if(cashFee)cashFee.textContent=draft.actualRentalFee!=null?'按实际支付':cashFeeReady?quickMoney(cashBreakdown.totalFee):waitingBalance?QingchangQuickPage.CALC_AFTER_BALANCE:cashDataReady?'需要补费用':'还没填';
-  if(hintNode){
-    const missing=[];
-    if(pendingWhole)missing.push('号钱待还号统一结，不按单重复扣');
-    if(commissionInvalid)missing.push('俱乐部抽成应填写 0 到 100');
-    if(incomeMissing)missing.push('还差这次收入；没有收入也请填 0');
-    if(entryPending)missing.push(balance?(issues[0]||(waitingBalance?QingchangQuickPage.CALC_AFTER_BALANCE:'还差租号费。填应计费哈夫币、六套和 AW 子弹，或直接填写实际租号费')):(issues[0]||(waitingBalance?QingchangQuickPage.CALC_AFTER_BALANCE:'还差租号费，请补截图和数字或填写实际租号费')));
-    else if(waitingBalance&&draft.actualRentalFee==null)missing.push(QingchangQuickPage.CALC_AFTER_BALANCE);
-    else if(draft.income!=null&&net==null)missing.push('还差租号费，请补截图和数字或填写实际租号费');
-  const hint=missing.length?[...new Set(missing)].join('；'):accountModal.draft.status==='confirmed'?'保存修改不会改变记账日期':draft.actualRentalFee!=null?'已按实际租号费计算，可以直接确认':'费用和收入已齐，可以确认';
-    hintNode.textContent=hint;
-  }
+  if(hintNode)hintNode.textContent=footer.hint;
 }
 function quickErrorMessage(error){
   return String(error?.message||error||'操作未完成').replace(/Error invoking remote method '[^']+': (?:Error: )?/,'');
@@ -3604,6 +5173,7 @@ async function performQuickRetake(requestId=newQuickRequestId()){
     }else{
       const result=QingchangQuickLedger.attachShot(state,{entryId:retake.entryId,segmentId:retake.segmentId,kind:retake.kind,capture:{...storedCapture,source:'hotkey',at:now},source:'hotkey'},{replace:true,now});
       await commitState(result.state);
+      if(result.entry.status==='confirmed')trackTelemetry('quick_ledger_save');
       quickRetake=null;
       render();
       quickTrace(requestId,'ledger-saved',{kind:retake.kind,source:'hotkey',entryId:result.entry.id,segmentId:result.segment.id});
@@ -3755,6 +5325,7 @@ async function quickCapture(kind,options={}){
     const storedCapture=await quickStoredCapture(capture,kind==='start'?'startAsset':'endAsset');
     const result=kind==='start'?QingchangQuickLedger.startSegment(state,storedCapture,{now:safeNow(),source}):QingchangQuickLedger.finishSegment(state,storedCapture,{now:safeNow(),source});
     await commitState(result.state);
+    if(result.entry.status==='confirmed')trackTelemetry('quick_ledger_save');
     quickTrace(requestId,'ledger-saved',{kind,source,entryId:result.entry.id,segmentId:result.segment.id});
     const value=capture.ocr?.ok?QingchangQuickPage.formatAsset(capture.ocr.value):'';
     let message='';
@@ -3863,6 +5434,7 @@ async function quickCaptureCash(kind,target,options={}){
       capture:storedCapture
     },{now:safeNow()});
     await commitState(result.state);
+    if(result.entry.status==='confirmed')trackTelemetry('quick_ledger_save');
     quickTrace(requestId,'ledger-saved',{kind:`cash-${kind}`,source,entryId:result.entry.id,segmentId:result.segment.id});
     const ocr=capture.ocr||{ok:false};
     const warn=!ocr.ok||ocr.icon!=='silver';
@@ -4025,11 +5597,14 @@ async function saveQuickEntryModal(){
   if(accountModal?.kind!=='quick-entry'||!accountModal.draft)throw Error('快速记账窗口已变化，请重新打开');
   const savedId=accountModal.draft.id;
   const draft=quickEntryFromForm(accountModal.draft);
-  const confirm=accountModal.saveAsDraft!==true;
   const wasConfirmed=accountModal.draft.status==='confirmed';
+  const saveAsDraft=accountModal.saveAsDraft===true||(!wasConfirmed&&QingchangQuickLedger.primaryActionForEntry(draft,state)==='save-draft');
+  const confirm=!saveAsDraft;
   const result=QingchangQuickLedger.saveEntry(state,accountModal.draft.id,draft,{confirm,now:safeNow()});
-  const linkedState=QingchangAccountingLedger.saveLinkedQuickOrder(result.state,result.entry);
+  let linkedState=QingchangAccountingLedger.saveLinkedQuickOrder(result.state,result.entry);
+  if(draft.rentalLeaseId)linkedState=QingchangRentalModel.markQuickLeaseUsed(linkedState,draft.rentalLeaseId);
   await commitState(linkedState);
+  if(confirm)trackTelemetry('quick_ledger_save');
   if(quickRetake?.entryId===result.entry.id)quickRetake=null;
   await closeAccountModal({skipDirty:true});
   render();
@@ -4037,7 +5612,10 @@ async function saveQuickEntryModal(){
    document.querySelector(`[data-quick-row="${CSS.escape(savedId)}"]`),
    document.querySelector(`[data-accounting-record="quick:${CSS.escape(savedId)}"]`)
   ]);
-  if(!confirm)toast('快速记账草稿已保存，确认后才计入收入');
+  if(!confirm){
+    QingchangMotion.confirm?.(`[data-quick-progress-card="${CSS.escape(savedId)}"]`);
+    toast('已先存着，打完点“收工结账”即可，关软件也不会丢');
+  }
   else toast(`${wasConfirmed?'修改已保存':'这笔账已确认'}${result.entry.accountingDate?` · 记账日期 ${result.entry.accountingDate}`:''}`);
 }
 async function quickAction(act,target){
@@ -4056,17 +5634,24 @@ async function quickAction(act,target){
   if(act==='quick-toggle-detail'){
     if(accountModal?.kind!=='quick-entry'||!accountModal.draft)return true;
     const key=target.dataset.quickDetail||'';
-    if(!['commission','expenses','note','details','more','whole-cost'].includes(key))return true;
+    if(!['income','commission','expenses','note','details','more','whole-cost','ratio','extras'].includes(key))return true;
     accountModal.draft=quickEntryFromForm(accountModal.draft);
     accountModal.quickUi||={advanced:{}};
+    const scope=target.closest?.('[data-quick-segment]')||document.querySelector('.quick-entry-modal');
+    const collapse=scope?.querySelector(`[data-quick-detail-collapse="${key}"]`)||document.querySelector(`[data-quick-detail-collapse="${key}"]`);
+    const opened=!collapse?.classList.contains('is-open');
     if(key==='whole-cost'){
-      accountModal.quickUi.wholeCostOpen=!document.querySelector('[data-quick-detail-collapse="whole-cost"]')?.classList.contains('is-open');
+      accountModal.quickUi.wholeCostOpen=opened;
     }else{
       accountModal.quickUi.advanced||={};
-      accountModal.quickUi.advanced[key]=!document.querySelector(`[data-quick-detail-collapse="${key}"]`)?.classList.contains('is-open');
+      accountModal.quickUi.advanced[key]=opened;
     }
+    collapse?.classList.toggle('is-open',opened);
+    collapse?.setAttribute('aria-hidden',String(!opened));
+    target.classList.toggle('is-open',opened);
+    target.setAttribute('aria-expanded',String(opened));
     accountModal.quickDirty=true;
-    refreshQuickEntryModal();
+    updateQuickPreview();
     return true;
   }
   if(act==='quick-new'){openQuickNew();return true;}
@@ -4082,6 +5667,16 @@ async function quickAction(act,target){
     if(accountModal.quickOverride)fee?.focus({preventScroll:true});
     return true;
   }
+  if(act==='quick-clear-override'){
+    if(accountModal?.kind!=='quick-entry')return true;
+    accountModal.draft=QingchangQuickLedger.clearFeeOverride(accountModal.draft);
+    accountModal.quickOverride=false;
+    document.querySelectorAll('#quick-actual-fee,#quick-balance-actual-fee').forEach(node=>{node.value='';});
+    accountModal.quickDirty=true;
+    refreshQuickEntryModal();
+    toast('已改回按余额自动计算');
+    return true;
+  }
   if(act==='quick-review'){
     const open=QingchangQuickLedger.openSegment(state);
     const draft=open?.entry||QingchangQuickLedger.summary(state,dayKey()).recent.find(entry=>entry.status!=='confirmed');
@@ -4089,6 +5684,29 @@ async function quickAction(act,target){
     openQuickEntry(draft,false);return true;
   }
   if(act==='quick-edit'){const entry=state.quickEntries.find(item=>item.id===target.dataset.id);if(entry)openQuickEntry(entry,false);return true;}
+  if(act==='quick-resume-draft'){
+    const entry=state.quickEntries.find(item=>item.id===target.dataset.id&&item.status!=='confirmed');
+    if(!entry)return toast('这条进行中记录已变化，请刷新后重试',true);
+    openQuickEntry(entry,false,{focusEnd:true});
+    return true;
+  }
+  if(act==='quick-abandon-draft'){
+    const entry=state.quickEntries.find(item=>item.id===target.dataset.id&&item.status!=='confirmed');
+    if(!entry)return true;
+    if(!await window.QingchangDialogs.confirm({
+      title:'放弃这条进行中记录？',
+      message:'开始余额和所用租号会被移除，确认前不会改动其它账目。',
+      confirmLabel:'放弃这条记录',
+      cancelLabel:'继续保留',
+      danger:true
+    }))return true;
+    await commitState(QingchangQuickLedger.deleteEntry(state,entry.id));
+    document.querySelector(`[data-quick-progress-card="${CSS.escape(entry.id)}"]`)?.classList.add('is-leaving');
+    await new Promise(resolve=>setTimeout(resolve,180));
+    renderWithMotion('.quick-progress-stack');
+    toast('已放弃这条进行中记录');
+    return true;
+  }
   if(act==='quick-retake'){await openQuickRetake(target);return true;}
   if(act==='quick-delete-shot'){await quickDeleteShot(target);return true;}
   if(act==='quick-delete-segment'){await quickDeleteSegment(target);return true;}
@@ -4181,7 +5799,7 @@ function openSwapAccount(orderId,options={}){
  const currentLease=rentalLeaseById(segment.rentalLeaseId||'');
  accountModal={kind:'swap-account',orderId,segmentId:segment.id,nextLeaseId:selectedLease?.id||''};
  const field=(key,label,value,type='text',extra='')=>`<div class="field"><label for="swap-${key}">${label}</label><input id="swap-${key}" type="${type}" ${type==='number'?'min="0" step="any"':''} value="${esc(value??'')}" ${extra} autocomplete="off"></div>`;
- const coinField=(key,label,value)=>`<div class="field"><label for="swap-${key}">${label}</label><input id="swap-${key}" data-coin-format inputmode="decimal" value="${esc(value??'')}" autocomplete="off" placeholder="例如 317,814,999 或 317.8M"><small class="coin-input-help" data-coin-help>${esc(coinInputHelpText(value??''))}</small></div>`;
+ const coinField=(key,label,value)=>`<div class="field"><label for="swap-${key}">${label}</label><input id="swap-${key}" data-coin-format inputmode="decimal" value="${esc(value??'')}" autocomplete="off" placeholder="例如 1亿 或 8000万"><small class="coin-input-help" data-coin-help>${esc(coinInputHelpText(value??''))}</small></div>`;
  const nextStart=options.startBalance||'',nextStartTotal=options.startTotal||'';
  const currentRatio=QingchangRentalModel.ratioCoinsToWan(firstPositiveSetting(segment.coinPerYuan,currentLease?.defaultCoinPerYuan,state.settings.quick?.defaultCoinPerYuan));
  const nextRatio=QingchangRentalModel.ratioCoinsToWan(firstPositiveSetting(options.ratioWan,selectedLease?.defaultCoinPerYuan,state.settings.quick?.defaultCoinPerYuan));
@@ -4333,12 +5951,18 @@ async function saveModalBody() {
  if(kind==='order-cancel'){const order=state.orders.find(x=>x.id===accountModal.orderId);if(!order)throw Error('订单已不存在');const at=safeNow();const updated=QingchangRentalModel.markUse(QingchangOrderFlow.cancel(order,{reason:$('#cancel-order-reason').value,settle:$('#cancel-order-mode').value==='settle',at}),at);await commitState({...state,orders:state.orders.map(x=>x.id===order.id?updated:x)});accountModal=null;activeOrder=order.id;state.selectedOrderId=order.id;settlementFocus={orderId:order.id,step:3};orderEditingRecord=false;page=updated.status==='待结算'?'settlement':'escort-home';render();toast(updated.status==='待结算'?'已保留取消原因，请核对已有费用':'订单已取消，记录保留且不计收益');return;}
  if(kind==='swap-account')return saveSwapAccount();
  if(kind==='import-review'){
-  if(!pendingImport)return;const next=structuredClone(state);let added=0,updated=0;
-  for(const item of pendingImport.items){const existing=next.accounts.find(a=>a.account===item.account),source=normalizeSource(item.source),customSource=source==='其他'?(String(item.source||'').trim()||'其他'):'',region=/QQ/i.test(item.region)?'QQ区':/微信/i.test(item.region)?'微信区':item.region;
-   if(existing){Object.assign(existing,{owner:item.owner,password:item.password,source,customSource,region,note:item.note,questionnaireUpdatedAt:safeNow()});updated++;}
-   else{const account={...item,id:id(),source,customSource,region,createdAt:safeNow(),loginEvents:[],playEvents:[],sample:false};next.accounts.unshift(account);next.workspaceAccountIds.unshift(account.id);added++;}
-  }
-  next.demo=false;await commitState(next);pendingImport=null;accountModal=null;render();toast(`导入已保存：新增 ${added} 个账号，更新 ${updated} 个账号`);return;
+  if(!pendingImport)return;
+  const requeueArchivedDuplicates=document.querySelector('[data-import-requeue-archived]')?.checked!==false;
+  const result=QingchangAccountImport.applyImport(state,pendingImport,{
+   requeueArchivedDuplicates,
+   now:safeNow,
+   createId:id,
+   normalizeSource
+  });
+  await commitState(result.state);pendingImport=null;accountModal=null;render();
+  const requeueText=result.requeued?`，已恢复 ${result.requeued} 个历史账号到工作台`:'';
+  toast(`导入已保存：新增 ${result.added} 个账号，更新 ${result.updated} 个账号${requeueText}`);
+  return;
  }
  if(kind==='new-account'||kind==='edit-account'){
   const account={owner:$('#m-owner').value.trim(),source:$('#m-source').value,customSource:$('#m-custom')?.value.trim()||'',account:$('#m-account').value.trim(),password:$('#m-password').value,region:$('#m-region').value,note:$('#m-note').value.trim()};
@@ -4358,7 +5982,8 @@ async function saveModalBody() {
     const suitBillingMode=$('#m-order-suit-mode')?.value==='split'?'split':'suit';
     const commissionRate=qingchangDomain.normalizeCommissionRate($('#m-order-commission')?.value);
     if(commissionRate==null)throw Error('俱乐部抽成应为 0 到 100，最多保留 1 位小数');
-    const input={name:$('#m-order-name').value,accountName:$('#m-order-account-name').value,billingMode,billingBasis:basis,suitBillingMode,itemCashRule:basis==='cash-items'?'asset-only':'',startBalance:$('#m-order-start-balance')?.value??'',startTotal:$('#m-order-start-total')?.value??'',income:$('#m-order-income').value,commissionRate,...(choice==='actual'&&actualRentalFee!=null?{actualRentalFee}:{})};
+    const splitCount=qingchangDomain.normalizeSplitCount(document.querySelector('input[name="order-create-split"]:checked')?.value??accountModal.orderSplitCount);
+    const input={name:$('#m-order-name').value,accountName:$('#m-order-account-name').value,billingMode,billingBasis:basis,suitBillingMode,itemCashRule:basis==='cash-items'?'asset-only':'',startBalance:$('#m-order-start-balance')?.value??'',startTotal:$('#m-order-start-total')?.value??'',income:$('#m-order-income').value,commissionRate,splitCount,...(choice==='actual'&&actualRentalFee!=null?{actualRentalFee}:{})};
   const selectedLease=accountModal.rentalLeaseId?rentalLeaseById(accountModal.rentalLeaseId):null;
   const ratioInput=$('#m-order-ratio')?.value??'',ratio=String(ratioInput).trim()?ratioInput:QingchangRentalModel.ratioCoinsToWan(rentalRatioPreset(selectedLease));
    input.coinPerYuan=!['coin','asset'].includes(choice)||ratio===''?'':qingchangDomain.ratioFromWan(ratio);
@@ -4440,7 +6065,7 @@ async function saveSwapAccount(){
  }else if(input.saveRental){
   if(!String(input.nextLogin||'').trim())return toast('勾选“保存到租号管理”后需要填写登录账号',true);
   newLease=QingchangRentalModel.leaseFromRow({remark:input.nextName,loginAccount:input.nextLogin,password:input.nextPassword,platform:'',region:'',source:'换号时临时录入'},{now:safeNow(),idFactory:id});
-  if(QingchangRentalModel.findDuplicate(state,newLease))return toast('已存在相同平台、区服和登录账号的租号资料，请直接从租号管理选择，或修改登录账号',true);
+   if(QingchangRentalModel.findDuplicate(state,newLease))return toast('已存在相同登录大区和登录账号的租号资料，请直接从租号管理选择，或修改登录账号',true);
  }
  const file=$('#swap-file').files[0];currentModal.busy=true;const submit=$('[data-act="modal-submit"]');submit.disabled=true;submit.textContent='正在保存…';
  try{
@@ -4464,14 +6089,27 @@ async function saveRentalEditModal(){
  const value=key=>$('#m-rental-'+key)?.value??'';
  const quick=state.settings.quick||{};
  const preset=prefix=>rentalPricePreset(editing,prefix,quick);
-  const row={
-    remark:value('remark'),loginAccount:value('login'),password:value('password'),platform:value('platform'),region:value('region'),source:value('source'),rentedAt:value('rented'),expiresAt:value('expires'),ratio:value('ratio'),
+ const optionalCoin=(key,label)=>{
+  const text=String(value(key)||'').trim();
+  if(!text)return {touched:false,value:null};
+  const parsed=qingchangDomain.parseAmount(text);
+  if(!parsed.ok)throw Error(`${label}${parsed.error.replace(/^[^。]*[。：:]?/,'')}`);
+  if(parsed.value==null)throw Error(`请填写有效的${label}`);
+  return {touched:true,value:parsed.value};
+ };
+ const initialHaufcoin=optionalCoin('initial-haufcoin','起租初始哈夫币');
+ const initialTotalAsset=optionalCoin('initial-total-asset','初始总资产');
+   const platform=value('platform');
+   const row={
+    remark:value('remark'),loginAccount:value('login'),password:value('password'),platform,region:QingchangRentalModel.logicalRegion(platform,value('region')),source:value('source'),rentedAt:value('rented'),expiresAt:value('expires'),ratio:value('ratio'),
     suitPrice:value('suit-price')||preset('suit').price,suitPriceUnit:value('suit-price')?value('suit-price-unit'):preset('suit').unit,
     helmetPrice:value('helmet-price')||preset('helmet').price,helmetPriceUnit:value('helmet-price')?value('helmet-price-unit'):preset('helmet').unit,
     armorPrice:value('armor-price')||preset('armor').price,armorPriceUnit:value('armor-price')?value('armor-price-unit'):preset('armor').unit,
     ammoPrice:value('ammo-price')||preset('ammo').price,ammoPriceUnit:value('ammo-price')?value('ammo-price-unit'):preset('ammo').unit,
     suitBillingMode:value('suit-mode')==='split'?'split':'suit',
     settlementMode:value('settlement-mode')==='whole'?'whole':'per-order',
+    initialHaufcoin:initialHaufcoin.value,
+    initialTotalAsset:initialTotalAsset.value,
     note:value('note')
   };
  if(!String(row.ratio).trim()){
@@ -4482,12 +6120,12 @@ async function saveRentalEditModal(){
  const candidate=QingchangRentalModel.leaseFromRow(row,{now:safeNow(),idFactory:()=>editing?.id||id()});
  const duplicate=QingchangRentalModel.findDuplicate(state,candidate,{excludeId:editing?.id||''});
  const newRound=$('#m-rental-new-round')?.checked===true;
- if(duplicate&&!newRound)throw Error(`已存在相同平台、区服和登录账号的租号资料「${QingchangRentalModel.displayName(duplicate)}」；如确为新一轮租用，请勾选“登记为新一轮租用”`);
+  if(duplicate&&!newRound)throw Error(`已存在相同登录大区和登录账号的租号资料「${QingchangRentalModel.displayName(duplicate)}」；如确为新一轮租用，请勾选“登记为新一轮租用”`);
  const now=safeNow(),next=structuredClone(state);
  if(editing&&!newRound){
   const item=next.rentalLeases.find(x=>x.id===editing.id);if(!item)throw Error('租号资料已不存在');
   const oldPassword=item.password;
-   Object.assign(item,{remark:candidate.remark,loginAccount:candidate.loginAccount,platform:candidate.platform,region:candidate.region,source:candidate.source,rentedAt:candidate.rentedAt,expiresAt:candidate.expiresAt,note:candidate.note,defaultCoinPerYuan:candidate.defaultCoinPerYuan,defaultSuitPrice:candidate.defaultSuitPrice,defaultSuitPriceUnit:candidate.defaultSuitPriceUnit,defaultHelmetPrice:candidate.defaultHelmetPrice,defaultHelmetPriceUnit:candidate.defaultHelmetPriceUnit,defaultArmorPrice:candidate.defaultArmorPrice,defaultArmorPriceUnit:candidate.defaultArmorPriceUnit,defaultAmmoPrice:candidate.defaultAmmoPrice,defaultAmmoPriceUnit:candidate.defaultAmmoPriceUnit,suitBillingMode:candidate.suitBillingMode,settlementMode:candidate.settlementMode,password:row.password?row.password:oldPassword,updatedAt:now});
+   Object.assign(item,{remark:candidate.remark,loginAccount:candidate.loginAccount,platform:candidate.platform,region:candidate.region,source:candidate.source,rentedAt:candidate.rentedAt,expiresAt:candidate.expiresAt,note:candidate.note,defaultCoinPerYuan:candidate.defaultCoinPerYuan,defaultSuitPrice:candidate.defaultSuitPrice,defaultSuitPriceUnit:candidate.defaultSuitPriceUnit,defaultHelmetPrice:candidate.defaultHelmetPrice,defaultHelmetPriceUnit:candidate.defaultHelmetPriceUnit,defaultArmorPrice:candidate.defaultArmorPrice,defaultArmorPriceUnit:candidate.defaultArmorPriceUnit,defaultAmmoPrice:candidate.defaultAmmoPrice,defaultAmmoPriceUnit:candidate.defaultAmmoPriceUnit,suitBillingMode:candidate.suitBillingMode,settlementMode:candidate.settlementMode,password:row.password?row.password:oldPassword,updatedAt:now},initialHaufcoin.touched?{initialHaufcoin:initialHaufcoin.value}:{},initialTotalAsset.touched?{initialTotalAsset:initialTotalAsset.value}:{});
   rentalSelectedId=item.id;
  }else{
   const newId=id();
@@ -4558,7 +6196,8 @@ async function saveRentalOrderModal(){
  }
   const commissionRate=qingchangDomain.normalizeCommissionRate($('#m-rental-order-commission')?.value);
   if(commissionRate==null)throw Error('俱乐部抽成应为 0 到 100，最多保留 1 位小数');
-  const input={name:$('#m-rental-order-name')?.value||'',accountName:QingchangRentalModel.displayName(lease),billingMode:'rental',billingBasis:basis,startBalance:finance.startBalance,startTotal:finance.startTotal,coinPerYuan,commissionRate,income:'',...finance};
+  const splitCount=qingchangDomain.normalizeSplitCount(document.querySelector('input[name="rental-order-split"]:checked')?.value??accountModal?.splitCount);
+  const input={name:$('#m-rental-order-name')?.value||'',accountName:QingchangRentalModel.displayName(lease),billingMode:'rental',billingBasis:basis,startBalance:finance.startBalance,startTotal:finance.startTotal,coinPerYuan,commissionRate,splitCount,income:'',...finance};
  let created=QingchangOrderFlow.create(input,{orderId:id(),segmentId:id(),at:now,start:true});
  created.segments[0]=QingchangRentalModel.attachLease(created.segments[0],lease,{...finance,useStartedAt:now});
  created=QingchangRentalModel.markUse(created,now);
@@ -4830,25 +6469,20 @@ async function advanceOrder(orderId) {
   const issue=QingchangWorkflowProgress.startIssue(order);if(issue){await showOrderStage(order.id,1,{recordId:segment?.id,field:issue.includes('备注')?'accountName':issue.includes('余额')?'startBalance':'coinPerYuan'});toast(issue,true);return;}
  }
  if(order.status==='待结算'&&!validateSettlement(order))return;
- try{const at=safeNow();const updated=QingchangRentalModel.markUse(QingchangOrderFlow.advance(order,at),at);await commitState({...state,demo:false,selectedOrderId:order.id,orders:state.orders.map(o=>o.id===orderId?updated:o)});settlementErrors=[];activeOrder=order.id;orderEditingRecord=false;orderRecordId='';settlementFocus={orderId:order.id,step:updated.status==='进行中'?2:3};page=updated.status==='进行中'?'escort-home':'settlement';renderWithMotion();window.scrollTo(0,0);toast(updated.status==='进行中'?'订单已保存并开始':updated.status==='待结算'?'已结束使用，请核对收入与费用':'结算已保存，已计入净收入');}catch(error){toast('订单未完成保存：'+error.message,true);}
-}
-function parseCSV(text) {
-  const rows=[];let row=[],field='',quoted=false;const src=String(text).replace(/^\uFEFF/,'');
-  for(let i=0;i<src.length;i++){const ch=src[i],next=src[i+1];if(ch==='"'){if(quoted&&next==='"'){field+='"';i++;}else quoted=!quoted;}else if((ch===','||ch==='\n'||ch==='\r')&&!quoted){row.push(field.trim());field='';if(ch===',')continue;if(row.some(x=>x)){rows.push(row);}row=[];if(ch==='\r'&&next==='\n')i++;}else field+=ch;}
-  row.push(field.trim());if(row.some(x=>x))rows.push(row);return rows;
+ try{const at=safeNow();const updated=QingchangRentalModel.markUse(QingchangOrderFlow.advance(order,at),at);if(QingchangOrderFlow.settled(updated))updated.rentalBooking=QingchangAccountingLedger.orderRentalBooking(state,updated);await commitState({...state,demo:false,selectedOrderId:order.id,orders:state.orders.map(o=>o.id===orderId?updated:o)});if(updated.status==='已完成')trackTelemetry('order_settle');settlementErrors=[];activeOrder=order.id;orderEditingRecord=false;orderRecordId='';settlementFocus={orderId:order.id,step:updated.status==='进行中'?2:3};page=updated.status==='进行中'?'escort-home':'settlement';renderWithMotion();window.scrollTo(0,0);toast(updated.status==='进行中'?'订单已保存并开始':updated.status==='待结算'?'已结束使用，请核对收入与费用':'结算已保存，已计入净收入');}catch(error){toast('订单未完成保存：'+error.message,true);}
 }
 function importCSV(text, fileName) {
-  const rows=parseCSV(text);if(rows.length<2)return toast('CSV 文件没有可导入的账号行',true);
-  const headers=rows[0].map(x=>x.toLowerCase().replace(/[\s_（）()]/g,''));
-  const find=(aliases)=>headers.findIndex(h=>aliases.some(a=>h.includes(a)));
-  const col={account:find(['游戏账号','账号','帐号','登录账号','account','username']),password:find(['密码','password']),owner:find(['号主','昵称','微信昵称','联系人','owner']),source:find(['来源','账号类型','类型','source']),region:find(['分区','平台区','region']),note:find(['备注','说明','note'])};
-  if(col.account<0)return toast('没找到账号列。请确保表头包含“账号”或“游戏账号”。',true);
-  const parsed=rows.slice(1).map((r)=>({account:r[col.account]||'',password:col.password>=0?r[col.password]||'':'',owner:col.owner>=0?r[col.owner]||'':'',source:col.source>=0?r[col.source]||'会员':'会员',region:col.region>=0?r[col.region]||'微信区':'微信区',note:col.note>=0?r[col.note]||'':'',submittedAt:safeNow()})).filter(x=>x.account);
-  const seen=new Set();const items=parsed.filter(item=>{if(seen.has(item.account))return false;seen.add(item.account);return true;});
-  const duplicates=items.filter(item=>state.accounts.some(a=>a.account===item.account));const fresh=items.length-duplicates.length;
-  pendingImport={items,fileName};accountModal={kind:'import-review'};
-  const duplicateRows=duplicates.length?`<div class="sub-card" style="margin-top:12px"><h3>检测到 ${duplicates.length} 个已存在账号</h3><div style="max-height:220px;overflow:auto">${duplicates.map(a=>{const old=state.accounts.find(x=>x.account===a.account);return `<div style="padding:8px 0;border-bottom:1px solid var(--line);font-size:11px"><b>${esc(a.owner||old?.owner||'未填写号主')}</b> · ${esc(a.account)}<span style="float:right;color:#8b98a9">${state.workspaceAccountIds.includes(old?.id)?'已在本周工作台':'历史账号'}</span></div>`;}).join('')}</div></div>`:'<div class="notice green" style="margin-top:12px">没有发现与已有档案重复的账号。</div>';
-  modal('导入名单前检查',`<div class="notice"><strong>${esc(fileName)}</strong><br>将新增 ${fresh} 个账号并加入本周工作台；已有 ${duplicates.length} 个账号会用这次问卷中的资料覆盖。</div>${duplicateRows}<div class="notice" style="margin-top:12px">重复账号的上号、打过历史和当前安排状态会保留。问卷里的账号、密码、来源、号主、分区和备注会覆盖旧资料；历史账号不会自动重新排队。</div>`,'确认导入');
+  try{
+   const prepared=QingchangAccountImport.prepareImport(text,state.accounts,state.workspaceAccountIds);
+   const duplicates=prepared.duplicateMatches;
+   const archived=duplicates.filter(match=>!match.inWorkspace);
+   const labels=prepared.fieldLabels;
+   const detected=Object.entries(prepared.col).filter(([,index])=>index>=0).map(([field])=>`${labels[field]}=${prepared.matchedHeaders[field]}`).join(' · ');
+   const duplicateRows=duplicates.length?`<div class="sub-card" style="margin-top:12px"><h3>检测到 ${duplicates.length} 个已存在账号</h3><div style="max-height:240px;overflow:auto">${duplicates.map(match=>{const old=state.accounts.find(account=>account.id===match.accountId);const activity=QingchangAccountActivity.status(old);return `<div style="padding:9px 0;border-bottom:1px solid var(--line);font-size:12px"><b>${esc(old?.owner||match.item.owner||'未填写号主')}</b> · ${esc(old?.account||match.item.account)}<span style="float:right;color:#8b98a9">${match.inWorkspace?'已在本周工作台':'历史账号'}</span><div style="margin-top:5px;color:#63748b">本周已上号 ${activity.logins} 次 · 本周已打过 ${activity.plays} 次 · 历史：上号 ${match.loginEventCount} 次 / 打过 ${match.playEventCount} 次</div></div>`;}).join('')}</div></div>`:'<div class="notice green" style="margin-top:12px">没有发现与已有档案重复的账号。</div>';
+   const requeueMarkup=archived.length?`<label style="display:flex;align-items:flex-start;gap:9px;margin-top:12px;line-height:1.7"><input id="import-requeue-archived" data-import-requeue-archived type="checkbox" checked><span>将这 ${archived.length} 个已存在的历史账号重新加入本周工作台名单（保留全部上号/打过记录）</span></label>`:'';
+   pendingImport={...prepared,fileName};accountModal={kind:'import-review',wide:true};
+   modal('导入名单前检查',`<div class="notice"><strong>${esc(fileName)}</strong><br>将新增 ${prepared.freshItems.length} 个账号并加入本周工作台；已有 ${duplicates.length} 个账号会按本次问卷补充资料。</div><div class="sub-card" style="margin-top:12px"><h3>自动识别列</h3><p style="margin:6px 0 0;line-height:1.8">识别列：${esc(detected||'未识别到可用列')}</p></div>${duplicateRows}${requeueMarkup}<div class="notice" style="margin-top:12px">重复账号的档案 ID、上号历史、打过历史和本周安排会保留。新表中为空的号主、密码、备注、来源或分区不会覆盖旧值；账号比对会忽略大小写、空白、全角空格、零宽字符和 Excel 前导单引号。</div>`,'确认导入');
+  }catch(error){toast(error.message,true);}
 }
 async function deleteAccount(accountId) {
  const a=state.accounts.find(x=>x.id===accountId);if(!a)return;
@@ -4894,12 +6528,19 @@ async function onClick(event) {
   if(target.dataset.nav==='highlights')return openWorkflowTool('highlights');
   if(target.dataset.nav==='tools'){rememberToolControls();toolOrigin=null;delete state.settings.toolTask;persist();}
   if(target.dataset.nav){
+    const nav=target.dataset.nav;
+    recordingPrimaryNav=nav==='recording';
     const settingsTab=target.dataset.settingsTab;
-    if(page===target.dataset.nav){if(settingsTab){QingchangSettingsPage.setTab(settingsTab,state.role);await refreshStorageStatus();renderWithMotion('.settings-page');}return;}
-    if(target.dataset.nav==='accounts'){accountReturnPage=state.role==='打手'?'escort-home':'streamer-home';accountSelectedId='';}
-    if(target.dataset.nav==='rental')rentalSelectedId='';
-    if(target.dataset.nav!=='escort-home')quickRetake=null;
-    page=target.dataset.nav;
+    if(nav==='recording'){
+      const wasHighlight=recordingSubpage==='highlight';
+      recordingSubpage='recordings';
+      if(page===nav&&wasHighlight)return renderWithMotion('.q-content',{axis:'x',direction:-1,distance:10});
+    }
+    if(page===nav){if(settingsTab){QingchangSettingsPage.setTab(settingsTab,state.role);await refreshStorageStatus();renderWithMotion('.settings-page');}return;}
+    if(nav==='accounts'){accountReturnPage=state.role==='打手'?'escort-home':'streamer-home';accountSelectedId='';}
+    if(nav==='rental')rentalSelectedId='';
+    if(nav!=='escort-home')quickRetake=null;
+    page=nav;
     if(page==='settings'){QingchangSettingsPage.setTab(settingsTab||QingchangSettingsPage.getTab(),state.role);await refreshStorageStatus();}
     else if(page==='escort-home'||page==='recording')await refreshStorageStatus();
     if(page==='streamer-home')await workflowPreparation.refreshReadiness();
@@ -4921,6 +6562,13 @@ async function onClick(event) {
   if(target.dataset.act==='tools-reset'){Object.assign(currentToolsView(),{category:'all',search:''});render();$('#tools-search')?.focus();return;}
   if(target.dataset.filter){state.settings.setup.filter=target.dataset.filter;persist();render();return;}
   const act=target.dataset.act;
+  if(act==='open-update-modal'){openUpdateModal(target);return;}
+  if(act==='update-later'){
+    dismissedUpdateVersion=String(updaterStatus.availableVersion||'');
+    await closeAccountModal({skipUpdateDismiss:true});
+    return;
+  }
+  if(act==='update-background-download'){await closeAccountModal({skipUpdateDismiss:true});return;}
   if(act==='stream-review'){await openStreamReview(target.dataset.id);return;}
   if(act==='stream-review-back'){streamReviewData=null;streamReviewError='';streamReviewSessionId='';page='highlights';renderWithMotion('.highlight-session-card');return;}
   if(act==='stream-review-auto-recording'){
@@ -4937,6 +6585,7 @@ async function onClick(event) {
   if(act==='shortcut-bind-save'){await saveShortcutBinding(!!shortcutBinder?.conflict);return;}
   if(act==='shortcut-unbind'){await unbindShortcutAction(shortcutBinder?.action||target.dataset.action);return;}
   if(act==='settings-tab'&&shortcutBinder)await cancelShortcutBinding({renderNow:false});
+  if(act?.startsWith('highlight-')){try{return await highlightCutAction(act,target);}catch(error){toast(quickErrorMessage(error),true);return;}}
   if(act?.startsWith('recording-')){try{return await recordingAction(act,target);}catch(error){toast(error.message,true);return;}}
   if(act?.startsWith('quick-')){try{return await quickAction(act,target);}catch(error){toast(error.message,true);return;}}
   if(act==='account-view'){accountView=target.dataset.view;accountSelectedId='';renderWithMotion('.account-workspace');return;}
@@ -5022,7 +6671,28 @@ async function onClick(event) {
   }
   if(['refresh-monitor','start-monitor','stop-monitor','save-monitor','probe-monitor','retry-frame-monitor'].includes(act))return monitorAction(act);
   if(act==='maintenance-view'){if(maintenanceView===target.dataset.view)return;maintenanceView=target.dataset.view;renderWithMotion('.background-workspace, .cache-workspace, .maintenance-nav + .card');return;}
-  if(act==='optimization-tab')return openWorkflowTool(target.dataset.tab==='overview'?'optimize':target.dataset.tab);
+  if(act==='optimization-tab'){
+    if(target.dataset.tab==='rollback'){
+      page='optimize';optimizationEntry='optimize';optimizationTab='rollback';renderWithMotion('.tool-workspace',{axis:'x',direction:1,distance:10});loadRollbackCenter();return;
+    }
+    return openWorkflowTool(target.dataset.tab==='overview'?'optimize':target.dataset.tab);
+  }
+  if(act==='pc-checkup-run')return runPcCheckup();
+  if(act==='pc-checkup-action')return handlePcCheckupTarget(target.dataset.target||'',target.dataset.checkupId||'',target);
+  if(act==='game-session-stop')return stopGameSession(target);
+  if(act==='game-session-choose-background'){page='optimize';optimizationEntry='optimize';optimizationTab='maintenance';maintenanceView='background';render();refreshMaintenance();return;}
+  if(act==='nvidia-vibrance-preset')return chooseNvidiaVibrance(Number(target.dataset.value),target);
+  if(act==='nvidia-vibrance-preview')return toggleNvidiaVibrancePreview(target);
+  if(act==='nvidia-preset-choice')return chooseNvidiaPreset(target.dataset.value||'');
+  if(act==='nvidia-model-choice')return chooseNvidiaModel(target.dataset.value||'');
+  if(act==='nvidia-dlaa-toggle')return toggleNvidiaDlaa();
+  if(act==='detect-nvidia-game')return ensureNvidiaDlssDetection(true);
+  if(act==='apply-nvidia-preset')return applyNvidiaPreset(target);
+  if(act==='restore-nvidia-preset')return restoreNvidiaPreset(target);
+  if(act==='recheck-nvidia-preset')return recheckNvidiaPreset(target);
+  if(act==='rollback-refresh')return loadRollbackCenter();
+  if(act==='rollback-restore')return restoreRollbackItem(target.dataset.id||'',target);
+  if(act==='rollback-restore-system')return restoreAllOptimization();
   if(act==='refresh-maintenance')return refreshMaintenance();
   if(['start-background','stop-background','clean-memory','select-maintenance-game','inspect-cache','backup-cache','restore-cache'].includes(act))return maintenanceAction(act,target.dataset.id);
   if(act==='modal-back'){if(event.target===target&&!accountModal?.busy)await closeAccountModal();return;}
@@ -5043,7 +6713,15 @@ async function onClick(event) {
    }
    return;
   }
-  if(act==='import-csv'){const input=document.createElement('input');input.type='file';input.accept='.csv,text/csv';input.onchange=async()=>{const file=input.files[0];if(!file)return;importCSV(await file.text(),file.name);};input.click();return;}
+  if(act==='import-csv'){
+   const input=document.createElement('input');input.type='file';input.accept='.csv,text/csv';
+   input.onchange=async()=>{
+    const file=input.files[0];if(!file)return;
+    try{importCSV(QingchangAccountImport.decodeCsvBytes(await file.arrayBuffer()),file.name);}
+    catch(error){toast(`CSV 文件读取失败：${error.message}`,true);}
+   };
+   input.click();return;
+  }
   if(act==='mark-login')return accountEvent(target.dataset.id,'login');
   if(act==='mark-played')return accountEvent(target.dataset.id,'played');
   if(act==='show-account'){const a=state.accounts.find(x=>x.id===target.dataset.id);if(a)showAccount(a);return;}
@@ -5128,6 +6806,37 @@ async function onClick(event) {
   if(act==='backup')return openBackup('backup');
   if(act==='restore')return openBackup('restore');
   if(act==='view-agreement'){try{showDocumentDialog(await api.agreementDocument(target.dataset.kind));}catch(error){toast(error.message,true);}return;}
+  if(act==='save-privacy-settings'){
+    const anonymousTelemetry=$('#anonymous-telemetry')?.checked!==false;
+    try{
+      await commitState({...state,settings:{...state.settings,privacy:{...(state.settings.privacy||{}),anonymousTelemetry}}});
+      QingchangSettingsPage.markSaved('privacy',anonymousTelemetry?'匿名使用统计已开启':'匿名使用统计已关闭');
+      if(page==='settings'&&QingchangSettingsPage.getTab()==='privacy')render();
+      toast(anonymousTelemetry?'匿名使用统计已开启':'匿名使用统计已关闭，之后不会发起统计请求');
+    }catch(error){QingchangSettingsPage.markError('privacy',error.message);toast(error.message,true);}
+    return;
+  }
+  if(act==='update-channel'){
+    const channel=target.dataset.channel==='beta'?'beta':'stable';
+    const current=state.settings.updates||{};
+    if(current.channel===channel)return;
+    try{
+      await commitState({...state,settings:{...state.settings,updates:{...current,channel}}});
+      if(page==='settings'&&QingchangSettingsPage.getTab()==='privacy')render();
+      toast(channel==='beta'?'已选择抢先内测版，请输入当期内测码':'已切回正式稳定版');
+    }catch(error){toast(error.message,true);}
+    return;
+  }
+  if(act==='update-save-check'){
+    const code=String($('#beta-access-code')?.value||'').trim();
+    try{
+      await commitState({...state,settings:{...state.settings,updates:{...(state.settings.updates||{}),channel:'beta',betaAccessCode:code}}});
+      const next=await api.checkForUpdates?.();
+      if(next)applyUpdaterStatus(next);
+      if(next?.phase==='up-to-date')toast('当前已经是最新内测版本');
+    }catch(error){toast(quickErrorMessage(error),true);}
+    return;
+  }
   if(act==='update-check'){
     try{
       const next=await api.checkForUpdates?.();
@@ -5138,18 +6847,39 @@ async function onClick(event) {
     return;
   }
   if(act==='update-download'){
-    try{await flushSave();await api.downloadUpdate?.();}
-    catch(error){toast(quickErrorMessage(error),true);}
+    try{
+      await flushSave();
+      const next=await api.downloadUpdate?.();
+      if(next&&typeof next==='object'&&next.phase)applyUpdaterStatus(next);
+    }catch(error){
+      toast(quickErrorMessage(error),true);
+    }
     return;
   }
   if(act==='update-cancel'){
-    try{await api.cancelUpdate?.();toast('已取消更新下载');}
+    try{
+      const next=await api.cancelUpdate?.();
+      if(next&&typeof next==='object'&&next.phase)applyUpdaterStatus(next);
+      toast('已取消更新下载');
+    }
     catch(error){toast(quickErrorMessage(error),true);}
     return;
   }
   if(act==='update-install'){
-    try{await api.installUpdate?.();toast('正在保存并重启更新');}
-    catch(error){toast(quickErrorMessage(error),true);}
+    const beforeInstall={...updaterStatus};
+    try{
+      updaterStatus={...updaterStatus,phase:'installing',message:''};
+      syncUpdateModal({focus:true});
+      paintUpdaterStatus();
+      await api.installUpdate?.();
+    }catch(error){
+      try{
+        const next=await api.updaterStatus?.();
+        if(next&&typeof next==='object'&&next.phase)applyUpdaterStatus(next);
+        else applyUpdaterStatus({...beforeInstall,phase:'error',message:quickErrorMessage(error)});
+      }catch(_){applyUpdaterStatus({...beforeInstall,phase:'error',message:quickErrorMessage(error)});}
+      toast(quickErrorMessage(error),true);
+    }
     return;
   }
   if(act==='export-diagnostic-logs'){
@@ -5196,6 +6926,7 @@ async function onClick(event) {
     const shortcutSound=soundNode?soundNode.checked:state.settings.quick?.shortcutSound!==false;
     const commissionRaw=String($('#quick-default-commission')?.value??'').trim();
     const defaultCommissionRate=commissionRaw===''?0:qingchangDomain.normalizeCommissionRate(commissionRaw);
+    const defaultSplitCount=qingchangDomain.normalizeSplitCount(document.querySelector('input[name="quick-default-split"]:checked')?.value);
     if(defaultCommissionRate==null){const message='默认俱乐部抽成应为 0 到 100，最多保留 1 位小数';QingchangSettingsPage.markError('accounting',message);return toast(message,true);}
     let ratio=0;if(raw){try{ratio=qingchangDomain.ratioFromWan(raw);}catch(error){QingchangSettingsPage.markError('accounting',error.message);return toast(error.message,true);}}
     if(!['unset','none','asset','coin','actual'].includes(billingOption)){const message='快速记账计费方式无效';QingchangSettingsPage.markError('accounting',message);return toast(message,true);}
@@ -5222,7 +6953,7 @@ async function onClick(event) {
     const suitBillingMode=$('#quick-default-suit-mode')?.value==='split'?'split':'suit';
     const defaultRentalSettlementMode=$('#quick-default-rental-settlement')?.value==='whole'?'whole':'per-order';
     const defaultBillingMode=QingchangQuickLedger.modeForBilling(billingOption,fillMethod);
-    try{await commitState({...state,settings:{...state.settings,goal,quick:{...(state.settings.quick||{}),defaultCoinPerYuan:ratio,defaultBillingOption:billingOption,defaultFillMethod:fillMethod,defaultBillingMode,defaultCommissionRate,defaultSuitPrice:suit.price,defaultSuitPriceUnit:suit.unit,defaultHelmetPrice:helmet.price,defaultHelmetPriceUnit:helmet.unit,defaultArmorPrice:armor.price,defaultArmorPriceUnit:armor.unit,defaultAmmoPrice:ammo.price,defaultAmmoPriceUnit:ammo.unit,defaultSuitBillingMode:suitBillingMode,defaultRentalSettlementMode,shortcutSound}}});QingchangSettingsPage.markSaved('accounting');render();toast('记账默认设置已保存，只影响后续新记录');}catch(error){QingchangSettingsPage.markError('accounting',error.message);toast(error.message,true);}return;
+    try{await commitState({...state,settings:{...state.settings,goal,quick:{...(state.settings.quick||{}),defaultCoinPerYuan:ratio,defaultBillingOption:billingOption,defaultFillMethod:fillMethod,defaultBillingMode,defaultCommissionRate,defaultSplitCount,defaultSuitPrice:suit.price,defaultSuitPriceUnit:suit.unit,defaultHelmetPrice:helmet.price,defaultHelmetPriceUnit:helmet.unit,defaultArmorPrice:armor.price,defaultArmorPriceUnit:armor.unit,defaultAmmoPrice:ammo.price,defaultAmmoPriceUnit:ammo.unit,defaultSuitBillingMode:suitBillingMode,defaultRentalSettlementMode,shortcutSound}}});QingchangSettingsPage.markSaved('accounting');render();toast('记账默认设置已保存，只影响后续新记录');}catch(error){QingchangSettingsPage.markError('accounting',error.message);toast(error.message,true);}return;
   }
   if(act==='save-general-settings'){
     const mode=$('#close-behavior')?.value||'ask';
@@ -5309,7 +7040,7 @@ async function onClick(event) {
   if(act==='restore-obs')return restoreOBS();
   if(act==='apply-filter')return applyFilter();
   if(act==='speed-test')return speedTest();
-  if(act==='refresh-optimization'){optimizationInfo=null;optimizationError='';optimizationDiagnosis=null;render();return;}
+  if(act==='refresh-optimization'){optimizationInfo=null;optimizationError='';optimizationDiagnosis=null;nvidiaDlssStatus={...nvidiaDlssStatus,checkedAt:0,supported:null,detecting:false,error:''};render();return;}
   if(act==='toggle-opt-check'){const config=state.settings.optimization ||= {};const checks=config.checks ||= {};const roleChecks=checks[state.role] ||= {};roleChecks[target.dataset.id]=!roleChecks[target.dataset.id];persist();render();return;}
   if(act==='apply-performance-power')return applyPerformancePower();
   if(act==='restore-performance-power')return restorePerformancePower();
@@ -5329,10 +7060,8 @@ async function onClick(event) {
     return;
   }
   if(act==='open-nvidia-app')return api.openNvidiaApp().catch(error=>toast(error.message,true));
-  if(act==='select-nvidia-game')return api.selectNvidiaGame().then(file=>{if(!file)return;const config=state.settings.optimization ||= {};config.nvidiaGame=file;delete config.nvidiaPending;persist();render();}).catch(error=>toast(error.message,true));
-  if(act==='prepare-nvidia')return prepareNvidiaProfile();
-  if(act==='import-nvidia')return api.openNvidiaPreset(state.settings.optimization?.nvidiaPending?.file).then(()=>toast('已启动 NVIDIA 配置导入；请在驱动和游戏中检查实际结果')).catch(error=>toast(error.message,true));
-  if(act==='open-nvidia-backup')return api.openNvidiaBackup(state.settings.optimization?.nvidiaBackup).catch(error=>toast(error.message,true));
+  if(act==='select-nvidia-game')return selectNvidiaGameProgram();
+  if(act==='open-nvidia-backup')return api.openNvidiaBackup(nvidiaBackupPath(state.settings.optimization?.nvidiaBackup)).catch(error=>toast(error.message,true));
   if(act==='apply-gpu-spoof')return applyGpuNameOverride();
   if(act==='restore-gpu-spoof')return restoreGpuNameOverride();
   if(act==='save-fps-comparison'){
@@ -5353,6 +7082,43 @@ appRoot.addEventListener('click',event=>QingchangMotion.action(event,onClick).ca
 appRoot.addEventListener('change',async(event)=>{
   const target=event.target;
   clearFormFieldError(target);
+  if(target.matches('[data-game-session-master]')){
+    const enabled=target.checked===true;
+    await configureGameSession({enabled},target,enabled?'开游自动护航已开启；进入三角洲后会自动接管':'开游自动护航已关闭，正在恢复原状');
+    return;
+  }
+  if(target.matches('[data-game-session-item]')){
+    const type=target.dataset.gameSessionItem;
+    if(!['powerPlan','backgroundThrottle','preventSleep','nvidiaVibrance'].includes(type))return;
+    await configureGameSession({[type]:target.checked===true},target,'自动接管项目已更新');
+    return;
+  }
+  if(target.matches('[data-nvidia-vibrance-range]')){
+    await chooseNvidiaVibrance(Number(target.value),target);
+    return;
+  }
+  if(target.matches('[data-highlight-selected]')){
+    if(!highlightCutStatus)return;
+    const id=target.dataset.highlightSelected||'';
+    highlightCutStatus={...highlightCutStatus,segments:QingchangHighlightCutModel.toggleSegment(highlightCutStatus.segments||[],id,target.checked)};
+    selectHighlightSegment();
+    patchHighlightCutDom();
+    queueHighlightSegmentSync();
+    return;
+  }
+  if(target.matches('[data-highlight-mode]')){
+    highlightCutUi.exportMode=target.value==='slices'?'slices':target.value==='srt'?'srt':'merged';
+    highlightCutUi.includeSrt=highlightCutUi.exportMode==='srt';
+    return;
+  }
+  if(target.matches('[data-highlight-rate]')){
+    highlightCutUi.exportRate=Number(target.value)===1.1?1.1:1;
+    return;
+  }
+  if(target.matches('[data-highlight-srt]')){
+    highlightCutUi.includeSrt=target.checked===true;
+    return;
+  }
   if(target.dataset.workflowRecordSetting){
     const key=target.dataset.workflowRecordSetting;
     const value=target.checked===true;
@@ -5423,7 +7189,7 @@ appRoot.addEventListener('change',async(event)=>{
   if(target.dataset.recordingSetting){
    const key=target.dataset.recordingSetting;
    const value=target.type==='checkbox'?target.checked:target.value;
-   if(!['quality','gameSound','microphone','micDeviceId','autoWithStream'].includes(key))return;
+   if(!['quality','captureScope','gameSound','microphone','micDeviceId','autoWithStream'].includes(key))return;
    try{
     if(key==='quality'){
      const group=target.closest('.recording-quality-grid');
@@ -5460,6 +7226,25 @@ appRoot.addEventListener('change',async(event)=>{
       return;
     }
   }
+  if(target.matches('[data-order-split-count]')){updateOrderSplitCount(target);return;}
+  if(target.name==='rental-order-split'){
+    const group=target.closest('.order-rental-split');
+    for(const option of group?.querySelectorAll('.qc-segment-option')||[])option.classList.toggle('is-selected',option.contains(target));
+    if(accountModal?.kind==='rental-order')accountModal.splitCount=qingchangDomain.normalizeSplitCount(target.value);
+    return;
+  }
+  if(target.name==='order-create-split'){
+    const group=target.closest('.order-create-split');
+    for(const option of group?.querySelectorAll('.qc-segment-option')||[])option.classList.toggle('is-selected',option.contains(target));
+    if(accountModal?.kind==='new-order')accountModal.orderSplitCount=target.value;
+    updateOrderCreateCommissionPreview();
+    return;
+  }
+  if(target.name==='quick-default-split'){
+    const group=target.closest('.settings-split-segment');
+    for(const option of group?.querySelectorAll('.qc-segment-option')||[])option.classList.toggle('is-selected',option.contains(target));
+    return;
+  }
   if(target.dataset.rentalSettlementShot){
    await saveRentalSettlementShot(target);
    return;
@@ -5487,7 +7272,7 @@ appRoot.addEventListener('change',async(event)=>{
   if(target.matches('[data-quick-lease]')){
     if(accountModal?.kind==='quick-entry'&&accountModal.draft){
       const selectedLeaseId=target.value||'';
-      const current=quickEntryFromForm(accountModal.draft);
+      let current=quickEntryFromForm(accountModal.draft);
       current.rentalLeaseId=selectedLeaseId;
       current.segments=(current.segments||[]).map(segment=>({
         ...segment,
@@ -5497,9 +7282,16 @@ appRoot.addEventListener('change',async(event)=>{
           return lease?{rentalPlatform:lease.platform||'',rentalRegion:lease.region||'',rentalLoginAccount:lease.loginAccount||'',rentalRemark:lease.remark||'',accountLabel:segment.accountLabel||QingchangRentalModel.displayName(lease)}:{};
         })():{})
       }));
+      const selectedLease=selectedLeaseId?rentalLeaseById(selectedLeaseId):null;
+      if(selectedLease&&accountModal.manualStartTouched!==true){
+        const applied=quickApplyLeaseDefaults(current,selectedLease,{includeStart:true,includeRatio:true});
+        current=applied.entry;
+        accountModal.carryoverStart=applied.carryoverStart;
+      }else if(!selectedLease){
+        accountModal.carryoverStart=false;
+      }
       accountModal.draft=current;
       accountModal.quickUi||={advanced:{}};
-      const selectedLease=selectedLeaseId?rentalLeaseById(selectedLeaseId):null;
       if(selectedLease?.settlementMode==='whole'&&!QingchangQuickPage.hasConsumptionData(current))accountModal.quickUi.wholeCostOpen=false;
       else delete accountModal.quickUi.wholeCostOpen;
       accountModal.quickDirty=true;
@@ -5511,29 +7303,45 @@ appRoot.addEventListener('change',async(event)=>{
     const segment=target.closest('.quick-fill-segment');
     for(const option of segment?.querySelectorAll('.qc-segment-option')||[])option.classList.toggle('is-selected',option.contains(target));
     if(accountModal?.kind==='quick-entry'&&accountModal.draft){
-      const current=quickEntryFromForm(accountModal.draft);
-      const nextMode=QingchangQuickLedger.modeForBilling('coin',target.value==='manual'?'manual':'screenshot');
-      current.billingOption='coin';
-      current.fillMethod=target.value==='manual'?'manual':'screenshot';
-      current.rentalMode=nextMode;
-      accountModal.draft=nextMode==='balance-manual'
-        ?QingchangQuickLedger.ensureBalanceManualSegment(current,state.settings,{now:safeNow()})
-        :current;
+      let current=quickEntryFromForm(accountModal.draft);
+      const fillMethod=target.value==='manual'?'manual':'screenshot';
+      if(current.rentalMode==='asset'){
+        current.fillMethod=fillMethod;
+        current.billingOption='asset';
+      }else{
+        const nextMode=QingchangQuickLedger.modeForBilling('coin',fillMethod);
+        current.billingOption='coin';
+        current.fillMethod=fillMethod;
+        current.rentalMode=nextMode;
+      }
+      accountModal.draft=quickEnsureNumericSegment(current);
       accountModal.quickDirty=true;
       refreshQuickEntryModal();
+    }
+    return;
+  }
+  if(target.name==='quick-split-count'){
+    const group=target.closest('.quick-split-segment');
+    for(const option of group?.querySelectorAll('.qc-segment-option')||[])option.classList.toggle('is-selected',option.contains(target));
+    if(accountModal?.kind==='quick-entry'&&accountModal.draft){
+      accountModal.draft=quickEntryFromForm(accountModal.draft);
+      accountModal.quickDirty=true;
+      updateQuickPreview();
     }
     return;
   }
   if(target.name==='quick-rental-mode'){
     if(accountModal?.kind==='quick-entry'){
       accountModal.quickDirty=true;
-      let current=quickEntryFromForm(accountModal.draft);
+      let current=quickEntryFromForm(accountModal.draft,accountModal.draft.rentalMode);
       current.rentalMode=target.value;
       current.billingOption=QingchangQuickLedger.billingOptionForMode(target.value);
       current.fillMethod=QingchangQuickLedger.fillMethodForMode(target.value);
+      current=QingchangQuickLedger.clearFeeOverride(current);
       accountModal.quickOverride=false;
-      if(target.value==='balance-manual'){
-        current=QingchangQuickLedger.ensureBalanceManualSegment(current,state.settings,{now:safeNow()});
+      document.querySelectorAll('#quick-actual-fee,#quick-balance-actual-fee').forEach(node=>{node.value='';});
+      if(['asset','balance-items','balance-manual'].includes(target.value)){
+        current=quickEnsureNumericSegment(current);
       }
       accountModal.draft=current;
       refreshQuickEntryModal();
@@ -5586,7 +7394,11 @@ appRoot.addEventListener('change',async(event)=>{
   }
   if(target.id==='m-rental-order-mode'){syncRentalOrderControls();return;}
   if(target.id==='m-rental-order-basis'){syncRentalOrderControls();return;}
-  if(target.id==='m-rental-suit-mode'){syncRentalOrderControls();return;}
+  if(target.id==='m-rental-suit-mode'){
+   if(accountModal?.kind==='rental-edit')syncRentalDefaultPriceRows();
+   else syncRentalOrderControls();
+   return;
+  }
   if(target.id==='swap-suit-mode'){syncSwapHeadItems(target.value);return;}
   if(target.id==='m-rental-order-existing'){
    syncRentalOrderControls();
@@ -5681,7 +7493,8 @@ appRoot.addEventListener('input',(event)=>{
   const t=event.target;
   clearFormFieldError(t);
   paintCoinInputHelp(t);
-  if(t.id==='m-order-income'||t.id==='m-order-commission')updateOrderCreateCommissionPreview();
+  if(t.matches('[data-nvidia-vibrance-range]')){paintNvidiaVibranceDraft(t.value);return;}
+  if(t.id==='m-order-income'||t.id==='m-order-commission'||t.name==='order-create-split')updateOrderCreateCommissionPreview();
   if(t.dataset.allocationLease){updateAllocationTotal();return;}
   if(accountModal?.kind==='rental-settlement'&&t.closest?.('.rental-settlement-editor')){
    try{
@@ -5691,7 +7504,20 @@ appRoot.addEventListener('input',(event)=>{
    }catch(_){}
    return;
   }
-  if(t.dataset.quickField||t.closest?.('[data-quick-segment]')||t.closest?.('[data-quick-balance-segment]')){if(accountModal?.kind==='quick-entry'){accountModal.quickDirty=true;if(t.id==='quick-actual-fee'&&accountModal.quickOverride===true&&!String(t.value).trim())accountModal.quickOverride=false;}updateQuickPreview();return;}
+  if(t.dataset.quickField||t.closest?.('[data-quick-segment]')||t.closest?.('[data-quick-balance-segment]')){
+    if(accountModal?.kind==='quick-entry'){
+      accountModal.quickDirty=true;
+      if(t.matches?.('[data-quick-amount-input="startCash"],[data-quick-amount-input="endCash"],[data-quick-amount-input="startAsset"],[data-quick-amount-input="endAsset"],[data-quick-seg-start],[data-quick-seg-end],[data-quick-seg-start-cash],[data-quick-seg-end-cash]')){
+        accountModal.draft=QingchangQuickLedger.clearFeeOverride(accountModal.draft);
+        accountModal.quickOverride=false;
+        document.querySelectorAll('#quick-actual-fee,#quick-balance-actual-fee').forEach(node=>{node.value='';});
+      }
+      if(t.matches('[data-quick-seg-start],[data-quick-seg-start-cash]'))accountModal.manualStartTouched=true;
+      if(t.id==='quick-actual-fee'&&accountModal.quickOverride===true&&!String(t.value).trim())accountModal.quickOverride=false;
+    }
+    updateQuickPreview();
+    return;
+  }
   if(t.id==='quick-note'){if(accountModal?.kind==='quick-entry')accountModal.quickDirty=true;return;}
   if(updateOrderInput(t))return;
   if(t.dataset.search==='tools'){currentToolsView().search=t.value;if(!event.isComposing)render();return;}
@@ -5955,26 +7781,6 @@ function fillSystemInfo() {
   api.systemInfo().then(info=>{$('[data-hw="cpu"]')?.replaceChildren(document.createTextNode(`${info.cpuCores} 核`));$('[data-hw="memory"]')?.replaceChildren(document.createTextNode(`${info.memoryGb} GB`));}).catch(()=>{});
   if(state.settings.setup.mode==='obs'&&obsReady)refreshObsScenes().catch(error=>toast('OBS 场景未读取：'+error.message,true));
 }
-async function prepareNvidiaProfile() {
-  if (optimizationApplying) return;
-  const accepted=await confirmSystemChange('生成并备份 NVIDIA 配置', [
-    '轻场会在当前数据目录生成 NVIDIA Profile Inspector 配置，并保留原配置备份。',
-    '生成后还需要你手动导入并在游戏中核对；不会自动修改游戏文件。',
-    'NVIDIA 驱动或软件更新可能使配置失效，可按备份恢复。'
-  ], '生成配置');
-  if(!accepted)return;
-  const config = state.settings.optimization ||= {};
-  const options = { preset: config.nvidiaPreset || (state.role === '主播' ? 'clarity' : 'performance'), model: config.nvidiaModel || (state.role === '主播' ? 'K' : 'C'), executable: config.nvidiaGame || optimizationInfo?.gamePath || '' };
-  optimizationApplying = true; render();
-  try {
-    const result = await api.prepareNvidia(options);
-    config.nvidiaPending = { file: result.file, preset: options.preset, model: options.model, createdAt: Date.now() };
-    if (result.backup) config.nvidiaBackup = result.backup;
-    await saveNow();
-    toast('NVIDIA 配置已生成并备份；检查选择后点击“导入已生成配置”');
-  } catch (error) { toast(`NVIDIA 配置未能准备完成：${error.message}`, true); }
-  finally { optimizationApplying = false; if (page === 'optimize') render(); }
-}
 async function applyGpuNameOverride() {
   if (optimizationApplying) return;
   const accepted=await confirmSystemChange('改写显卡显示名称', [
@@ -5988,6 +7794,7 @@ async function applyGpuNameOverride() {
     const backup = await api.gpuSpoofSnapshot();
     const config = state.settings.optimization ||= {};
     config.gpuSpoofBackup = backup;
+    config.gpuSpoofBackupAt = Date.now();
     await saveNow();
     await api.applyGpuSpoof(backup);
     config.gpuSpoofApplied = true;
@@ -5996,24 +7803,26 @@ async function applyGpuNameOverride() {
   } catch (error) { toast(`显卡名称未能完整改写：${error.message}`, true); }
   finally { optimizationApplying = false; optimizationInfo = null; if (page === 'optimize') render(); }
 }
-async function restoreGpuNameOverride() {
-  if (optimizationApplying) return;
+async function restoreGpuNameOverride({deferRender=false,quiet=false}={}) {
+  if (optimizationApplying) return false;
   const config = state.settings.optimization || {};
-  if (!config.gpuSpoofBackup) return toast('没有可恢复的显卡名称备份', true);
+  if (!config.gpuSpoofBackup){if(!quiet)toast('没有可恢复的显卡名称备份', true);return false;}
   const accepted=await confirmSystemChange('恢复原始显卡名称', [
     '将把之前保存的显卡注册表值写回本机。',
     '需要重启电脑后检查实际显示名称。'
   ], '恢复并重启后检查');
-  if(!accepted)return;
-  optimizationApplying = true; render();
+  if(!accepted)return false;
+  optimizationApplying = true;if(!deferRender)render();
   try {
     await api.restoreGpuSpoof(config.gpuSpoofBackup);
     delete config.gpuSpoofBackup;
+    delete config.gpuSpoofBackupAt;
     delete config.gpuSpoofApplied;
     await saveNow();
-    toast('已恢复原始显卡名称；重启电脑后检查');
-  } catch (error) { toast(`恢复显卡名称失败：${error.message}`, true); }
-  finally { optimizationApplying = false; optimizationInfo = null; if (page === 'optimize') render(); }
+    if(!quiet)toast('已恢复原始显卡名称；重启电脑后检查');
+    return true;
+  } catch (error) { if(!quiet)toast(`恢复显卡名称失败：${error.message}`, true); return false; }
+  finally { optimizationApplying = false; optimizationInfo = null; if (!deferRender&&page === 'optimize') render(); }
 }
 async function loadOptimizationInfo() {
   if (optimizationLoading) return;
@@ -6038,8 +7847,8 @@ async function updateMemoryConfig(change) {
   catch(error){maintenanceError=error.message;toast(error.message,true);}
   finally{maintenanceBusy=false;render();}
 }
-async function maintenanceAction(action,id) {
-  if(maintenanceBusy)return;
+async function maintenanceAction(action,id,{deferRender=false,quiet=false}={}) {
+  if(maintenanceBusy)return false;
   const disclosures={
     'start-background':['启用后台资源让位',['将降低所选已运行后台进程的调度优先级，支持时开启 Windows 效率模式。','程序切到前台后会恢复原设置；新开的进程需要重新启用。','不会结束进程或删除数据。']],
     'clean-memory':['清理后台程序工作集',['将请求 Windows 释放所选后台进程的工作集内存。','可能使程序短暂变慢或重新从磁盘读取数据；不会删除文件。','系统关键进程和当前前台程序不会被选中。']],
@@ -6048,22 +7857,24 @@ async function maintenanceAction(action,id) {
   };
   if(disclosures[action]){
     const [title,points,label]=disclosures[action];
-    if(!await confirmSystemChange(title,points,label||'继续'))return;
+    if(!await confirmSystemChange(title,points,label||'继续'))return false;
   }
-  maintenanceBusy=true;maintenanceError='';render();
+  maintenanceBusy=true;maintenanceError='';if(!deferRender)render();
+  let completed=false;
   try {
-    if(action==='start-background'){maintenanceStatus=await api.startBackgroundResources();toast('后台资源让位已启用');}
-    if(action==='stop-background'){maintenanceStatus=await api.stopBackgroundResources();toast(maintenanceStatus.resource.count?'仍有进程等待恢复，请查看提示':'后台程序已恢复',maintenanceStatus.resource.count>0);}
+    if(action==='start-background'){maintenanceStatus=await api.startBackgroundResources();if(!quiet)toast('后台资源让位已启用');completed=true;}
+    if(action==='stop-background'){maintenanceStatus=await api.stopBackgroundResources();if(!quiet)toast(maintenanceStatus.resource.count?'仍有进程等待恢复，请查看提示':'后台程序已恢复',maintenanceStatus.resource.count>0);completed=true;}
     if(action==='select-maintenance-game'){const file=await api.selectNvidiaGame();if(!file)return;const cfg=state.settings.optimization ||= {};cfg.nvidiaGame=file;delete cfg.nvidiaPending;await saveNow();maintenanceCache=null;}
     const executable=state.settings.optimization?.nvidiaGame||optimizationInfo?.gamePath||'';
-    if(action==='clean-memory'){const result=await api.cleanOptimizationMemory();toast(`工作集减少 ${result.releasedMb} MB；${result.rows.length} 个进程参与`,result.rows.some(x=>!x.ok)||!result.rows.length);}
-    if(['select-maintenance-game','inspect-cache'].includes(action))maintenanceCache=await api.inspectOptimizationCache(executable);
-    if(action==='backup-cache'){await api.backupOptimizationCache(executable);maintenanceCache=await api.inspectOptimizationCache(executable);toast('PSO 缓存已备份，下次进入游戏会重新生成');}
-    if(action==='restore-cache'){await api.restoreOptimizationCache(id);maintenanceCache=await api.inspectOptimizationCache(executable);toast('原 PSO 缓存已恢复');}
-  } catch(error){maintenanceError=error.message;toast(error.message,true);}
-  finally {try{maintenanceStatus=await api.optimizationToolsStatus();}catch(error){maintenanceError=error.message;}maintenanceBusy=false;if(page==='optimize')render();}
+    if(action==='clean-memory'){const result=await api.cleanOptimizationMemory();if(!quiet)toast(`工作集减少 ${result.releasedMb} MB；${result.rows.length} 个进程参与`,result.rows.some(x=>!x.ok)||!result.rows.length);completed=true;}
+    if(['select-maintenance-game','inspect-cache'].includes(action)){maintenanceCache=await api.inspectOptimizationCache(executable);completed=true;}
+    if(action==='backup-cache'){await api.backupOptimizationCache(executable);maintenanceCache=await api.inspectOptimizationCache(executable);if(!quiet)toast('着色器缓存已备份，下次进入游戏会重新生成');completed=true;}
+    if(action==='restore-cache'){await api.restoreOptimizationCache(id);maintenanceCache=await api.inspectOptimizationCache(executable);if(!quiet)toast('原着色器缓存已恢复');completed=true;}
+  } catch(error){maintenanceError=error.message;if(!quiet)toast(error.message,true);}
+  finally {try{maintenanceStatus=await api.optimizationToolsStatus();}catch(error){maintenanceError=error.message;}maintenanceBusy=false;if(!deferRender&&page==='optimize')render();}
+  return completed;
 }
-async function applyPerformancePower(confirmed = false) {
+async function applyPerformancePower(confirmed = false,{deferRender=false,quiet=false}={}) {
   if (!confirmed) {
     const accepted=await confirmSystemChange('启用 Windows 高性能电源计划', [
       '将切换当前 Windows 电源计划，并记录原方案以便恢复。',
@@ -6075,29 +7886,30 @@ async function applyPerformancePower(confirmed = false) {
   const previous = state.settings.optimization?.previousPowerGuid;
   try {
     const before = await api.optimizationInfo();
-    if (before.highPerformance) { optimizationInfo = before; render(); toast('当前已经是 Windows 高性能电源计划'); return true; }
-    state.settings.optimization = { ...(state.settings.optimization || {}), previousPowerGuid: previous || before.powerGuid };
+    if (before.highPerformance) { optimizationInfo = before; if(!deferRender)render(); if(!quiet)toast('当前已经是 Windows 高性能电源计划'); return true; }
+    state.settings.optimization = { ...(state.settings.optimization || {}), previousPowerGuid: previous || before.powerGuid, previousPowerGuidAt: previous ? state.settings.optimization?.previousPowerGuidAt : Date.now() };
     await saveNow();
     await api.applyPerformancePower();
     optimizationInfo = await api.optimizationInfo();
-    render(); toast('已启用高性能计划；原电源计划已记下，可随时恢复'); return true;
-  } catch (error) { optimizationInfo = null; optimizationError = ''; render(); toast(`未能启用高性能计划：${error.message}`, true); return false; }
+    if(!deferRender)render(); if(!quiet)toast('已启用高性能计划；原电源计划已记下，可随时恢复'); return true;
+  } catch (error) { optimizationInfo = null; optimizationError = ''; if(!deferRender)render(); if(!quiet)toast(`未能启用高性能计划：${error.message}`, true); return false; }
 }
-async function restorePerformancePower() {
+async function restorePerformancePower({deferRender=false,quiet=false}={}) {
   const previous = state.settings.optimization?.previousPowerGuid;
-  if (!previous) return toast('没有可恢复的原电源计划', true);
+  if (!previous){if(!quiet)toast('没有可恢复的原电源计划', true);return false;}
   const accepted=await confirmSystemChange('恢复原 Windows 电源计划', [
     '将把当前电源计划切换回轻场应用前记录的方案。',
     '如果其他软件在此期间切换过电源计划，请先确认当前状态再恢复。'
   ], '恢复原电源计划');
-  if(!accepted)return;
+  if(!accepted)return false;
   try {
     await api.restorePowerPlan(previous);
     delete state.settings.optimization.previousPowerGuid;
+    delete state.settings.optimization.previousPowerGuidAt;
     await saveNow();
     optimizationInfo = await api.optimizationInfo();
-    render(); toast('已恢复原电源计划');
-  } catch (error) { optimizationInfo = null; optimizationError = ''; render(); toast(`未能恢复原电源计划：${error.message}`, true); }
+    if(!deferRender)render(); if(!quiet)toast('已恢复原电源计划'); return true;
+  } catch (error) { optimizationInfo = null; optimizationError = ''; if(!deferRender)render(); if(!quiet)toast(`未能恢复原电源计划：${error.message}`, true); return false; }
 }
 const OPT_GROUPS = {
   gameMode: [['gameMode', 1]], capture: [['backgroundCapture', 0], ['appCapture', 0]],
@@ -6118,12 +7930,12 @@ const OPT_GROUP_LABELS = {
   shortNames: '关闭 8.3 短文件名创建',
   nvme: '修改 NVMe 存储驱动参数'
 };
-async function applyOptimizationTweak(group, { confirmed = false } = {}) {
+async function applyOptimizationTweak(group, { confirmed = false, deferRender = false, quiet = false } = {}) {
   const actions = OPT_GROUPS[group];
   if (!actions) return;
   if (!confirmed) {
     const accepted=await confirmSystemChange(OPT_GROUP_LABELS[group] || '修改 Windows 系统设置', [
-      '轻场会先保存当前注册表或系统值，再应用并回读校验。',
+      '轻场会先保留电脑当前的设置，再帮你调整；以后随时能从备份与还原里恢复。',
       '这项修改会影响本机 Windows 行为；部分项目需要管理员权限或重启后生效。',
       '可在同一位置按保存的原值恢复。'
     ], '应用并校验');
@@ -6132,17 +7944,20 @@ async function applyOptimizationTweak(group, { confirmed = false } = {}) {
   try {
     const config = state.settings.optimization ||= {};
     const backup = config.tweakBackup ||= {};
+    const backupAt = config.tweakBackupAt ||= {};
     const before = await api.optimizationInfo();
     for (const [id, value] of actions) {
       const current = before.tweaks[id];
       if (current.exists && current.value === value) continue;
-      if (!backup[id]) { backup[id] = current; await saveNow(); }
+      if (!backup[id]) { backup[id] = current; backupAt[id] = Date.now(); await saveNow(); }
       await api.setOptimization(id, value);
     }
     optimizationInfo = await api.optimizationInfo();
     const live=['mouse','keyboard'].includes(group)?await api.syncOptimizationInput(group):null;
-    render(); toast(live?live.detail:'设置已应用并回读校验；原值已加密保存',live?.liveApplied===false); return true;
-  } catch (error) { optimizationInfo = null; render(); toast(`应用失败：${error.message}`, true); return false; }
+    if(!deferRender)render();
+    if(!quiet)toast(live?live.detail:'设置已经生效；原来的状态已保存，随时可以恢复',live?.liveApplied===false);
+    return true;
+  } catch (error) { optimizationInfo = null; if(!deferRender)render(); if(!quiet)toast(`应用失败：${error.message}`, true); return false; }
 }
 async function applyRoleOptimization() {
   if (optimizationApplying) return;
@@ -6167,6 +7982,7 @@ async function restoreAllOptimization() {
   if (optimizationApplying) return;
   const accepted=await confirmSystemChange('恢复轻场修改的系统设置', [
     '将按加密保存的原值恢复注册表项和 Windows 电源计划。',
+    '不会自动恢复游戏着色器缓存、帧修复备份、NVIDIA 配置或显卡名称；这些需要逐项确认。',
     '部分项目需要重启或重新登录后完全生效。',
     '如果其他软件在此期间修改过同一项，请先确认当前值再恢复。'
   ], '恢复原设置');
@@ -6179,11 +7995,13 @@ async function restoreAllOptimization() {
     for (const [id, before] of entries) {
       await api.restoreOptimization(id, before);
       delete config.tweakBackup[id];
+      delete config.tweakBackupAt?.[id];
       await saveNow();
     }
     if (config.previousPowerGuid) {
       await api.restorePowerPlan(config.previousPowerGuid);
       delete config.previousPowerGuid;
+      delete config.previousPowerGuidAt;
       await saveNow();
     }
     for(const group of inputGroups){const result=await api.syncOptimizationInput(group,true);if(!result.liveApplied)toast(result.detail,true);}
@@ -6206,6 +8024,7 @@ async function restoreOptimizationTweak(group) {
       if (!backup[id]) continue;
       await api.restoreOptimization(id, backup[id]);
       delete backup[id];
+      delete state.settings.optimization?.tweakBackupAt?.[id];
       await saveNow();
     }
     const live=['mouse','keyboard'].includes(group)?await api.syncOptimizationInput(group,true):null;
@@ -6213,12 +8032,13 @@ async function restoreOptimizationTweak(group) {
   } catch (error) { optimizationInfo = null; render(); toast(`恢复失败：${error.message}`, true); }
 }
 function captureToolOrigin(){return QingchangToolTask.capture({page,role:state.role,phase:workflowPhase,orderId:page==='settlement'?activeOrder:state.selectedOrderId,step:settlementFocus?.step,recordId:orderRecordId,accountId:accountSelectedId,accountView,accountSearch,accountSort,scroll:scrollY});}
-function openWorkflowTool(key){
+function openWorkflowTool(key,{fromPrimaryNav=false}={}){
+ recordingPrimaryNav=!!fromPrimaryNav&&['recording','highlight-cut'].includes(key);
  rememberToolControls();if(!currentToolKey()&&page!=='highlights'||!toolOrigin||toolOrigin.role!==state.role)toolOrigin=captureToolOrigin();
  if(key==='tools'){page='tools';toolOrigin=null;delete state.settings.toolTask;persist();renderWithMotion('.q-content',{axis:'x',direction:1,distance:10});return;}
  const target=QingchangToolsPage.route(key);if(!target)return;state.settings.toolTask=toolOrigin;persist();
  if(['network','sound'].includes(key))diagnosticOrigin=toolOrigin.page==='streamer-home'?toolOrigin.phase:'tools';
- page=target.page;if(page==='setup')setupToolTab=target.tab;if(page==='optimize'){optimizationTab=target.tab;optimizationEntry=key;}
+ page=target.page;if(page==='recording')recordingSubpage=target.subpage==='highlight'?'highlight':'recordings';if(page==='setup')setupToolTab=target.tab;if(page==='optimize'){optimizationTab=target.tab;optimizationEntry=key;}
  renderWithMotion('.tool-workspace',{axis:'x',direction:1,distance:10});window.scrollTo(0,0);
  if(key==='repair')frameRepairPage.refresh();if(key==='sound')preflightPage.refresh();if(key==='comparison')performancePage.refresh();if(key==='maintenance')refreshMaintenance();
 }
@@ -6245,7 +8065,7 @@ async function confirmOutputHandoff(kind){const info=outputInfo(kind);if(!info.v
 async function workflowAction(act,target){
  if(act==='workflow-alert-open'){const session=QingchangWorkflowModel.currentSession(state);if(QingchangWorkflowProgress.recordAction(session,target.dataset.eventKey,target.dataset.tool))persist();return openWorkflowTool(target.dataset.tool);}
  if(act==='workflow-order-step')return showOrderStage(target.dataset.id,Number(target.dataset.step)||2);
- if(act==='workflow-tool')return openWorkflowTool(target.dataset.tool);
+ if(act==='workflow-tool')return openWorkflowTool(target.dataset.tool,{fromPrimaryNav:!!target.closest?.('.d-sidebar')});
  if(act==='workflow-swap-account')return openSwapAccount(target.dataset.id);
  if(act==='workflow-return-prepare'||act==='workflow-return-diagnostic')return returnFromTool();
  if(act==='workflow-confirm-program'){workflowPreparation.confirm('program');return;}
@@ -6451,7 +8271,7 @@ async function speedTest({signal,onProgress=()=>{},quiet=false,confirmed=false}=
 }
 async function boot() {
   let loaded;try{loaded=await api.load();}catch(error){toast(error.message||'无法读取本地数据库',true);}
-   state=loaded?.data||emptyData();state.recordings=QingchangRecordingModel.normalizeRecordingList(state.recordings);state.settings||={};state.settings.recording=QingchangRecordingModel.normalizeSettings(state.settings.recording);state.settings.streamReview=window.QingchangDouyinLiveModel.normalizeSettings(state.settings.streamReview);state.settings.shortcuts=QingchangShortcutModel.normalizeShortcuts(state.settings.shortcuts);state.settings.shortcutScopes=QingchangShortcutModel.normalizeScopes(state.settings.shortcutScopes);initializeSaving();initializeUpdaterSaveBarrier();if(loaded&&!loaded.error&&!loaded.data){state.demo=false;try{await saveNow();}catch(e){toast(e.message||'本机加密保存不可用',true);}}appInfo=await api.appInfo?.()||{};updaterStatus=await api.updaterStatus?.().catch(error=>{console.error('更新状态读取失败',error);return updaterStatus;})||updaterStatus;storageStatus=await api.storageStatus?.().catch(error=>{console.error('文件存储状态读取失败',error);return null;})||null;applyStorageAvailability(storageStatus);agreementStatus=await api.agreementStatus?.()||{};voiceprintConsent=await api.featureConsentStatus?.('voiceprint')||{granted:false};privacyNotices=await api.noticeStatus?.()||{screenshot:{at:''},microphone:{at:''}};closePreferenceMode=appInfo.closeBehavior==='tray'?'tray':'ask';api.onClosePreferenceChanged?.(value=>{closePreferenceMode=value.mode==='tray'?'tray':'ask';appInfo.closeBehavior=closePreferenceMode;if(typeof value.trayAvailable==='boolean')appInfo.trayAvailable=value.trayAvailable;if(page==='settings')render();});shortcutState=await api.shortcutStatus?.()||{};douyinCaptureStatus=await api.douyinCaptureStatus?.().catch(()=>douyinCaptureStatus)||douyinCaptureStatus;window.QingchangHighlights.migrate(state);const rentalMigrated=QingchangRentalModel.migrate(state);const quickMigrated=QingchangQuickLedger.migrate(state);const accountingMigrated=QingchangAccountingLedger.migrate(state);const loadoutsMigrated=QingchangLoadoutsModel.migrate(state);const activityMigrated=QingchangWorkflowProgress.migrate(state);const demoMigrated=migrateDemoLabels(state);if(!loaded?.error&&(QingchangAccountActivity.rollover(state)||rentalMigrated||quickMigrated||accountingMigrated||loadoutsMigrated||activityMigrated||demoMigrated))persist();if(loaded?.error)toast(`本地数据读取失败，已停止写入：${loaded.error}`,true);
+   state=loaded?.data||emptyData();state.recordings=QingchangRecordingModel.normalizeRecordingList(state.recordings);state.settings||={};state.settings.privacy={anonymousTelemetry:state.settings.privacy?.anonymousTelemetry!==false};state.settings.updates={channel:state.settings.updates?.channel==='beta'?'beta':'stable',betaAccessCode:String(state.settings.updates?.betaAccessCode||'').trim().slice(0,256)};state.settings.recording=QingchangRecordingModel.normalizeSettings(state.settings.recording);state.settings.streamReview=window.QingchangDouyinLiveModel.normalizeSettings(state.settings.streamReview);state.settings.shortcuts=QingchangShortcutModel.normalizeShortcuts(state.settings.shortcuts);state.settings.shortcutScopes=QingchangShortcutModel.normalizeScopes(state.settings.shortcutScopes);initializeSaving();initializeUpdaterSaveBarrier();if(loaded&&!loaded.error&&!loaded.data){state.demo=false;try{await saveNow();}catch(e){toast(e.message||'本机加密保存不可用',true);}}appInfo=await api.appInfo?.()||{};updaterStatus=await api.updaterStatus?.().catch(error=>{console.error('更新状态读取失败',error);return updaterStatus;})||updaterStatus;storageStatus=await api.storageStatus?.().catch(error=>{console.error('文件存储状态读取失败',error);return null;})||null;applyStorageAvailability(storageStatus);agreementStatus=await api.agreementStatus?.()||{};voiceprintConsent=await api.featureConsentStatus?.('voiceprint')||{granted:false};privacyNotices=await api.noticeStatus?.()||{screenshot:{at:''},microphone:{at:''}};closePreferenceMode=appInfo.closeBehavior==='tray'?'tray':'ask';api.onClosePreferenceChanged?.(value=>{closePreferenceMode=value.mode==='tray'?'tray':'ask';appInfo.closeBehavior=closePreferenceMode;if(typeof value.trayAvailable==='boolean')appInfo.trayAvailable=value.trayAvailable;if(page==='settings')render();});shortcutState=await api.shortcutStatus?.()||{};douyinCaptureStatus=await api.douyinCaptureStatus?.().catch(()=>douyinCaptureStatus)||douyinCaptureStatus;window.QingchangHighlights.migrate(state);const rentalMigrated=QingchangRentalModel.migrate(state);const quickMigrated=QingchangQuickLedger.migrate(state);const accountingMigrated=QingchangAccountingLedger.migrate(state);const loadoutsMigrated=QingchangLoadoutsModel.migrate(state);const activityMigrated=QingchangWorkflowProgress.migrate(state);const demoMigrated=migrateDemoLabels(state);if(!loaded?.error&&(QingchangAccountActivity.rollover(state)||rentalMigrated||quickMigrated||accountingMigrated||loadoutsMigrated||activityMigrated||demoMigrated))persist();if(loaded?.error)toast(`本地数据读取失败，已停止写入：${loaded.error}`,true);
   const shortcutMigrated=QingchangShortcutModel.migrateLegacySettings(state.settings).changed;
   if(shortcutMigrated&&!loaded?.error)persist();
   if(!loaded?.error&&appInfo.runtimeId&&state.settings.workflowOwnerId!==appInfo.runtimeId){Object.assign(state.settings,{workflowOwnerId:appInfo.runtimeId,workflowOwnedMonitor:false,workflowOwnedPicture:false});persist();}
@@ -6465,6 +8285,8 @@ async function boot() {
   frameRepairPage=QingchangFrameRepairPage.create({api,toast,repaint:()=>{if(page==='repair')render();},getContext:()=>({role:state.role==='主播'?'主播':'陪玩',liveSource:state.role==='主播'?((state.settings.monitor?.liveSource||state.settings.setup.mode)==='obs'?'obs':'douyin'):'none'})});
    toolOrigin=state.settings.toolTask||null;page=loaded?.error?'settings':state.stream.active?'streamer-home':'welcome';recoveredSession=!!state.stream.active;workflowPhase=state.stream.active?'live':'prepare';activeOrder=state.selectedOrderId||state.orders.find(o=>o.status!=='已完成')?.id||state.orders[0]?.id||'';lastTimer=Date.now();render();api.onUpdaterStatus?.(applyUpdaterStatus);applyUpdaterStatus(updaterStatus);
   api.onRecordingUpdate?.(value=>applyRecordingStatus(value));
+  api.onHighlightCutUpdate?.(value=>applyHighlightCutStatus(value));
+  api.highlightCutStatus?.().then(value=>applyHighlightCutStatus(value)).catch(()=>{});
   api.onShortcutHealth?.(value=>{
     shortcutHealth=value&&typeof value==='object'?value:{state:'unknown',message:'',at:0};
     if(page==='settings')render();
@@ -6514,6 +8336,11 @@ async function boot() {
     if(key==='quickCashEnd')quickCaptureCash('end',null,{shortcut:true,requestId,source});
   });
   api.onOptimizationToolsStatus?.(value=>{maintenanceStatus=value;if(page==='optimize'&&optimizationTab==='maintenance'&&!maintenanceBusy)render();});
+  api.onGameSessionUpdate?.(value=>applyGameSessionStatus(value));
+  api.onNvidiaVibranceUpdate?.(value=>applyNvidiaVibranceStatus(value));
+  api.onNvidiaDlssProgress?.(value=>paintNvidiaDlssProgress(value));
+  api.gameSessionStatus?.().then(value=>applyGameSessionStatus(value)).catch(error=>{gameSessionStatus={...gameSessionStatus,lastError:error.message};if(page==='optimize')render();});
+  api.nvidiaVibranceStatus?.().then(value=>applyNvidiaVibranceStatus(value)).catch(error=>{nvidiaVibranceStatus={...nvidiaVibranceStatus,supported:false,reason:`画面色彩增强暂时不可用：${error.message}`};if(page==='optimize'&&optimizationTab==='nvidia')render();});
   api.monitorStatus().then(value=>{monitorStatus=value;paintWorkflowLiveStatus(value);}).catch(()=>{});
   api.onMonitorUpdate?.(value=>{
     captureWorkflowEvents(value);monitorStatus=value;
@@ -6527,6 +8354,13 @@ async function boot() {
   let lastMonitorPaint=0;setInterval(()=>{
     if(!window.QingchangBackgroundRuntime.shouldRunUiPolling({backgroundMode:appBackgroundMode,visibilityState:document.visibilityState}))return;
     if(state&&currentToolKey()==='monitor'&&Date.now()-lastMonitorPaint>2000){lastMonitorPaint=Date.now();paintMonitorReadings(monitorStatus);}
+    if(nvidiaVibranceStatus.activeReason==='preview'&&nvidiaVibranceStatus.previewEndsAt){
+      const seconds=vibranceRemainingSeconds();
+      const label=$('[data-vibrance-status-label]');
+      if(label)label.textContent=vibranceStatusLabel();
+      const previewButton=$('[data-act="nvidia-vibrance-preview"]');
+      if(previewButton&&previewButton.dataset)previewButton.textContent=seconds>0?`立即恢复原色 · ${seconds} 秒`:'立即恢复原色';
+    }
     if(state?.stream?.active&&Date.now()-lastTimer>900){lastTimer=Date.now();const text=duration(Date.now()-new Date(state.stream.startedAt).getTime());for(const clock of $$('[data-live-clock],[data-runtime-clock="stream"]'))clock.textContent=text;}
     if(['starting','recording','saving'].includes(recordingStatus?.phase||'')){const text=recordingStatus.startedAt?QingchangRecordingModel.formatDuration(Date.now()-recordingStatus.startedAt):'00:00:00';for(const clock of $$('[data-recording-clock],[data-runtime-clock="recording"]'))clock.textContent=text;}
   },500);

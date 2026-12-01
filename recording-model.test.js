@@ -10,6 +10,9 @@ test('recording quality presets expose six choices and default to 1080p30', () =
   assert.equal(M.normalizeSettings({ microphone: true }).microphone, true);
   assert.equal(M.normalizeSettings({ autoWithStream: true }).autoWithStream, true);
   assert.equal(M.normalizeSettings({}).autoWithStream, false);
+  assert.equal(M.normalizeSettings({}).captureScope, 'window');
+  assert.equal(M.normalizeSettings({ captureScope:'monitor' }).captureScope, 'monitor');
+  assert.equal(M.normalizeSettings({ captureScope:'desktop' }).captureScope, 'window');
   assert.equal(M.normalizeSettings({ autoAdjustedFrom:'1080p60' }).autoAdjustedFrom,'1080p60');
   assert.equal(M.nextQuality('1440p60'),'1440p30');
   assert.equal(M.nextQuality('1440p30'),'1080p60');
@@ -36,7 +39,7 @@ test('file names are timestamped, removable, and safe for Chinese save folders',
 test('recording records normalize and sort newest first without losing actual media specs', () => {
   const list = M.normalizeRecordingList([
     { id: 'older', path: 'C:/录像/旧.mp4', createdAt: '2026-11-18T10:00:00.000Z', width: 1280, height: 720, fps: 30 },
-    { id: 'newer', path: 'C:/录像/新.mp4', createdAt: '2026-11-19T10:00:00.000Z', videoStartedAt: '2026-11-19T09:00:00.000Z', sessionId: 'stream-1', width: 2560, height: 1440, fps: 59.5, fileSize: 1024, hasAudio: true },
+    { id: 'newer', path: 'C:/录像/新.mp4', createdAt: '2026-11-19T10:00:00.000Z', videoStartedAt: '2026-11-19T09:00:00.000Z', sessionId: 'stream-1', width: 2560, height: 1440, fps: 59.5, captureScope:'monitor', fileSize: 1024, hasAudio: true },
     { id: 'bad' }
   ]);
   assert.deepEqual(list.map(item => item.id), ['newer', 'older']);
@@ -45,6 +48,8 @@ test('recording records normalize and sort newest first without losing actual me
   assert.equal(list[0].hasAudio, true);
   assert.equal(list[0].videoStartedAt, '2026-11-19T09:00:00.000Z');
   assert.equal(list[0].sessionId, 'stream-1');
+  assert.equal(list[0].captureScope, 'monitor');
+  assert.equal(list[1].captureScope, 'window');
 });
 
 test('status labels distinguish a failed recording from an idle recorder', () => {

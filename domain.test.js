@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { parseCoins, parseOcrCoins, parseAmount, formatAmount, amountPreview, amountHelpText, coinsValue, legacyCoinsValue, coinsStandardText, segmentCost, netIncome } = require('./domain');
+const { parseCoins, parseOcrCoins, parseAmount, formatAmount, amountPreview, amountHelpText, coinsValue, legacyCoinsValue, coinsStandardText, segmentCost, netIncome, normalizeSplitCount, commissionBreakdown } = require('./domain');
 
 test('parseAmount accepts plain and grouped amounts with shared units', () => {
   const cases = {
@@ -128,3 +128,32 @@ test('charges each category independently and subtracts costs from order income'
 });
 
  test('wan-unit ratio entry preserves legacy rates and computes user supplied pricing',()=>{const D=require('./domain');assert.equal(D.ratioFromWan('45'),450000);assert.equal(D.ratioFromWan('45.5'),455000);assert.equal(D.ratioToWan(450000),45);assert.equal(D.ratioToWan(''), '');assert.throws(()=>D.ratioFromWan(''));assert.throws(()=>D.ratioFromWan('abc'));assert.throws(()=>D.ratioFromWan(0));assert.equal(D.segmentCost({startBalance:'116M',endBalance:'107M',coinPerYuan:D.ratioFromWan(45)}).coinCost,20);});
+
+test('split income keeps the whole commission before calculating each person take-home', () => {
+  assert.equal(normalizeSplitCount(1), 1);
+  assert.equal(normalizeSplitCount(2), 2);
+  assert.equal(normalizeSplitCount('2'), 2);
+  assert.equal(normalizeSplitCount(null), 1);
+  assert.equal(normalizeSplitCount(0), 1);
+  assert.equal(normalizeSplitCount(3), 1);
+
+  assert.deepEqual(commissionBreakdown(100, 10, 20, 0, 2), {
+    commissionRate: 10,
+    commissionAmount: 10,
+    afterCommission: 90,
+    takeHome: 45,
+    splitCount: 2,
+    rentalCost: 20,
+    otherExpenses: 0,
+    net: 25
+  });
+  assert.equal(commissionBreakdown(300, 10, 0, 0, 1).takeHome, 270);
+});
+
+test('legacy income without split data keeps its original decimal precision', () => {
+  const result = commissionBreakdown(100.123, 0, 0.003, 0, undefined);
+  assert.equal(result.afterCommission, 100.123);
+  assert.equal(result.takeHome, 100.123);
+  assert.equal(result.net, 100.12);
+  assert.equal(netIncome({ income: '100.123', expenses: 0, billingMode: 'none' }), 100.123);
+});

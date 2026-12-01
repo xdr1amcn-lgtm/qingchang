@@ -71,7 +71,7 @@ test('four billing choices keep numeric entry method separate and leave old defa
   assert.match(html, />实付<\/b>/);
   assert.match(html, /name="quick-fill-method" value="screenshot"/);
   assert.match(html, /name="quick-fill-method" value="manual"/);
-  assert.match(html, /data-quick-fill-method-wrap/);
+  assert.match(html, /quick-rental-fill-toggle/);
 });
 
 test('quick editor exposes active lease management records and keeps their attribution', () => {
@@ -93,7 +93,7 @@ test('quick editor exposes active lease management records and keeps their attri
     segments: [segment]
   };
   const html = page.entryModal({ quickEntries: [entry], rentalLeases: leases, settings: { quick: {} } }, entry);
-  assert.match(html, /<option value="lease-a"\s+selected>A 号 · QQ区 \/ 华东 · 还号统一结<\/option>/);
+  assert.match(html, /<option value="lease-a"\s+selected>A 号 · QQ区 · 华东 · 还号统一结<\/option>/);
   assert.match(html, /已关联 A 号/);
 
   const state = {

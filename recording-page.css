@@ -37,6 +37,10 @@
 .recording-shortcut-note{display:flex;align-items:center;gap:6px;color:#7b8da6;font-size:11px;line-height:1.5}
 .recording-shortcut-note kbd,.recording-shortcut-control kbd{display:inline-flex;align-items:center;min-height:22px;border:1px solid #dce4ef;border-radius:5px;background:#f8fafc;padding:0 6px;color:#526781;font:11px/1.3 ui-monospace,Consolas,"Courier New",monospace;white-space:nowrap}
 .recording-inline-notice{padding:10px 12px;border:1px solid #dce8fc;border-radius:8px;background:#f7faff;color:#526781;font-size:12px;line-height:1.65;margin:-4px 0 14px}
+.recording-highlight-handoff{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:16px;margin:0 0 14px;padding:10px 13px;border:1px solid #e5e9f0;border-radius:9px;background:#fbfcff}
+.recording-highlight-handoff b{display:block;color:#354d6d;font-size:12px;line-height:1.55;font-weight:600}
+.recording-highlight-handoff p{margin:2px 0 0;color:#718096;font-size:11px;line-height:1.6}
+.recording-highlight-handoff .btn{flex:none}
 .recording-warning,.recording-confirm-audio{display:flex;justify-content:space-between;gap:18px;align-items:flex-start;border-radius:9px;padding:12px 14px;margin:0 0 14px;font-size:12px;line-height:1.65}
 .recording-warning{background:#fff8ec;border:1px solid #f0dfbf;color:#765526}.recording-warning b{flex:none}.recording-warning span{margin-left:6px}
 .recording-confirm-audio{background:#f6f9ff;border:1px solid #dce8fc;color:#3c587c}.recording-confirm-audio b{display:block;margin-bottom:2px}.recording-confirm-audio p{margin:0;color:#5b708c}.recording-confirm-actions{display:flex;gap:8px;flex:none}
@@ -59,6 +63,14 @@
 .recording-choice input:checked+span{border-color:#b7caf3;background:#fff;color:#245ceb;font-weight:600;box-shadow:0 1px 3px #20314b0f}
 .recording-choice input:focus-visible+span{outline:3px solid #245ce82a;outline-offset:2px;border-color:#8dafef}
 .recording-choice input:disabled+span{opacity:.48;cursor:not-allowed}
+.recording-scope-row{align-items:start;padding-top:11px}
+.recording-scope-group{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));max-width:520px;width:100%}
+.recording-scope-choice>span{display:grid;justify-items:start;gap:2px;min-width:0;height:auto;min-height:48px;padding:7px 11px;text-align:left;white-space:normal}
+.recording-scope-choice b{font-size:12px;line-height:1.45;font-weight:600;white-space:nowrap}
+.recording-scope-choice small{color:#8492a4;font-size:11px;line-height:1.45}
+.recording-scope-choice input:checked+span small{color:#5270a5}
+.recording-scope-warning{display:flex;align-items:flex-start;gap:10px;margin:0 0 4px;padding:10px 12px;border:1px solid #efdfbf;border-radius:9px;background:#fff9ee;color:#72521d;font-size:12px;line-height:1.65}
+.recording-scope-warning b{flex:none;color:#8a5f18;font-weight:600}
 .recording-switch-row{align-items:center}
 .recording-switch{margin-left:auto;white-space:nowrap}
 .recording-switch .settings-switch-text{min-width:36px;color:#64748b;font-size:11px}
@@ -167,6 +179,8 @@
  .recording-setting-row{grid-template-columns:minmax(0,1fr);gap:7px}
  .recording-folder-control{max-width:none}
  .recording-path{text-align:left}
+ .recording-highlight-handoff{grid-template-columns:minmax(0,1fr);gap:9px}
+ .recording-highlight-handoff .btn{justify-self:start}
  .recording-switch{margin-left:0}
  .recording-shortcut-control{justify-content:flex-start}
  .recording-confirm-audio{display:block}
@@ -174,6 +188,9 @@
  .recording-settings-summary-main{align-items:flex-start;flex-direction:column;gap:2px}
  .recording-settings-summary-main small{white-space:normal}
  .recording-quality-grid{grid-template-columns:1fr}
+ .recording-scope-group{grid-template-columns:1fr;max-width:none}
+ .recording-scope-warning{display:block}
+ .recording-scope-warning span{display:block;margin-top:2px}
 }
 @media(max-width:620px){
  .recording-console{padding:16px}

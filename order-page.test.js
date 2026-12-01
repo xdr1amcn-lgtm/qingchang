@@ -13,7 +13,13 @@ test('order checkpoint screenshots use the in-app viewer instead of a new window
 });
 
 function loadOrderPage() {
-  const context = vm.createContext({ window: {}, console });
+  const context = vm.createContext({
+    window: {
+      QingchangOrderFlow: require('./order-flow'),
+      QingchangWorkflowProgress: require('./workflow-progress')
+    },
+    console
+  });
   for (const file of ['domain.js', 'order-page.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, file), 'utf8'), context);
   }
@@ -27,6 +33,30 @@ test('order balance hints reuse the shared amount parser without blocking', () =
   assert.match(suspicious.text, /是不是想写 1\.2万（12,000）/);
   assert.equal(page.amountInputState('12000').tone, '');
   assert.doesNotMatch(page.amountInputState('12000').text, /是不是想写/);
+});
+
+test('order review exposes split ownership and previews the owner take-home', () => {
+  const page = loadOrderPage();
+  const data = {
+    id: 'split-order',
+    name: '双护航订单',
+    status: '待结算',
+    billingMode: 'none',
+    income: 100,
+    commissionRate: 10,
+    splitCount: 2,
+    expenses: 0,
+    segments: []
+  };
+  const money = value => `¥${Number(value).toFixed(2)}`;
+  assert.equal(page.takeHomePreview(data, money), '抽后 ¥90.00 ÷ 2人 = 本人到手 ¥45.00');
+  const field = page.splitCountField(data, money);
+  assert.match(field, /role="radiogroup" aria-label="收入归属"/);
+  assert.match(field, /value="2"[^>]*checked/);
+  assert.match(field, /抽后 ¥90\.00 ÷ 2人 = 本人到手 ¥45\.00/);
+  const summary = page.summary(data, money);
+  assert.match(summary, /收入归属 · 2人平分/);
+  assert.match(summary, /抽后 ¥90\.00 ÷ 2人 = 本人到手 ¥45\.00/);
 });
 
 test('order balance input rejects fractional coins while saved legacy values stay readable', () => {

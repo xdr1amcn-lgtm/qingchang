@@ -1,9 +1,11 @@
 param(
-  [ValidateSet('windows','all-windows','focus','wcap-state','wcap-start','wcap-stop','wcap-quit','recycle')]
+  [ValidateSet('windows','all-windows','focus','monitor-at-cursor','wcap-state','wcap-start','wcap-stop','wcap-quit','recycle')]
   [string]$Action='windows',
   [long]$Handle=0,
   [int]$ProcessId=0,
-  [string]$Path=''
+  [string]$Path='',
+  [ValidateSet('window','monitor')]
+  [string]$Mode='window'
 )
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[System.Text.Encoding]::UTF8
@@ -30,6 +32,8 @@ public static class QingchangRecordingWin {
  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT point);
  [DllImport("user32.dll", EntryPoint="GetWindowLongW")] public static extern int GetWindowLong(IntPtr hWnd, int index);
  [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr hWnd, uint flags);
+ [DllImport("user32.dll")] public static extern IntPtr MonitorFromPoint(POINT point, uint flags);
+ [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT point);
  [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFO info);
  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hWnd, int attribute, out int value, int size);
  [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam);
@@ -96,6 +100,29 @@ if ($Action -eq 'focus') {
   exit 0
 }
 
+if ($Action -eq 'monitor-at-cursor') {
+  $point=New-Object QingchangRecordingWin+POINT
+  $cursorOk=[QingchangRecordingWin]::GetCursorPos([ref]$point)
+  $monitor=if($cursorOk){[QingchangRecordingWin]::MonitorFromPoint($point,0)}else{[IntPtr]::Zero}
+  if ($monitor -eq [IntPtr]::Zero) {
+    $monitor=[QingchangRecordingWin]::MonitorFromPoint([QingchangRecordingWin+POINT]@{X=0;Y=0},2)
+  }
+  $info=New-Object QingchangRecordingWin+MONITORINFO
+  $info.cbSize=[Runtime.InteropServices.Marshal]::SizeOf($info)
+  $found=$monitor -ne [IntPtr]::Zero -and [QingchangRecordingWin]::GetMonitorInfo($monitor,[ref]$info)
+  [pscustomobject]@{
+    found=[bool]$found
+    cursorX=if($cursorOk){$point.X}else{0}
+    cursorY=if($cursorOk){$point.Y}else{0}
+    x=if($found){$info.rcMonitor.Left}else{0}
+    y=if($found){$info.rcMonitor.Top}else{0}
+    width=if($found){$info.rcMonitor.Right-$info.rcMonitor.Left}else{0}
+    height=if($found){$info.rcMonitor.Bottom-$info.rcMonitor.Top}else{0}
+    primary=if($found){($info.dwFlags -band 1) -ne 0}else{$false}
+  } | ConvertTo-Json -Compress
+  exit 0
+}
+
 if ($Action -eq 'recycle') {
   if (-not $Path -or -not [IO.File]::Exists($Path)) {
     throw '录像文件已不存在'
@@ -132,8 +159,8 @@ if ($Action -like 'wcap-*') {
     }
     return [IntPtr]::Zero
   }
-  function Send-WcapHotkey([IntPtr]$Wcap) {
-    return [QingchangRecordingWin]::PostMessageW($Wcap,0x0312,[IntPtr]1,[IntPtr]::Zero)
+  function Send-WcapHotkey([IntPtr]$Wcap,[int]$Hotkey=1) {
+    return [QingchangRecordingWin]::PostMessageW($Wcap,0x0312,[IntPtr]$Hotkey,[IntPtr]::Zero)
   }
   $wcap=Find-WcapWindow $ProcessId
   $found=$wcap -ne [IntPtr]::Zero
@@ -141,12 +168,16 @@ if ($Action -like 'wcap-*') {
   $sent=$null
   $closed=$null
   if ($Action -eq 'wcap-start' -and $found) {
-    $focus=Focus-Window ([IntPtr]$Handle)
-    if ($focus.focused -or $env:QINGCHANG_ALLOW_TEST_WINDOW -eq '1') {
-      $sent=Send-WcapHotkey $wcap
+    if ($Mode -eq 'monitor') {
+      $sent=Send-WcapHotkey $wcap 2
+    } else {
+      $focus=Focus-Window ([IntPtr]$Handle)
+      if ($focus.focused -or $env:QINGCHANG_ALLOW_TEST_WINDOW -eq '1') {
+        $sent=Send-WcapHotkey $wcap 1
+      }
     }
   } elseif ($Action -eq 'wcap-stop' -and $found) {
-    $sent=Send-WcapHotkey $wcap
+    $sent=Send-WcapHotkey $wcap 1
   } elseif ($Action -eq 'wcap-quit' -and $found) {
     [void][QingchangRecordingWin]::PostMessageW($wcap,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)
     [void][QingchangRecordingWin]::PostMessageW($wcap,0x0002,[IntPtr]::Zero,[IntPtr]::Zero)
@@ -157,6 +188,8 @@ if ($Action -like 'wcap-*') {
     found=$found
     handle=if($found){$wcap.ToInt64()}else{0}
     processId=$ProcessId
+    mode=$Mode
+    hotkey=if($Action -eq 'wcap-start' -and $Mode -eq 'monitor'){2}elseif($Action -eq 'wcap-start'){1}else{$null}
     focused=if($null -ne $focus){$focus.focused}else{$null}
     foreground=if($null -ne $focus){$focus.foreground}else{0}
     sent=$sent

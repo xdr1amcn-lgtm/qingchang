@@ -41,6 +41,27 @@ async function activePowerGuid() {
   return guid;
 }
 
+async function powerSupplyStatus() {
+  if (process.platform !== 'win32') {
+    return { batteryPresent: false, onAc: true, batteryStatus: null };
+  }
+  try {
+    const raw = await run('powershell.exe', [
+      '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+      "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $battery=@(Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue)|Select-Object -First 1; [ordered]@{batteryPresent=[bool]$battery;batteryStatus=if($battery){[int]$battery.BatteryStatus}else{$null}}|ConvertTo-Json -Compress"
+    ], 5000);
+    const parsed = JSON.parse(raw || '{}');
+    const batteryStatus = Number.isFinite(Number(parsed.batteryStatus)) ? Number(parsed.batteryStatus) : null;
+    return {
+      batteryPresent: parsed.batteryPresent === true,
+      onAc: parsed.batteryPresent !== true || ![1, 4, 5].includes(batteryStatus),
+      batteryStatus
+    };
+  } catch {
+    return { batteryPresent: false, onAc: true, batteryStatus: null };
+  }
+}
+
 async function gpuNames() {
   try {
     const output = await run('powershell.exe', [
@@ -256,4 +277,4 @@ async function restorePowerPlan(guid) {
   return { ok: true };
 }
 
-module.exports = { deltaGamePath, getOptimizationInfo, applyPerformancePower, restorePowerPlan, readTweak, setTweak, restoreTweak, syncInputGroup, performanceSample, createPerformanceSampler, powerGuid, HIGH_PERFORMANCE_GUID, GPU_NAME_TARGET, gpuSpoofSnapshot, applyGpuSpoof, restoreGpuSpoof };
+module.exports = { deltaGamePath, getOptimizationInfo, activePowerGuid, powerSupplyStatus, applyPerformancePower, restorePowerPlan, readTweak, setTweak, restoreTweak, syncInputGroup, performanceSample, createPerformanceSampler, powerGuid, HIGH_PERFORMANCE_GUID, GPU_NAME_TARGET, gpuSpoofSnapshot, applyGpuSpoof, restoreGpuSpoof };

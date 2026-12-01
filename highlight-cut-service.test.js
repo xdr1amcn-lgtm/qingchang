@@ -1,0 +1,381 @@
+const { nativeResource } = require('./test-support/native-resources');
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const os=require('node:os');
+const path=require('node:path');
+const {spawnSync}=require('node:child_process');
+const {EventEmitter}=require('node:events');
+const {PassThrough}=require('node:stream');
+const S=require('./highlight-cut-service');
+const M=require('./highlight-cut-model');
+globalThis.QingchangHighlightCutModel=M;
+const P=require('./highlight-cut-page');
+
+function segment(extra={}){
+ return M.normalizeSegment({
+  id:'clip-1',sourcePath:'D:\\素材\\a.mp4',sourceFileName:'a.mp4',sourceDurationSec:30,
+  width:1920,height:1080,fps:60,inSec:3,outSec:8,kind:'kill',selected:true,hasAudio:true,...extra
+ });
+}
+
+const FFMPEG_PATH=nativeResource('recording','ffmpeg','ffmpeg.exe');
+
+function runFfmpeg(args,{maxBuffer=32*1024*1024,timeout=120000}={}){
+ const result=spawnSync(FFMPEG_PATH,args,{encoding:'buffer',maxBuffer,timeout,windowsHide:true});
+ if(result.error)throw result.error;
+ if(result.status!==0)throw new Error(Buffer.from(result.stderr||'').toString('utf8')||`ffmpeg exited ${result.status}`);
+ return result.stdout||Buffer.alloc(0);
+}
+
+function createAvSyncFixture(directory){
+ const source=path.join(directory,'source.mp4');
+ const video=`color=c=black:s=640x360:r=30:d=8,drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:enable=between(t\\,3\\,3.033)+between(t\\,6\\,6.033)`;
+ const audio=`aevalsrc=if(between(t\\,2.5\\,2.65)+between(t\\,5.5\\,5.65)\\,0.9*sin(2*PI*1000*t)\\,0):s=48000:d=8`;
+ runFfmpeg([
+  '-hide_banner','-loglevel','error','-y',
+  '-f','lavfi','-i',video,
+  '-f','lavfi','-i',audio,
+  '-filter_complex','[1:a]adelay=500,apad=whole_dur=8[a]',
+  '-map','0:v:0','-map','[a]',
+  '-c:v','libopenh264','-b:v','2M','-g','30','-pix_fmt','yuv420p',
+  '-c:a','aac','-b:a','192k','-ar','48000','-ac','2',
+  '-movflags','+faststart','-t','8',source
+ ]);
+ return source;
+}
+
+function groupTimes(times,gapMs=100){
+ const groups=[];
+ for(const value of times){
+  const group=groups.at(-1);
+  if(!group||value-group.at(-1)>gapMs)groups.push([value]);
+  else group.push(value);
+ }
+ return groups.map(group=>group[0]);
+}
+
+function decodeAvEvents(file){
+ const video=runFfmpeg([
+  '-hide_banner','-loglevel','error','-i',file,'-map','0:v:0',
+  '-vf','format=gray','-f','rawvideo','-pix_fmt','gray','pipe:1'
+ ],{maxBuffer:64*1024*1024});
+ const frameBytes=640*360;
+ const brightFrames=[];
+ for(let offset=0,index=0;offset+frameBytes<=video.length;offset+=frameBytes,index+=1){
+  let total=0;
+  for(let cursor=offset;cursor<offset+frameBytes;cursor+=257)total+=video[cursor];
+  if(total/(frameBytes/257)>96)brightFrames.push(index/30*1000);
+ }
+ const pcm=runFfmpeg([
+  '-hide_banner','-loglevel','error','-i',file,'-map','0:a:0',
+  '-ac','1','-ar','48000','-f','s16le','pipe:1'
+ ],{maxBuffer:64*1024*1024});
+ const audible=[];
+ const window=48;
+ for(let offset=0;offset+window*2<=pcm.length;offset+=window*2){
+  let power=0;
+  for(let cursor=offset;cursor<offset+window*2;cursor+=2){const sample=pcm.readInt16LE(cursor)/32768;power+=sample*sample;}
+  const rms=Math.sqrt(power/window);
+  if(rms>=0.045)audible.push(offset/2/48000*1000);
+ }
+ return {flashMs:groupTimes(brightFrames),beepMs:groupTimes(audible)};
+}
+
+test('real FFmpeg slice, merged and 1.1x exports keep delayed audio within 40ms of the video',{timeout:180000},()=>{
+ assert.equal(fs.existsSync(FFMPEG_PATH),true,'bundled ffmpeg must exist');
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'qingchang-av-sync-'));
+ try{
+  const source=createAvSyncFixture(directory);
+  const first=segment({sourcePath:source,sourceFileName:'source.mp4',sourceDurationSec:8,width:640,height:360,fps:30,inSec:2.8,outSec:4,hasAudio:true,eventSec:3});
+  const second=segment({id:'clip-2',eventId:'event-2',sourcePath:source,sourceFileName:'source.mp4',sourceDurationSec:8,width:640,height:360,fps:30,inSec:5.8,outSec:7,hasAudio:true,eventSec:6});
+  const cases=[
+   {name:'slice',args:S.buildSliceArguments({segment:first,output:path.join(directory,'slice.mp4'),width:640,height:360,fps:30,encoder:S.ENCODER_FALLBACK}),events:1},
+   {name:'merge',args:S.buildMergeArguments({segments:[first,second],output:path.join(directory,'merge.mp4'),rate:1,width:640,height:360,fps:30,encoder:S.ENCODER_FALLBACK}),events:2},
+   {name:'merge-1.1x',args:S.buildMergeArguments({segments:[first,second],output:path.join(directory,'merge-1.1x.mp4'),rate:1.1,width:640,height:360,fps:30,encoder:S.ENCODER_FALLBACK}),events:2}
+  ];
+  for(const item of cases){
+   runFfmpeg(item.args);
+   const events=decodeAvEvents(item.args.at(-1));
+   assert.equal(events.flashMs.length,item.events,`${item.name} flash event count`);
+   assert.equal(events.beepMs.length,item.events,`${item.name} beep event count`);
+   const errors=events.flashMs.map((time,index)=>Math.abs(time-events.beepMs[index]));
+   const maximum=Math.max(...errors);
+   console.log(`${item.name} AV sync max error: ${maximum.toFixed(1)}ms`);
+   assert.ok(maximum<40,`${item.name} audio/video drift was ${maximum.toFixed(1)}ms`);
+  }
+ }finally{
+  fs.rmSync(directory,{recursive:true,force:true});
+ }
+});
+
+test('highlight OCR arguments use the calibrated thresholds and no angle correction',()=>{
+ const args=S.highlightOcrArguments('banner.png');
+ const value=key=>args[args.indexOf(key)+1];
+ assert.equal(value('--maxSideLen'),'1600');
+ assert.equal(value('--boxScoreThresh'),'0.45');
+ assert.equal(value('--boxThresh'),'0.3');
+ assert.equal(value('--unClipRatio'),'1.6');
+ assert.equal(value('--doAngle'),'0');
+ assert.equal(value('--mostAngle'),'0');
+});
+
+test('banner mosaics use the calibrated bottom crop at two frames per second',()=>{
+ const args=S.mosaicArguments('in.mp4','banner-%06d.png');
+ const filter=args[args.indexOf('-vf')+1];
+ assert.match(filter,/^fps=2,crop=iw\*0\.30:ih\*0\.12:iw\*0\.35:ih\*0\.68,scale=540:120/);
+ assert.match(filter,/tile=1x10$/);
+});
+
+test('highlight thumbnails capture a complete 320 by 180 frame instead of the banner strip',()=>{
+ const args=S.thumbnailArguments('in.mp4',12.34,'thumb.jpg');
+ const filter=args[args.indexOf('-vf')+1];
+ assert.match(filter,/scale=320:180:force_original_aspect_ratio=increase/);
+ assert.match(filter,/crop=320:180/);
+ assert.equal(args[args.indexOf('-c:v')+1],'mjpeg');
+ assert.equal(args.at(-1),'thumb.jpg');
+});
+
+test('merge arguments preserve the first source resolution and avoid unsupported x264 options',()=>{
+ const args=S.buildMergeArguments({segments:[segment(),segment({id:'clip-2',inSec:12,outSec:16})],output:'out.mp4',rate:1.1,width:2560,height:1440,fps:59.94});
+ const text=args.join(' ');
+ assert.match(text,/scale=2560:1440:force_original_aspect_ratio=increase/);
+ assert.match(text,/setpts=\(PTS-3\.000\/TB\)\/1\.1/);
+ assert.match(text,/asetpts=PTS-3\.000\/TB,aresample=48000:async=1:first_pts=0/);
+ assert.match(text,/atempo=1\.1/);
+ assert.match(text,/apad=whole_dur=4\.545,atrim=0:4\.545/);
+ assert.match(text,/fade=t=out/);
+ assert.match(text,/afade=t=out/);
+ assert.match(text,/-c:v h264_mf -b:v 12M -maxrate 16M -pix_fmt yuv420p/);
+ assert.match(text,/-c:a aac -b:a 192k -ar 48000 -ac 2/);
+ assert.doesNotMatch(text,/libx264|-crf|-preset/);
+});
+
+test('slice arguments use exact original bounds and fallback encoder settings',()=>{
+ const args=S.buildSliceArguments({segment:segment(),output:'one.mp4',width:1920,height:1080,fps:60,encoder:S.ENCODER_FALLBACK});
+ const text=args.join(' ');
+ assert.match(text,/trim=start=3\.000:end=8\.000/);
+ assert.match(text,/setpts=PTS-3\.000\/TB/);
+ assert.match(text,/asetpts=PTS-3\.000\/TB,aresample=48000:async=1:first_pts=0/);
+ assert.match(text,/-c:v libopenh264 -b:v 10M -pix_fmt yuv420p/);
+ assert.doesNotMatch(text,/libx264|-crf|-preset/);
+});
+
+test('h264_mf failure removes the partial file and retries once with libopenh264',async()=>{
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'qingchang-highlight-encoder-'));
+ const output=path.join(directory,'out.mp4');
+ const attempts=[];
+ try{
+  const result=await S.encodeWithFallback({
+   output,
+   onAttempt:encoder=>attempts.push(encoder),
+   remove:()=>{if(fs.existsSync(output))fs.rmSync(output,{force:true});},
+   run:async encoder=>{
+    if(encoder===S.ENCODER_PRIMARY){
+     fs.writeFileSync(output,'partial');
+     throw new Error('hardware unavailable');
+    }
+    fs.writeFileSync(output,Buffer.alloc(2048,1));
+   }
+  });
+  assert.deepEqual(attempts,[S.ENCODER_PRIMARY,S.ENCODER_FALLBACK]);
+  assert.equal(result.encoder,S.ENCODER_FALLBACK);
+  assert.match(result.hardwareError,/hardware unavailable/);
+ }finally{fs.rmSync(directory,{recursive:true,force:true});}
+});
+
+test('PCM analysis uses 20ms RMS windows and finds the earliest transient before the banner',()=>{
+ const samples=16000;
+ const buffer=Buffer.alloc(samples*2*4);
+ for(let at=samples*2;at<samples*4;at+=2)buffer.writeInt16LE(16000,at);
+ const rms=S.pcmRmsWindows(buffer);
+ assert.equal(rms.length,200);
+ const fire=S.detectFireSec(rms,3.1,{durationSec:4});
+ assert.ok(fire>=0.9&&fire<=1.1);
+});
+
+test('waveform downsampling returns normalized peaks at about eight points per second',()=>{
+ const values=Array.from({length:600},(_,index)=>index===420?0.9:0.01+(index%5)*0.002);
+ const waveform=S.downsampleWaveform(values,{durationSec:30});
+ assert.equal(waveform.length,240);
+ assert.equal(Math.max(...waveform),1);
+ assert.equal(waveform.every(value=>value>=0&&value<=1),true);
+ const capped=S.downsampleWaveform(values,{durationSec:300});
+ assert.equal(capped.length,S.WAVEFORM_MAX_POINTS);
+});
+
+test('two-hour waveform downsampling does not spread 360000 RMS points into Math.max',()=>{
+ const values=Array.from({length:360000},(_,index)=>index%97===0?0.9:0.01+(index%7)*0.001);
+ assert.doesNotThrow(()=>S.downsampleWaveform(values,{durationSec:7200}));
+ const waveform=S.downsampleWaveform(values,{durationSec:7200});
+ assert.equal(waveform.length,S.WAVEFORM_MAX_POINTS);
+ assert.equal(waveform.every(value=>value>=0&&value<=1),true);
+});
+
+test('large PCM merges, event frame bounds and waveform drawing avoid argument-stack expansion',()=>{
+ const pcm=S.pcmRmsWindows(Buffer.alloc(360000*2),{sampleRate:1,windowMs:1});
+ const merged=[];
+ assert.doesNotThrow(()=>S.appendValues(merged,pcm));
+ assert.equal(pcm.length,360000);
+ assert.equal(merged.length,360000);
+
+ const frame={timeSec:7200,text:'你击败了甲',classification:M.classifyBanner('你击败了甲')};
+ const frames=Array(150000).fill(frame);
+ const event=M.eventFromFrames(frames);
+ assert.equal(event.startSec,7200);
+ assert.equal(event.endSec,7200);
+ assert.equal(event.frameCount,150000);
+
+ const rounded=[];
+ const context={
+  fillStyle:'',scale(){},clearRect(){},beginPath(){},fill(){},
+  roundRect(x,y,width,height,radius){rounded.push({x,y,width,height,radius});}
+ };
+ const canvas={clientWidth:4,clientHeight:40,width:0,height:0,getContext(){return context;}};
+ assert.doesNotThrow(()=>P.drawWaveform(canvas,Array(360000).fill(0.5),[]));
+ assert.equal(rounded.length,1);
+});
+
+test('scan extracts each source banner mosaic exactly once before OCR',async()=>{
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'qingchang-highlight-scan-'));
+ const first=path.join(directory,'first.mp4');
+ const second=path.join(directory,'second.mp4');
+ fs.writeFileSync(first,'video');
+ fs.writeFileSync(second,'video');
+ const commands={audio:0,mosaic:0};
+ let childPid=61000;
+ const fakeSpawn=(_executable,args)=>{
+  const child=new EventEmitter();
+  child.pid=childPid++;
+  child.stdout=new PassThrough();
+  child.stderr=new PassThrough();
+  const isAudio=args.at(-1)==='pipe:1';
+  if(isAudio)commands.audio++;
+  else commands.mosaic++;
+  setImmediate(()=>{
+   if(isAudio)child.stdout.end(Buffer.alloc(640));
+   else{
+    const output=String(args.at(-1)).replace('%06d','000001');
+    fs.writeFileSync(output,'fake-png');
+    child.stdout.end();
+   }
+   child.stderr.end();
+   child.emit('close',0);
+  });
+  return child;
+ };
+ try{
+  const service=S.createHighlightCutService({
+   userDataDir:path.join(directory,'user-data'),
+   tempRoot:path.join(directory,'temp'),
+   ffmpegPath:path.join(directory,'ffmpeg.exe'),
+   ocrDirectory:path.join(directory,'ocr'),
+   spawnProcess:fakeSpawn,
+   probeMedia:file=>({
+    hasVideo:true,durationMs:30000,width:1920,height:1080,fps:30,
+    hasAudio:false,videoDurationMs:30000,audioDurationMs:0,bytes:fs.statSync(file).size
+   }),
+   createRecognizer:()=>({
+    async recognize(){return {lines:[]};},
+    cleanup(){}
+   })
+  });
+  const result=await service.scan([first,second]);
+  assert.equal(result.phase,'ready');
+  assert.equal(commands.audio,2);
+  assert.equal(commands.mosaic,2);
+  assert.equal(result.files.length,2);
+ }finally{
+  fs.rmSync(directory,{recursive:true,force:true});
+ }
+});
+
+test('silent scan and recovery use banner times, and clip 201 survives editing and export',async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'qingchang-clip-queue-'));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const source=path.join(root,'整局.mp4');
+ fs.writeFileSync(source,'fixture');
+ const starts=[];
+ const service=S.createHighlightCutService({
+  userDataDir:root,tempRoot:root,ffmpegPath:'ffmpeg',ocrDirectory:root,
+  probeMedia:()=>({hasVideo:true,hasAudio:false,durationMs:4200000,width:1920,height:1080,fps:30}),
+  dialog:{showOpenDialog:async()=>({filePaths:[root]})},
+  createRecognizer:()=>({
+   async recognize(bytes){
+    return {lines:[{text:bytes.toString()==='1'?'击败玩家甲':'协助击败玩家乙',x:0,y:960,height:20}]};
+   },cleanup(){}
+  }),
+  spawnProcess:(_exe,args)=>{
+   const child=new EventEmitter();
+   child.stdout=new PassThrough();
+   child.stderr=new PassThrough();
+   setImmediate(()=>{
+    const out=args.at(-1);
+    if(out.includes('%06d')){
+     fs.writeFileSync(out.replace('%06d','000001'),'1');
+     fs.writeFileSync(out.replace('%06d','000002'),'2');
+    }else if(out!=='pipe:1'){
+     fs.writeFileSync(out,Buffer.alloc(1024));
+     if(out.endsWith('.mp4')){
+      const filter=args[args.indexOf('-filter_complex')+1];
+      starts.push(Number(filter.match(/\[0:v:0\]trim=start=([\d.]+)/)[1]));
+     }
+    }
+    child.stdout.end();child.stderr.end();child.emit('close',0);
+   });
+   return child;
+  }
+ });
+ const scanned=await service.scan([source]);
+ assert.equal(scanned.segments.length,1);
+ assert.equal(scanned.segments[0].inSec,1.5);
+ assert.equal(scanned.segments[0].fireDetected,false);
+ const {segment:restored}=await service.restoreExcluded(scanned.excluded[0].id);
+ assert.equal(restored.inSec,6.5);
+ assert.equal(restored.fireDetected,false);
+ const clips=Array.from({length:201},(_,index)=>({
+  ...restored,id:`clip-${index+1}`,inSec:index,outSec:index+1,selected:index===200
+ }));
+ const edited=service.updateSegments(clips);
+ assert.deepEqual(edited.segments.map(clip=>clip.id),clips.map(clip=>clip.id));
+ await service.chooseOutputDirectory();
+ await assert.rejects(service.exportHighlights({segments:clips.map(clip=>({...clip,selected:true}))}),/最多合并 200 段/);
+ const exported=await service.exportHighlights({mode:'slices'});
+ assert.deepEqual(starts,[200]);
+ assert.equal(exported.lastExport.segmentCount,1);
+ assert.equal(exported.segments.length,201);
+});
+
+test('OCR boxes map from ten-row mosaics back to half-second source times',()=>{
+ const source={path:'D:\\a.mp4',fileName:'a.mp4',durationSec:20};
+ const rows=[{index:2,result:{lines:[
+  {text:'你',y:125,height:18,x:1},
+  {text:'击倒宁欣欣',y:145,height:18,x:1},
+  {text:'远距离30米',y:165,height:18,x:1},
+  {text:'你击败了甲',y:610,height:18,x:1}
+ ]}}];
+ const samples=S.samplesFromRecognitions(rows,source);
+ assert.equal(samples.length,2);
+ assert.equal(samples[0].timeSec,10.5);
+ assert.match(samples[0].text,/你击倒宁欣欣远距离30米/);
+ assert.equal(samples[1].timeSec,12.5);
+});
+
+test('IPC handlers are present and each verifies the trusted sender',()=>{
+ const main=fs.readFileSync(path.join(__dirname,'main.js'),'utf8');
+ for(const channel of [
+  'qingchang:highlight-cut-status',
+  'qingchang:highlight-cut-choose-files',
+  'qingchang:highlight-cut-scan',
+  'qingchang:highlight-cut-scan-recording',
+  'qingchang:highlight-cut-cancel',
+  'qingchang:highlight-cut-restore',
+  'qingchang:highlight-cut-sync',
+  'qingchang:highlight-cut-choose-output',
+  'qingchang:highlight-cut-export',
+  'qingchang:highlight-cut-open-output'
+ ]){
+  const escaped=channel.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  assert.match(main,new RegExp(`ipcMain\\.handle\\('${escaped}'[\\s\\S]{0,220}?senderOk\\(event\\)`),channel);
+ }
+});

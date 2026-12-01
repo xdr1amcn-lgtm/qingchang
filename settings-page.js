@@ -141,7 +141,8 @@
         ammoUnit: ammoUnit?.value ?? '',
         suitBillingMode: suitBillingMode?.value || 'suit',
         rentalSettlementMode: rentalSettlementMode?.value || 'per-order',
-        defaultCommissionRate: byId('quick-default-commission')?.value ?? ''
+        defaultCommissionRate: byId('quick-default-commission')?.value ?? '',
+        defaultSplitCount: document.querySelector('input[name="quick-default-split"]:checked')?.value || '1'
       };
     }
   }
@@ -202,7 +203,8 @@
       ammoUnit: quick.defaultAmmoPriceUnit || '',
       suitBillingMode: quick.defaultSuitBillingMode === 'split' ? 'split' : 'suit',
       rentalSettlementMode: quick.defaultRentalSettlementMode === 'whole' ? 'whole' : 'per-order',
-      defaultCommissionRate: domain?.normalizeCommissionRate(quick.defaultCommissionRate) ?? 0
+      defaultCommissionRate: domain?.normalizeCommissionRate(quick.defaultCommissionRate) ?? 0,
+      defaultSplitCount: domain?.normalizeSplitCount(quick.defaultSplitCount) ?? 1
     };
   }
   function shortcutStatus(action, key, ctx) {
@@ -382,6 +384,13 @@
       <div class="settings-row">
         <div class="settings-row-copy"><b>默认俱乐部抽成（%）</b><span>新建快记和跟踪单自动带入；私单可改成 0，单笔仍可随时调整。</span></div>
         <div class="settings-row-control"><input id="quick-default-commission" type="number" min="0" max="100" step="0.1" value="${esc(draft.defaultCommissionRate)}" placeholder="0" aria-label="默认俱乐部抽成百分比"></div>
+      </div>
+      <div class="settings-row">
+        <div class="settings-row-copy"><b>默认收入归属</b><span>只决定本人收入是否按两人平分；不会改变订单填写的整单总收入。</span></div>
+        <div class="settings-row-control"><div class="qc-segment settings-split-segment" role="radiogroup" aria-label="默认收入归属">
+          <label class="qc-segment-option${draft.defaultSplitCount === 1 ? ' is-selected' : ''}"><input id="quick-default-split-1" type="radio" name="quick-default-split" value="1" ${draft.defaultSplitCount === 1 ? 'checked' : ''}><span>1人独享</span></label>
+          <label class="qc-segment-option${draft.defaultSplitCount === 2 ? ' is-selected' : ''}"><input id="quick-default-split-2" type="radio" name="quick-default-split" value="2" ${draft.defaultSplitCount === 2 ? 'checked' : ''}><span>2人平分</span></label>
+        </div></div>
       </div>
       <div class="settings-row">
         <div class="settings-row-copy"><b>六套单价（每套）</b><span>一套头甲算一套；一顶头和一件甲不要算成两套。未设置请保持为空。</span></div>
@@ -566,6 +575,9 @@
   }
   function updaterPanel(state, ctx) {
     const status = ctx.updaterStatus || {};
+    const updates = state.settings?.updates || {};
+    const channel = updates.channel === 'beta' ? 'beta' : 'stable';
+    const betaAccessCode = String(updates.betaAccessCode || '');
     const phase = String(status.phase || 'idle');
     const currentVersion = String(status.currentVersion || ctx.appInfo?.version || '0.0.0').replace(/-dev$/, '');
     const recordingActive = ['starting', 'recording', 'saving'].includes(String(ctx.recordingStatus?.phase || ''));
@@ -581,14 +593,19 @@
     const downloading = phase === 'downloading';
     const available = phase === 'available';
     const ready = phase === 'ready';
+    const installing = phase === 'installing';
     const pillTone = ['available','ready'].includes(phase) ? 'is-ok' : ['error','cancelled'].includes(phase) ? 'is-warn' : '';
-    const action = downloading
+    const action = installing
+      ? '<button class="btn primary" type="button" data-act="update-install" disabled>正在安装…</button>'
+      : downloading
       ? `<button class="btn" type="button" data-act="update-cancel">取消下载</button>`
       : ready
         ? `<button class="btn primary" type="button" data-act="update-install" ${installBlockReason ? 'disabled' : ''}>重启并更新</button>`
         : available
           ? `<button class="btn primary" type="button" data-act="update-download">立即下载更新</button><button class="btn" type="button" data-act="update-check" ${checking ? 'disabled' : ''}>重新检查</button>`
-          : `<button class="btn" type="button" data-act="update-check" ${checking ? 'disabled' : ''}>${checking ? '正在检查…' : '检查更新'}</button>`;
+          : channel === 'beta'
+            ? ''
+            : `<button class="btn" type="button" data-act="update-check" ${checking ? 'disabled' : ''}>${checking ? '正在检查…' : '检查更新'}</button>`;
     const detail = available || downloading || ready
       ? `<div class="settings-update-release"><div><strong>v${esc(status.availableVersion || '')}</strong>${status.mandatory ? '<span class="settings-pill is-warn">重要更新</span>' : ''}<span>发布于 ${esc(status.releasedAt || '未知日期')}</span></div>${notes.length ? `<ul>${notes.map(note => `<li>${esc(note)}</li>`).join('')}</ul>` : ''}</div>`
       : '';
@@ -598,9 +615,28 @@
           <div class="settings-update-progress-meta"><b data-updater-percent>${percent.toFixed(0)}%</b><span data-updater-bytes>${esc(progress)} / ${esc(total)}</span><span data-updater-rate>${esc(rate)}</span></div>
         </div>`
       : '';
+    const installHint = ready || installing
+      ? `<div class="settings-update-install-hint ${installing ? 'is-installing' : ''}" data-updater-install-hint>
+          <b>${installing ? '正在重启并安装' : '安装需要一点时间'}</b>
+          <p>${esc(installing ? (updateUi?.INSTALLING_HINT || '') : (updateUi?.INSTALL_WAIT_HINT || ''))}</p>
+        </div>`
+      : '';
+    const channelControl = `<div class="settings-update-channel" role="radiogroup" aria-label="更新通道">
+      <button type="button" role="radio" aria-checked="${channel === 'stable'}" class="${channel === 'stable' ? 'is-selected' : ''}" data-act="update-channel" data-channel="stable" ${installing ? 'disabled' : ''}>正式稳定版</button>
+      <button type="button" role="radio" aria-checked="${channel === 'beta'}" class="${channel === 'beta' ? 'is-selected' : ''}" data-act="update-channel" data-channel="beta" ${installing ? 'disabled' : ''}>抢先内测版</button>
+    </div>`;
+    const channelCopy = channel === 'stable'
+      ? '<p class="settings-update-channel-copy" data-update-channel-copy>接收已验证的正式稳定版本（免口令自动更新）。</p>'
+      : `<div class="settings-update-beta" data-update-beta-panel>
+          <label for="beta-access-code"><span>输入群内测码</span><input id="beta-access-code" type="password" autocomplete="off" spellcheck="false" maxlength="256" value="${esc(betaAccessCode)}" placeholder="输入轻场交流群公告中的当期内测码" ${installing ? 'disabled' : ''}></label>
+          <button class="btn primary" type="button" data-act="update-save-check" ${checking || installing ? 'disabled' : ''}>保存并检查更新</button>
+          <p>在轻场交流群公告免费领取当期内测码，抢先体验最新功能；口令换期后仍可随时切回正式稳定版。</p>
+        </div>`;
     const statusCopy = String(status.message || '').trim();
     return `<section class="settings-section settings-update-section" aria-labelledby="settings-update-title">
-      <div class="settings-section-head"><h2 id="settings-update-title">软件更新</h2><p>从轻场内置更新源下载并校验安装包；不会上传本地账本。</p></div>
+      <div class="settings-section-head"><h2 id="settings-update-title">软件更新</h2><p>选择正式稳定版，或用群内测码体验抢先版；所有安装包都会在本机校验。</p></div>
+      ${channelControl}
+      ${channelCopy}
       <div class="settings-update-summary">
         <div class="settings-row-copy"><b>当前版本 v${esc(currentVersion)}</b><span>上次检查：${esc(checked)}</span></div>
         <span class="settings-pill ${pillTone}" data-updater-phase>${esc(statusLabel)}</span>
@@ -608,9 +644,10 @@
       ${statusCopy ? `<p class="settings-update-message" data-updater-message>${esc(statusCopy)}</p>` : ''}
       ${detail}
       ${progressMarkup}
+      ${installHint}
       ${ready && installBlockReason ? `<p class="settings-update-blocked" data-updater-blocked>${esc(installBlockReason)}</p>` : ''}
       <div class="settings-actions settings-update-actions">${action}</div>
-      <details class="settings-details settings-update-help"><summary>更新如何生效</summary><p>安装包会先核对准确字节数、SHA-256 与 Windows PE 文件头。所有校验通过后，才会在保存完当前数据并安全结束旧版后启动静默安装。</p></details>
+      <details class="settings-details settings-update-help"><summary>更新如何生效</summary><p>安装包下载后会自动检查文件是否完整安全，保存好本地数据后再覆盖安装并自动重新打开新版（原有账号、订单和设置都会保留）。使用内测通道检查更新时，仅会核对匿名设备编号、当前版本与你填写的内测码。</p></details>
     </section>`;
   }
   function diagnosticPanel(ctx) {
@@ -631,7 +668,17 @@
     const version = info.version || '读取中';
     const trial = info.trial !== false;
     const acceptedVersion = agreement.acceptedVersion || agreement.currentVersion || '2026-11-16';
-    return `<section class="settings-section" aria-labelledby="settings-about-title">
+    const anonymousTelemetry = state.settings?.privacy?.anonymousTelemetry !== false;
+    return `<section class="settings-section" aria-labelledby="settings-telemetry-title">
+      <div class="settings-section-head"><h2 id="settings-telemetry-title">隐私控制</h2><p>匿名使用统计在配置接收地址后可用，随时可以关闭。</p></div>
+      <div class="settings-row">
+        <div class="settings-row-copy"><b>匿名使用统计</b><span>仅发送本机随机匿名 ID、版本号与功能使用计数，用于改进轻场；绝不上传账本、金额、账号密码、截图或电脑路径，随时可关闭。</span></div>
+        <div class="settings-row-control"><label class="settings-switch"><input id="anonymous-telemetry" type="checkbox" ${anonymousTelemetry ? 'checked' : ''}><span class="settings-switch-track" aria-hidden="true"></span><span class="settings-switch-text">${anonymousTelemetry ? '开启' : '关闭'}</span></label></div>
+      </div>
+      <div class="settings-actions"><button class="btn primary" type="button" data-act="save-privacy-settings">保存隐私设置</button>${statusMarkup('privacy')}</div>
+    </section>
+    ${updaterPanel(state, ctx)}
+    <section class="settings-section" aria-labelledby="settings-about-title">
       <div class="settings-section-head"><h2 id="settings-about-title">协议与关于</h2><p>查看用户协议、隐私政策与当前版本信息。</p></div>
       <div class="settings-link-row">
         <div class="settings-row-copy"><b>轻场用户协议</b><span>版本 ${esc(acceptedVersion)} · 同意时间 ${esc(consentTime(agreement.acceptedAt))}</span></div>
@@ -648,7 +695,6 @@
         <div><dt>版本状态</dt><dd>${trial ? '试用版' : '正式版'}</dd></div>
       </dl>
     </section>
-    ${updaterPanel(state, ctx)}
     ${diagnosticPanel(ctx)}
     <section class="settings-section" aria-labelledby="settings-voiceprint-title">
       <div class="settings-section-head"><h2 id="settings-voiceprint-title">声纹处理</h2><p>单独同意，不用于身份认证；可随时撤回同意并删除本机声纹。</p></div>
@@ -704,6 +750,10 @@
         if (label) label.textContent = event.target.checked ? '开启' : '关闭';
       }
       if (event.target.id === 'douyin-capture-enabled') {
+        const label = event.target.closest('.settings-switch')?.querySelector('.settings-switch-text');
+        if (label) label.textContent = event.target.checked ? '开启' : '关闭';
+      }
+      if (event.target.id === 'anonymous-telemetry') {
         const label = event.target.closest('.settings-switch')?.querySelector('.settings-switch-text');
         if (label) label.textContent = event.target.checked ? '开启' : '关闭';
       }

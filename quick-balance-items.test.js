@@ -125,15 +125,20 @@ test('partial inclusion requires the actual extra fee instead of guessing', () =
   assert.equal(manualFilled.suitFee, 20);
 });
 
-test('empty quantity is not treated as zero but zero is explicit', () => {
+test('empty quantity is treated as zero while a positive quantity still validates price', () => {
   const empty = Q.balanceBreakdown(segment({ suitQty: null }));
-  assert.equal(empty.complete, false);
-  assert.ok(empty.suit.issues.some(issue => /请填写六套消耗/.test(issue)));
+  assert.equal(empty.suit.complete, true);
+  assert.equal(empty.suitFee, 0);
+  assert.equal(empty.complete, true);
 
   const zero = Q.balanceBreakdown(segment({ suitQty: 0, suitPrice: null, suitPriceUnit: '' }));
   assert.equal(zero.suit.complete, true);
   assert.equal(zero.suitFee, 0);
   assert.equal(zero.complete, true);
+
+  const positive = Q.balanceBreakdown(segment({ suitQty: 1, suitPrice: null, suitPriceUnit: '' }));
+  assert.equal(positive.complete, false);
+  assert.ok(positive.suit.issues.some(issue => /请填写六套单价/.test(issue)));
 });
 
 test('missing price or unit stays pending without guessing', () => {

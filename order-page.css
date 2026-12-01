@@ -6,3 +6,7 @@
 .order-flow .order-delete-button{margin-left:auto;color:#a14828;border-color:#ead3cc;background:#fff}
 .order-flow .order-delete-button:hover{border-color:#d9aaa0;background:#fff7f4}
 @media(max-width:850px){.order-flow-side{grid-template-columns:1fr}.order-side-help{border:0;padding:0}.order-exit-fields{grid-template-columns:1fr}.order-item-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.order-stages{gap:16px}.order-stages button{font-size:12px}.order-flow .form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+.order-income-split-field .order-take-home-segment{width:100%;grid-auto-columns:minmax(96px,1fr)}
+.order-income-split-field small[data-order-split-help]{min-height:1.6em;font-variant-numeric:tabular-nums}
+@media(max-width:850px){.order-income-split-field .order-take-home-segment{grid-auto-columns:1fr}}

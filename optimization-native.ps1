@@ -108,7 +108,7 @@ switch ($Action) {
   } else { throw '未知的输入设备设置' }
   @{liveApplied=[bool]$ok;detail=$(if($ok){'已通知 Windows 即时应用'}else{'注册表已保存，Windows 即时应用未完成；请重新登录后检查'})} | ConvertTo-Json -Compress
  }
- 'game-running' { @{running=[bool](@(Get-Process -ErrorAction SilentlyContinue | Where-Object {$_.ProcessName -like 'DeltaForce*'}).Count)} | ConvertTo-Json -Compress }
+ 'game-running' { @{running=[bool](@(Get-Process -Name 'DeltaForceClient-Win64-Shipping' -ErrorAction SilentlyContinue).Count)} | ConvertTo-Json -Compress }
  default {
   [uint32]$foreground=0
   [QingchangWin]::GetWindowThreadProcessId([QingchangWin]::GetForegroundWindow(),[ref]$foreground) | Out-Null

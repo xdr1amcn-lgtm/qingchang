@@ -12,7 +12,7 @@
   for(const prefix of ['suit','helmet','armor','ammo']){account[prefix+'Unused']=input[prefix+'Unused']!==false;for(const suffix of ['Start','End','Price','PriceUnit'])account[prefix+suffix]=input[prefix+suffix]??'';if(Object.hasOwn(input,prefix+'CashTreatment'))account[prefix+'CashTreatment']=input[prefix+'CashTreatment']??'';}
   const commissionRate=D.normalizeCommissionRate(input.commissionRate);
   if(commissionRate==null)throw Error('俱乐部抽成应为 0 到 100，最多保留 1 位小数');
-  const order={id:orderId,name:String(input.name||'').trim()||'新订单',status:'未开始',billingMode:input.billingMode==='none'?'none':'rental',income:input.income??'',commissionRate,expenses:0,segments:[account],activeSegmentId:account.id,createdAt:at,sample:false};
+  const order={id:orderId,name:String(input.name||'').trim()||'新订单',status:'未开始',billingMode:input.billingMode==='none'?'none':'rental',income:input.income??'',commissionRate,splitCount:D.normalizeSplitCount(input.splitCount),expenses:0,segments:[account],activeSegmentId:account.id,createdAt:at,sample:false};
   if(Object.hasOwn(input,'billingBasis'))order.billingBasis=['asset','cash-items'].includes(input.billingBasis)?input.billingBasis:'';
   if(Object.hasOwn(input,'actualRentalFee'))order.actualRentalFee=input.actualRentalFee??'';
   if(filled(order.income)&&!nonnegative(order.income))throw Error('约定收入应为 0 或正数，也可以留到结算时填写');
@@ -38,8 +38,8 @@
   const rentalCost=rentalCostInfo.cost;
   const otherExpenses=expensesReady?Number(order.expenses??0):0;
   const total=rentalCost+otherExpenses,costReady=rentalReady&&expensesReady;
-  const commission=D.commissionBreakdown(order.income,order.commissionRate,rentalCost,otherExpenses);
-  return {issues,recordIssues,rentalReady,expensesReady,incomeReady,costReady,netReady:costReady&&incomeReady&&!issues.some(x=>x.field==='commissionRate'),rentalCost,rentalEstimate:rentalCostInfo.estimate,rentalOverridden:rentalCostInfo.overridden,total,commissionRate:commission.commissionRate,commissionAmount:commission.commissionAmount,takeHome:commission.takeHome,net:commission.net};
+  const commission=D.commissionBreakdown(order.income,order.commissionRate,rentalCost,otherExpenses,order.splitCount);
+  return {issues,recordIssues,rentalReady,expensesReady,incomeReady,costReady,netReady:costReady&&incomeReady&&!issues.some(x=>x.field==='commissionRate'),rentalCost,rentalEstimate:rentalCostInfo.estimate,rentalOverridden:rentalCostInfo.overridden,total,commissionRate:commission.commissionRate,commissionAmount:commission.commissionAmount,afterCommission:commission.afterCommission,takeHome:commission.takeHome,splitCount:commission.splitCount,net:commission.net};
  }
  function advance(order,at){
   if(terminal(order))return order;

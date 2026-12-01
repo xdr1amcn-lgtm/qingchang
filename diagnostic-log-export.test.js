@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
+const vm = require('node:vm');
+const { pathToFileURL } = require('node:url');
 const {
   createDiagnosticLogExportService,
   isTrustedSender,
@@ -56,6 +58,9 @@ test('diagnostic export creates a readable ZIP from an explicit privacy whitelis
   ].join('\n'));
   write(path.join(logs, 'shortcut-native.log'), 'shortcut ok\naccountPassword=not-exported');
   write(path.join(logs, 'quick-feedback.log'), '{"beepRequested":false}\n');
+  write(path.join(logs, 'recording-last-failure.log'), 'WGC failed at C:\\Users\\Alice\\AppData\\Roaming\\轻场\\recording.log token=failure-secret exitCode=1');
+  write(path.join(logs, 'recording-last-failure.log.1'), 'older monitor failure at d:/users/alice/AppData/Local/轻场 roomUrl=https://live.example/old');
+  write(path.join(logs, 'recording-last-failure.log.2'), 'oldest window failure');
   write(path.join(userData, 'quick-event-chain.jsonl'), JSON.stringify({
     event: 'renderer-stage',
     password: 'quick-secret',
@@ -123,6 +128,9 @@ test('diagnostic export creates a readable ZIP from an explicit privacy whitelis
   assert.ok(entries.has('logs/shortcut-native.log'));
   assert.ok(entries.has('logs/quick-feedback.log'));
   assert.ok(entries.has('logs/quick-trace.jsonl'));
+  assert.ok(entries.has('logs/recording-last-failure.log'));
+  assert.ok(entries.has('logs/recording-last-failure.log.1'));
+  assert.ok(entries.has('logs/recording-last-failure.log.2'));
   const recordingEntries = [...entries.keys()].filter(name => /^recordings\/recording-\d{2}\.log$/.test(name));
   const durationEntries = [...entries.keys()].filter(name => /^recordings\/duration-check-\d{2}\.json$/.test(name));
   assert.equal(recordingEntries.length, 5);
@@ -134,6 +142,9 @@ test('diagnostic export creates a readable ZIP from an explicit privacy whitelis
   const content = [...entries.values()].map(value => value.toString('utf8')).join('\n');
   assert.doesNotMatch(names, /data\.json|\.qcbak|screenshot|\.mp4/i);
   assert.doesNotMatch(content, /never-export-this|encrypted-backup-secret|png-image-secret|video-file-secret/);
+  assert.doesNotMatch(content, /failure-secret|\/Users\/Alice\/|\/users\/alice\//i);
+  assert.match(entries.get('logs/recording-last-failure.log').toString('utf8'), /WGC failed/);
+  assert.match(entries.get('logs/recording-last-failure.log').toString('utf8'), /C:\\Users\\<USER>\\/);
   assert.doesNotMatch(content, /hunter2|secret-token|quick-secret|recording-secret|env-secret|private-room|98765/i);
   assert.doesNotMatch(content, /data:image\/png;base64|QUJDREVGRw|iVBORw0KGgo/);
   assert.doesNotMatch(content, /C:[\\/]+Users[\\/]+Alice/i);
@@ -159,15 +170,59 @@ test('diagnostic export cancellation is explicit and opens only the log director
 });
 
 test('IPC sender validation accepts only the live main renderer', () => {
-  const live = {
-    webContents: { id: 1, isDestroyed: () => false },
-    isDestroyed: () => false
+  const trustedPage = pathToFileURL(path.join(__dirname, 'index.html')).href;
+  const frame = { url: trustedPage };
+  const sender = { mainFrame: frame, isDestroyed: () => false };
+  const window = { webContents: sender, isDestroyed: () => false };
+  const event = { sender, senderFrame: frame };
+  assert.equal(isTrustedSender(event, window, trustedPage), true);
+  assert.equal(isTrustedSender({ ...event, sender: {} }, window, trustedPage), false);
+  assert.equal(isTrustedSender({ ...event, senderFrame: { ...frame } }, window, trustedPage), false);
+  assert.equal(isTrustedSender({ sender }, window, trustedPage), false);
+  assert.equal(isTrustedSender(event, { ...window, isDestroyed: () => true }, trustedPage), false);
+  frame.url = pathToFileURL(path.join(__dirname, 'agreement.html')).href;
+  assert.equal(isTrustedSender(event, window, trustedPage), false);
+});
+
+test('账本读取、保存、备份、还原和导入均在读写前拒绝其他窗口或页面', async () => {
+  const source = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+  const trustedPage = pathToFileURL(path.join(__dirname, 'index.html')).href;
+  const senderFrame = { url: trustedPage };
+  const sender = { mainFrame: senderFrame, isDestroyed: () => false };
+  const handlers = new Map();
+  const reads = [], writes = [];
+  const context = {
+    ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
+    mainWindow: { webContents: sender, isDestroyed: () => false }, isTrustedSender,
+    pathToFileURL, path, __dirname, appData: { accounts: [] }, loadError: '',
+    safeStorage: { isEncryptionAvailable: () => true },
+    markAttachmentAvailability: data => reads.push(data), saveLocal: data => writes.push(data),
+    applyHotkeys: async () => {}, fileStorageService: null, shortcutManager: { status: () => ({}) }
   };
-  const sender = live.webContents;
-  assert.equal(isTrustedSender({ sender }, live), true);
-  assert.equal(isTrustedSender({ sender: { id: 2 } }, live), false);
-  assert.equal(isTrustedSender({ sender }, { ...live, isDestroyed: () => true }), false);
-  assert.equal(isTrustedSender({ sender }, { webContents: { isDestroyed: () => true }, isDestroyed: () => false }), false);
+  const guard = source.slice(source.indexOf('const mainPageUrl ='), source.indexOf("ipcMain.handle('qingchang:telemetry-track'"));
+  vm.runInNewContext(guard, context);
+  const channels = ['load', 'save', 'backup', 'restore', 'import-trial-ledger'];
+  const data = { version: 1, accounts: [], orders: [] };
+  for (const name of channels) {
+    const channel = 'qingchang:' + name;
+    const start = source.indexOf("ipcMain.handle('" + channel + "'");
+    assert.notEqual(start, -1, name);
+    const end = source.indexOf('\n});', start);
+    vm.runInNewContext(source.slice(start, end + 4), context);
+    const handle = handlers.get(channel);
+    for (const event of [{ sender: {}, senderFrame }, { sender, senderFrame: { ...senderFrame } }, { sender }]) {
+      await assert.rejects(async () => handle(event, data), /轻场主窗口|无效的/);
+    }
+    senderFrame.url = pathToFileURL(path.join(__dirname, 'close-dialog.html')).href;
+    await assert.rejects(async () => handle({ sender, senderFrame }, data), /轻场主窗口|无效的/);
+    senderFrame.url = trustedPage;
+  }
+  assert.equal(reads.length, 0);
+  assert.equal(writes.length, 0);
+  assert.equal(handlers.get('qingchang:load')({ sender, senderFrame }).data, context.appData);
+  assert.equal((await handlers.get('qingchang:save')({ sender, senderFrame }, data)).ok, true);
+  assert.deepEqual(reads, [context.appData]);
+  assert.deepEqual(writes, [data]);
 });
 
 test('renderer, preload and privacy settings expose the complete log workflow', () => {
@@ -186,7 +241,7 @@ test('renderer, preload and privacy settings expose the complete log workflow', 
   assert.match(preload, /exportDiagnosticLogs:\s*\(\)\s*=>\s*ipcRenderer\.invoke\('qingchang:export-diagnostic-logs'\)/);
   assert.match(preload, /openLogsFolder:\s*\(\)\s*=>\s*ipcRenderer\.invoke\('qingchang:open-logs-folder'\)/);
   assert.match(main, /ipcMain\.handle\('qingchang:log-error',\(event[\s\S]{0,180}if\(!senderOk\(event\)\)/);
-  assert.match(main, /ipcMain\.handle\('qingchang:export-diagnostic-logs',event=>\{\s*if\(!senderOk\(event\)\)/);
+  assert.match(main, /ipcMain\.handle\('qingchang:export-diagnostic-logs',(?:async\s+)?event=>\{\s*if\(!senderOk\(event\)\)/);
   assert.match(main, /ipcMain\.handle\('qingchang:open-logs-folder',event=>\{\s*if\(!senderOk\(event\)\)/);
   assert.match(settings, /问题排查与日志/);
   assert.match(settings, /data-act="export-diagnostic-logs"/);

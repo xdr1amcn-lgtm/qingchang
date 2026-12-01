@@ -596,3 +596,245 @@ test('an actual settlement amount keeps the calculation method estimate for comp
   assert.equal(changed.state.rentalSettlements[0].estimatedAmount, 120);
   assert.equal(changed.state.rentalSettlements[0].amount, 125);
 });
+
+test('split orders use owner take-home in daily, period, and lease summaries', () => {
+  const data = state({
+    rentalLeases: [lease('lease-split', { settlementMode: 'per-order' })],
+    orders: [order('split-order', '已完成', 100, [segment('segment-split', 'lease-split')], {
+      commissionRate: 10,
+      splitCount: 2,
+      actualRentalFee: 20
+    })]
+  });
+  const record = A.unifiedRecords(data).find(item => item.refId === 'split-order');
+  assert.equal(record.income, 100);
+  assert.equal(record.commissionAmount, 10);
+  assert.equal(record.afterCommission, 90);
+  assert.equal(record.takeHome, 45);
+  assert.equal(record.splitCount, 2);
+  assert.equal(record.net, 25);
+
+  for (const summary of [
+    A.summaryForDate(data, '2026-11-01'),
+    A.summaryForPeriod(data, 'week', '2026-11-01'),
+    A.summaryForPeriod(data, 'month', '2026-11-01')
+  ]) {
+    assert.equal(summary.grossIncome, 100);
+    assert.equal(summary.afterCommission, 90);
+    assert.equal(summary.takeHome, 45);
+    assert.equal(summary.income, 45);
+    assert.equal(summary.net, 25);
+  }
+
+  const leaseDetail = A.leaseSummary(data, 'lease-split');
+  assert.equal(leaseDetail.grossIncome, 100);
+  assert.equal(leaseDetail.income, 45);
+  assert.equal(leaseDetail.profit, 25);
+});
+
+test('lease balance follows confirmed records, allows undoable calibration and recalculates after edits', () => {
+  const leaseRow = lease('lease-balance', {
+    initialHaufcoin: 100000000,
+    initialTotalAsset: 300000000,
+    balanceCalibration: null
+  });
+  const entry = Q.normalizeEntry({
+    id: 'quick-balance',
+    status: 'confirmed',
+    confirmedAt: '2026-12-01T10:00:00.000Z',
+    accountingDate: '2026-12-01',
+    income: 100,
+    rentalMode: 'balance-manual',
+    rentalLeaseId: leaseRow.id,
+    actualRentalFee: 10,
+    otherExpenses: 0,
+    segments: [Q.normalizeSegment({
+      id: 'quick-balance-seg',
+      rentalLeaseId: leaseRow.id,
+      startedAt: '2026-12-01T08:00:00.000Z',
+      endedAt: '2026-12-01T09:00:00.000Z',
+      ratioCoinPerYuan: 500000,
+      startCashBalance: 100000000,
+      endCashBalance: 80000000,
+      startTotal: 300000000,
+      endTotal: 280000000
+    }, '2026-12-01T10:00:00.000Z')]
+  }, '2026-12-01T10:00:00.000Z');
+  const data = state({ rentalLeases: [leaseRow], quickEntries: [entry] });
+
+  let balance = A.leaseBalanceSummary(data, leaseRow);
+  assert.equal(balance.currentHaufcoin, 80000000);
+  assert.equal(balance.currentTotalAsset, 280000000);
+  assert.equal(balance.haufcoinPercent, 80);
+  assert.equal(balance.confirmedOrderCount, 1);
+
+  data.rentalLeases[0].balanceCalibration = {
+    haufcoin: 95000000,
+    totalAsset: 290000000,
+    at: '2026-12-01T11:00:00.000Z',
+    note: '手动校准'
+  };
+  balance = A.leaseBalanceSummary(data, leaseRow);
+  assert.equal(balance.currentHaufcoin, 95000000);
+  assert.equal(balance.currentTotalAsset, 290000000);
+  assert.equal(balance.haufcoinSource, 'calibration');
+
+  data.rentalLeases[0].balanceCalibration = null;
+  balance = A.leaseBalanceSummary(data, leaseRow);
+  assert.equal(balance.currentHaufcoin, 80000000);
+
+  data.quickEntries[0].segments[0].endCashBalance = 70000000;
+  balance = A.leaseBalanceSummary(data, leaseRow);
+  assert.equal(balance.currentHaufcoin, 70000000);
+
+  data.quickEntries = [];
+  balance = A.leaseBalanceSummary(data, leaseRow);
+  assert.equal(balance.currentHaufcoin, 100000000);
+  assert.equal(balance.currentTotalAsset, 300000000);
+});
+
+function cashPart(leaseId, start = 100000000, end = 96000000) {
+  return { ...Q.newBalanceManualSegment({ defaultCoinPerYuan: 200000 }),
+    id: `segment-${leaseId}`, rentalLeaseId: leaseId, startCashBalance: start, endCashBalance: end };
+}
+
+test('#01 confirmed quick and detailed fees survive a lease mode change, reload, and editing income', () => {
+  const initial = state({ rentalLeases: [lease('A', { settlementMode: 'per-order' })] });
+  const draft = { income: 100, rentalMode: 'balance-manual', segments: [cashPart('A')] };
+  const saved = Q.saveEntry(initial, 'q', draft, { confirm: true });
+  const detail = order('d', '已完成', 100, [segment('s', 'A')], { actualRentalFee: 20 });
+  detail.rentalBooking = A.orderRentalBooking(saved.state, detail);
+  saved.state.orders.push(detail);
+  saved.state.rentalLeases[0].settlementMode = 'whole';
+  const restored = JSON.parse(JSON.stringify(saved.state));
+  Q.migrate(restored);
+  A.migrate(restored);
+  assert.deepEqual(A.unifiedRecords(restored).map(row => row.net), [80, 80]);
+  assert.equal(A.leaseSummary(restored, 'A').formalCost, 40);
+  assert.equal(require('./domain').netIncome(restored.orders[0]), 80);
+  const corrected = Q.saveEntry(restored, 'q', { ...draft, income: 110 }, { confirm: true });
+  assert.equal(corrected.entry.net, 90);
+  const newDraft = Q.saveEntry(restored, 'new', draft, { confirm: true });
+  assert.equal(newDraft.entry.net, 100);
+  assert.equal(saved.entry.rentalBooking.parts[0].settledMode, 'per-order');
+});
+
+test('#01 legacy mixed quick totals and old actual order costs freeze on first migration', () => {
+  const data = state({ rentalLeases: [lease('A', { settlementMode: 'per-order' }), lease('B')],
+    quickEntries: [{ ...Q.emptyEntry(), id: 'legacy', status: 'confirmed', income: 100,
+      rentalMode: 'balance-manual', segments: [cashPart('A'), cashPart('B')] }],
+    orders: [order('legacy-order', '已完成', 100, [segment('s', 'B')], { actualRentalFee: 20 })] });
+  A.migrate(data);
+  assert.equal(A.migrate(data), false);
+  data.rentalLeases[1].settlementMode = 'per-order';
+  const rows = A.unifiedRecords(data);
+  assert.equal(rows.find(row => row.refId === 'legacy').net, 100);
+  assert.equal(rows.find(row => row.refId === 'legacy-order').net, 80);
+  assert.equal(A.quickEntryPreview(data, data.quickEntries[0]).net, 100);
+});
+
+test('#02 mixed quick bill posts only immediate segments, even with an incomplete deferred segment', () => {
+  const data = state({ rentalLeases: [lease('A', { settlementMode: 'per-order' }), lease('B')] });
+  for (const end of [96000000, null]) {
+    const draft = { ...Q.emptyEntry(), income: 100, rentalMode: 'balance-manual', billingOption: 'coin',
+      segments: [cashPart('A'), cashPart('B', 100000000, end)] };
+    assert.equal(Q.primaryActionForEntry(draft, data), 'confirm');
+    assert.equal(A.quickEntryPreview(data, draft).net, 80);
+    const saved = Q.saveEntry(data, 'mixed', draft, { confirm: true });
+    assert.equal(saved.entry.net, 80);
+    assert.equal(A.unifiedRecords(saved.state)[0].rentalCost, 20);
+    assert.equal(A.leaseSummary(saved.state, 'A').formalCost, 20);
+    assert.equal(A.leaseSummary(saved.state, 'B').formalCost, 0);
+    assert.equal(A.hasFormalPerOrderCost(saved.state, 'A'), true);
+    assert.equal(A.hasFormalPerOrderCost(saved.state, 'B'), false);
+  }
+});
+
+test('#02 undivided mixed payment follows estimates, falls back to equal segments and preserves cents', () => {
+  const data = state({ rentalLeases: [lease('A', { settlementMode: 'per-order' }), lease('B')] });
+  const draft = { ...Q.emptyEntry(), income: 100, rentalMode: 'balance-manual', billingOption: 'coin', actualRentalFee: 30.01,
+    segments: [cashPart('A'), cashPart('B', 100000000, 98000000)] };
+  let saved = Q.saveEntry(data, 'mixed', draft, { confirm: true });
+  assert.deepEqual(saved.entry.rentalBooking.parts.map(part => part.amount), [20.01, 10]);
+  assert.equal(A.unifiedRecords(saved.state)[0].rentalCost, 20.01);
+  draft.segments[1].endCashBalance = null;
+  saved = Q.saveEntry(data, 'mixed', draft, { confirm: true });
+  assert.deepEqual(saved.entry.rentalBooking.parts.map(part => part.amount), [15.01, 15]);
+});
+
+test('#02 linked quick settlement preserves the detailed order identity and posts mixed cost once', () => {
+  const data = state({ rentalLeases: [lease('A', { settlementMode: 'per-order' }), lease('B')],
+    orders: [order('detail', '待结算', 100, [
+      segment('s1', 'A', { startTotal: 20000000, endTotal: 0 }),
+      segment('s2', 'B', { startTotal: 10000000, endTotal: 0 })])] });
+  const input = { orderId: 'detail', income: 100, rentalMode: 'manual', actualRentalFee: 30,
+    segments: data.orders[0].segments.map(({ id, rentalLeaseId }) => ({ id, rentalLeaseId })) };
+  const saved = Q.saveEntry(data, 'q', input, { confirm: true });
+  const linked = A.saveLinkedQuickOrder(saved.state, saved.entry);
+  assert.equal(saved.entry.orderId, 'detail');
+  assert.equal(saved.entry.net, 80);
+  assert.equal(A.unifiedRecords(linked).length, 1);
+  assert.equal(A.unifiedRecords(linked)[0].net, 80);
+});
+
+test('#03 zero calibration carries into a new cash or asset entry; undo restores both record balances', () => {
+  const leaseRow = lease('A');
+  const data = state({ rentalLeases: [leaseRow], quickEntries: [{ status: 'confirmed', income: 100,
+    segments: [{ ...cashPart('A'), endTotal: 280000000, endedAt: '2026-12-01T09:00:00Z' }] }] });
+  leaseRow.balanceCalibration = { haufcoin: 0, totalAsset: 0, at: '2026-12-01T10:00:00Z' };
+  const source = require('node:fs').readFileSync(require.resolve('./app'), 'utf8');
+  const fn = source.slice(source.indexOf('function quickApplyLeaseDefaults('), source.indexOf('function openQuickEntry('));
+  const apply = require('node:vm').runInNewContext(fn + ';quickApplyLeaseDefaults', {
+    state: data, structuredClone, quickEnsureNumericSegment: entry => entry, QingchangAccountingLedger: A,
+    QingchangRentalModel: { displayName: row => row.id }
+  });
+  for (const [mode, key] of [['asset', 'startTotal'], ['balance-manual', 'startCashBalance']]) {
+    const next = apply({ rentalMode: mode, segments: [{}] }, leaseRow, { includeRatio: false });
+    assert.equal(next.carryoverStart, true);
+    assert.equal(next.entry.segments[0][key], 0);
+  }
+  leaseRow.balanceCalibration = null;
+  assert.equal(A.leaseBalanceSummary(data, leaseRow).currentHaufcoin, 96000000);
+  assert.equal(A.leaseBalanceSummary(data, leaseRow).currentTotalAsset, 280000000);
+});
+
+test('#15 allocate previously rounded take-home and commission, independent of segment order', () => {
+  for (const rate of [0, 10.5]) {
+    const shared = order('shared', '已完成', 100.02, [segment('b', 'B'), segment('a', 'A')], {
+      billingMode: 'none', splitCount: 2, commissionRate: rate, incomeAllocations: { A: 50.01, B: 50.01 }
+    });
+    const data = state({ orders: [shared] });
+    const totals = A.unifiedRecords(data)[0];
+    const amounts = () => ['A', 'B'].map(id => A.leaseSummary(data, id));
+    const before = amounts();
+    assert.equal(before.reduce((sum, row) => sum + Math.round(row.income * 100), 0), Math.round(totals.takeHome * 100));
+    assert.equal(before.reduce((sum, row) => sum + Math.round(row.commissionAmount * 100), 0), Math.round(totals.commissionAmount * 100));
+    if (rate === 0) assert.deepEqual(before.map(row => row.income), [25.01, 25]);
+    shared.segments.reverse();
+    assert.deepEqual(amounts().map(row => row.income), before.map(row => row.income));
+  }
+});
+
+test('#01 a prior whole settlement and a later per-order use are each counted once in lease totals', () => {
+  const data = state({ rentalLeases: [lease('A', { settlementMode: 'per-order' })],
+    rentalSettlements: [{ id: 's', cycleId: 'cycle-A', leaseId: 'A', status: 'confirmed', amount: 40 }] });
+  const saved = Q.saveEntry(data, 'after', { income: 100, rentalMode: 'manual', actualRentalFee: 20,
+    rentalLeaseId: 'A' }, { confirm: true });
+  const detail = A.leaseSummary(saved.state, 'A');
+  assert.equal(detail.formalCost, 20);
+  assert.equal(detail.cost, 60);
+  assert.equal(detail.profit, A.summarizeRecords(A.unifiedRecords(saved.state)).net);
+});
+
+test('#02 a linked quick correction supersedes stale order estimates when the deferred reading is absent', () => {
+  const data = state({ rentalLeases: [lease('A', { settlementMode: 'per-order' }), lease('B')],
+    orders: [order('details', '待结算', 100, [segment('segment-A', 'A'), segment('segment-B', 'B')])] });
+  const saved = Q.saveEntry(data, 'edit', { orderId: 'details', income: 100, rentalMode: 'balance-manual',
+    segments: [cashPart('A'), cashPart('B', 100000000, null)] }, { confirm: true });
+  const result = A.saveLinkedQuickOrder(saved.state, saved.entry);
+  assert.equal(result.orders[0].rentalBooking.bookedCost, 20);
+  assert.equal(require('./domain').netIncome(result.orders[0]), 80);
+  assert.equal(A.unifiedRecords(result)[0].net, 80);
+  result.orders[0].actualRentalFee = 60;
+  assert.equal(require('./domain').netIncome(result.orders[0]), 70);
+});

@@ -1,3 +1,4 @@
+const { nativeResource } = require('./test-support/native-resources');
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
@@ -30,10 +31,11 @@ test('game-no-input health feedback is silent and limited to one prompt per rend
   assert.match(source,/let gameShortcutWarningShown=false/);
 });
 
-test('production recording helper contains no synthetic mouse input',()=>{
+test('production recording helper reads the cursor only for monitor targeting and contains no synthetic mouse input',()=>{
   const source=read('recording-native.ps1');
   assert.doesNotMatch(source,/mouse_event/i);
-  assert.doesNotMatch(source,/GetCursorPos|SetCursorPos/);
+  assert.doesNotMatch(source,/SetCursorPos/);
+  assert.match(source,/GetCursorPos\(out POINT point\)/);
   assert.match(source,/SetForegroundWindow/);
 });
 
@@ -48,7 +50,7 @@ test('wcap failures stay on stderr without sounds or modal message boxes',()=>{
 });
 
 test('the packaged wcap binary matches the service hash and current source build',()=>{
-  const binary=fs.readFileSync(path.join(__dirname,'vendor','recording','wcap-capture.exe'));
+  const binary=fs.readFileSync(nativeResource('recording','wcap-capture.exe'));
   const actual=crypto.createHash('sha256').update(binary).digest('hex').toUpperCase();
   assert.equal(R.WCAP_BINARY_SHA256,actual);
 });

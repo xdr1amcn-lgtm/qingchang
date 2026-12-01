@@ -1,0 +1,297 @@
+.app-update-chip[hidden] {
+  display: none !important;
+}
+
+.app-update-chip {
+  appearance: none;
+  height: 29px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 0 9px;
+  border: 1px solid #d7e2f6;
+  border-radius: 999px;
+  background: #f5f8ff;
+  color: #245ce8;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, transform 100ms ease;
+}
+
+.app-update-chip:hover {
+  border-color: #b8ccef;
+  background: #edf3ff;
+}
+
+.app-update-chip:active {
+  transform: scale(.98);
+}
+
+.app-update-chip svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.welcome-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+}
+
+.welcome-header > div {
+  display: grid;
+  justify-items: start;
+}
+
+.welcome-header .app-update-chip {
+  margin-top: 1px;
+  border-color: #d9e4f7;
+  background: #f7f9fd;
+  color: #3e5b83;
+}
+
+.modal.app-update-dialog {
+  width: min(500px, calc(100vw - 32px));
+  max-height: calc(100vh - 40px);
+}
+
+.app-update-dialog .modal-head {
+  padding: 19px 22px 17px;
+}
+
+.app-update-dialog .modal-head h2 {
+  letter-spacing: -.25px;
+}
+
+.app-update-dialog .modal-body {
+  padding: 18px 22px 16px;
+  background: linear-gradient(180deg, #fff 0%, #fbfcfe 100%);
+}
+
+.app-update-dialog .modal-foot.app-update-foot {
+  padding: 14px 22px 18px;
+  border-top: 1px solid #edf1f5;
+  background: #fff;
+}
+
+.app-update-content {
+  display: grid;
+  gap: 13px;
+}
+
+.app-update-release {
+  padding: 14px 15px;
+  border: 1px solid #e3eaf4;
+  border-radius: 10px;
+  background: #f8faff;
+}
+
+.app-update-release-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: #718096;
+  font-size: 11px;
+}
+
+.app-update-release-meta strong {
+  color: #245ce8;
+  font-size: 17px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-update-mandatory {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: #fff4e6;
+  color: #8d5d18;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.app-update-release h3 {
+  margin: 12px 0 7px;
+  color: #344963;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.app-update-release ul {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding-left: 18px;
+  color: #4d617a;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.app-update-note,
+.app-update-error-note p,
+.app-update-installing p {
+  margin: 0;
+  color: #66788e;
+  font-size: 12px;
+  line-height: 1.75;
+}
+
+.app-update-progress {
+  display: grid;
+  gap: 8px;
+}
+
+.app-update-progress-track {
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #e8edf5;
+}
+
+.app-update-progress-track i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: #245ce8;
+  transform-origin: left center;
+  transition: transform 180ms ease;
+}
+
+.app-update-progress-meta {
+  display: grid;
+  grid-template-columns: 54px minmax(0, 1fr) auto;
+  gap: 9px;
+  color: #6a7b90;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-update-progress-meta b {
+  color: #374d69;
+  font-weight: 600;
+}
+
+.app-update-progress-meta span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.app-update-progress-meta span:last-child {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.app-update-install-note,
+.app-update-error-note {
+  padding: 12px 14px;
+  border: 1px solid #d9e4f5;
+  border-radius: 9px;
+  background: #f4f7fc;
+}
+
+.app-update-install-note b,
+.app-update-error-note b {
+  display: block;
+  margin-bottom: 5px;
+  color: #304966;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.app-update-blocked {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid #ecdbb9;
+  border-radius: 8px;
+  background: #fffaf0;
+  color: #765526;
+  font-size: 11px;
+  line-height: 1.65;
+}
+
+.app-update-error-note {
+  border-color: #efd7d4;
+  background: #fff8f6;
+}
+
+.app-update-error-note b {
+  color: #98504a;
+}
+
+.app-update-installing {
+  justify-items: center;
+  padding: 12px 8px 14px;
+  text-align: center;
+}
+
+.app-update-installing-mark {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border: 1px solid #dbe5f3;
+  border-radius: 50%;
+  background: #f4f7fc;
+}
+
+.app-update-installing-mark i {
+  width: 18px;
+  height: 18px;
+  border: 2px solid #d7e1f0;
+  border-top-color: #245ce8;
+  border-radius: 50%;
+  animation: app-update-spin 800ms linear infinite;
+}
+
+.app-update-installing h3 {
+  margin: 2px 0 -5px;
+  color: #304966;
+  font-size: 14px;
+}
+
+@keyframes app-update-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 760px) {
+  .welcome-header {
+    padding-left: 24px;
+    padding-right: 24px;
+  }
+
+  .modal.app-update-dialog {
+    width: calc(100vw - 24px);
+    max-height: calc(100vh - 24px);
+  }
+
+  .app-update-dialog .modal-head,
+  .app-update-dialog .modal-body,
+  .app-update-dialog .modal-foot.app-update-foot {
+    padding-left: 18px;
+    padding-right: 18px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-update-chip,
+  .app-update-progress-track i,
+  .app-update-installing-mark i {
+    animation: none;
+    transition: none;
+  }
+}

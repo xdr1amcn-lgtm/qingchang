@@ -187,13 +187,13 @@ button.qc-hotkey-badge.is-missing:hover{background:#edf3ff;border-color:#b9cdf1;
 .quick-entry-lede{font-size:12px;line-height:1.7;color:var(--qs-muted);margin:0 0 14px}
 .quick-accounting-date{margin:0 0 14px;padding:9px 11px;border-radius:8px;background:#F7F9FD;color:#65758B;font-size:12px;line-height:1.7}
 .quick-accounting-date b{color:#334963}
-.quick-entry-primary{display:grid;grid-template-columns:1.25fr .75fr;gap:14px;margin-bottom:14px}
+.quick-entry-primary{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;margin-bottom:14px}
 .quick-field{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:12px;color:var(--qs-muted)}
 .quick-field>span{font-size:13px;font-weight:600;color:#334963;line-height:1.4}
 .quick-field input,.quick-field textarea,.quick-field select{width:100%;height:40px;border:1px solid #DCE4EF;border-radius:8px;background:#fff;color:var(--qs-ink);font:inherit;font-size:14px;padding:0 12px;outline:0}
 .quick-field textarea{height:88px;padding:10px 12px;line-height:1.6;resize:vertical}
 .quick-field input:focus,.quick-field textarea:focus,.quick-field select:focus{border-color:#8FB2F2;box-shadow:0 0 0 3px #245CEB14}
-.quick-field input::placeholder,.quick-field textarea::placeholder{color:#9AA8B8}
+.qingchang-shell input::placeholder,.qingchang-shell textarea::placeholder,.modal input::placeholder,.modal textarea::placeholder{color:#a3b1c2;font-weight:400;opacity:1}
 .quick-field small{font-size:11px;line-height:1.6;color:var(--qs-muted)}
 .quick-income-field input{font-size:18px;font-weight:600;font-variant-numeric:tabular-nums}
 .quick-mode-fieldset{border:0;padding:0;margin:0 0 14px;min-width:0}
@@ -640,6 +640,8 @@ button.qc-hotkey-badge.is-missing:hover{background:#edf3ff;border-color:#b9cdf1;
 
 .accounting-record-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:5px;color:#8290a3;font-size:10px}
 .accounting-record-meta .pill{font-size:9px}
+.accounting-split-pill{background:#eef4ff!important;color:#245ce8!important}
+.accounting-ledger-table td>small{display:block;margin-top:4px;color:#7b8ba0;font-size:10px;font-weight:400;white-space:nowrap}
 .accounting-period-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:0 0 16px}
 .accounting-period-strip article{display:grid;grid-template-columns:1fr auto;gap:3px 12px;padding:12px 14px;border:1px solid #dfe7f1;border-radius:10px;background:#fff}
 .accounting-period-strip span,.accounting-period-strip small{color:#718197;font-size:10px;line-height:1.5}
@@ -922,3 +924,319 @@ button.qc-hotkey-badge.is-missing:hover{background:#edf3ff;border-color:#b9cdf1;
 
 .quick-income-meta{justify-content:flex-end!important;min-height:0;margin:0 0 8px!important}
 .quick-income-meta .pill{margin-left:auto}
+
+/* v0.17.0 rental balance linkage */
+.quick-no-lease-hint{
+  margin:1px 0 0;
+  padding:8px 10px;
+  border-radius:8px;
+  background:#f8fafc;
+  color:#718197;
+  font-size:11px;
+  line-height:1.55
+}
+.quick-ratio-compact{display:flex;align-items:center;margin:2px 0 4px}
+.quick-ratio-compact .quick-detail-toggle{min-height:27px;padding:0 9px;font-size:11px}
+.quick-manual-cash-grid,.quick-manual-asset-grid{gap:10px 12px}
+.quick-asset-manual-panel .quick-manual-result{background:#f6f9ff}
+.quick-progress-stack{display:grid;gap:8px;margin-bottom:14px}
+.quick-progress-card{
+  display:grid;
+  grid-template-columns:minmax(0,1fr) auto;
+  align-items:center;
+  gap:14px;
+  margin:0;
+  padding:12px 15px;
+  border-color:#dce8ff;
+  background:linear-gradient(180deg,#fbfdff,#f7faff);
+  animation:quick-progress-in var(--dur-state,200ms) var(--ease-apple,cubic-bezier(.22,1,.36,1)) both
+}
+.quick-progress-card.is-leaving{
+  pointer-events:none;
+  animation:quick-progress-out var(--dur-surface-out,150ms) var(--ease-exit,cubic-bezier(.4,0,1,1)) both
+}
+.quick-progress-main{min-width:0}
+.quick-progress-main .quick-label{display:block;margin-bottom:3px;color:#245ce8}
+.quick-progress-main h2{margin:0;color:#294766;font-size:15px;line-height:1.35}
+.quick-progress-mode{display:inline-block;margin-left:8px;padding:2px 7px;border-radius:999px;background:#edf3ff;color:#526b92;font-size:11px;font-weight:650;line-height:1.45;vertical-align:1px;white-space:nowrap}
+.quick-progress-main p{
+  display:flex;
+  align-items:baseline;
+  gap:6px 12px;
+  flex-wrap:wrap;
+  margin:5px 0 0;
+  color:#74849a;
+  font-size:11px;
+  line-height:1.55
+}
+.quick-progress-main p b{color:#314e73;font-size:12px}
+.quick-progress-main time{color:#526782;font-variant-numeric:tabular-nums}
+.quick-progress-actions{display:flex;align-items:center;gap:6px;justify-content:flex-end}
+.quick-entry-foot [data-act="modal-submit"]{
+  min-width:146px;
+  transition:
+    background-color var(--dur-state,200ms) var(--ease-apple,cubic-bezier(.22,1,.36,1)),
+    border-color var(--dur-state,200ms) var(--ease-apple,cubic-bezier(.22,1,.36,1)),
+    color var(--dur-state,200ms) var(--ease-apple,cubic-bezier(.22,1,.36,1)),
+    transform var(--dur-micro,110ms) var(--ease-apple,cubic-bezier(.22,1,.36,1))
+}
+.quick-manual-card b,.quick-manual-result,.quick-progress-main{font-variant-numeric:tabular-nums}
+@keyframes quick-progress-in{
+  from{opacity:0;transform:translateY(6px)}
+  to{opacity:1;transform:translateY(0)}
+}
+@keyframes quick-progress-out{
+  from{opacity:1;transform:translateY(0)}
+  to{opacity:0;transform:translateY(-5px)}
+}
+@media(max-width:760px){
+  .quick-progress-card{grid-template-columns:1fr}
+  .quick-progress-actions{justify-content:flex-start}
+}
+@media(prefers-reduced-motion:reduce){
+  .quick-progress-card,.quick-progress-card.is-leaving{animation:none!important}
+  .quick-entry-foot [data-act="modal-submit"]{transition:none!important}
+}
+
+/* Second-pass three-second quick entry: one decision row, one primary path. */
+.quick-primary-dashboard.without-pending{
+  grid-template-columns:minmax(260px,1.35fr) minmax(250px,1fr)
+}
+.quick-entry-dialog{
+  max-height:calc(100vh - 24px)
+}
+.quick-entry-dialog>.modal-head{
+  padding:12px 20px
+}
+.quick-entry-body{
+  padding:0 20px 12px!important
+}
+.quick-entry-foot{
+  padding:10px 20px!important
+}
+.quick-foot-net b{
+  font-size:19px
+}
+.quick-foot-net small{
+  font-size:11px
+}
+.quick-form-section{
+  padding:11px 0 12px
+}
+.quick-form-section:first-of-type{
+  padding-top:2px
+}
+.quick-entry-primary{
+  grid-template-columns:minmax(0,1fr) clamp(70px,15vw,128px) auto;
+  align-items:end;
+  gap:10px;
+  margin-bottom:0
+}
+.quick-entry-primary .quick-field{gap:4px}
+.quick-entry-primary input[type="number"]{height:38px;font-variant-numeric:tabular-nums}
+.quick-income-field input{font-size:17px}
+.quick-percent-input{position:relative;display:block}
+.quick-percent-input input{padding-right:30px}
+.quick-percent-input i{position:absolute;right:10px;top:50%;transform:translateY(-50%);pointer-events:none;color:#65758b;font:normal 13px/1 system-ui}
+.quick-split-field .quick-split-segment{grid-auto-columns:minmax(44px,1fr);height:38px}
+.quick-split-field .qc-segment-option{min-height:0;height:100%;padding:0 10px}
+#quick-commission-preview{display:block;padding-top:4px;color:#52657d;font-size:12px;line-height:1.5;font-variant-numeric:tabular-nums}
+#quick-commission-preview.is-error{color:var(--qs-red)}
+.quick-lease-picker{
+  gap:4px
+}
+.quick-lease-picker select{
+  height:36px
+}
+.quick-lease-picker small{
+  margin-top:0
+}
+.quick-more-entry-row{
+  display:flex;
+  margin-top:8px
+}
+.quick-more-entry{
+  appearance:none;
+  display:inline-flex;
+  align-items:center;
+  gap:7px;
+  min-height:30px;
+  padding:0 11px;
+  border:1px solid #e1e8f2;
+  border-radius:999px;
+  background:#f8fafc;
+  color:#38506f;
+  font:600 12px/1.4 inherit;
+  cursor:pointer
+}
+.quick-more-entry small{
+  color:#7b8da3;
+  font-size:11px;
+  font-weight:500
+}
+.quick-more-entry>b{
+  display:grid;
+  place-items:center;
+  min-width:18px;
+  height:18px;
+  padding:0 5px;
+  border-radius:999px;
+  background:#edf3ff;
+  color:#245ce8;
+  font-size:10px
+}
+.quick-more-entry:hover,.quick-more-entry.is-open{
+  border-color:#b9cbf0;
+  background:#f4f7ff;
+  color:#245ce8
+}
+.quick-more-menu>.quick-detail-toggles{
+  margin:8px 0 0
+}
+.quick-form-section-head.quick-rental-section-head{
+  align-items:center;
+  gap:10px;
+  margin-bottom:8px
+}
+.quick-rental-head-actions{
+  display:flex;
+  align-items:center;
+  justify-content:flex-end;
+  gap:7px;
+  min-width:0
+}
+.quick-rental-fill-toggle{
+  justify-self:auto
+}
+.quick-rental-fill-toggle .qc-segment-option{
+  min-height:28px;
+  padding:0 10px;
+  font-size:11px
+}
+.quick-single-cost .qc-billing-choice-grid{
+  margin-top:7px
+}
+.quick-single-cost .qc-billing-choice{
+  min-height:54px;
+  align-items:center;
+  padding:8px 9px;
+  gap:6px
+}
+.quick-single-cost .qc-billing-choice b{
+  font-size:12px
+}
+.quick-single-cost .qc-billing-choice small{
+  margin-top:2px;
+  font-size:10px;
+  line-height:1.35
+}
+.quick-manual-list{
+  gap:8px
+}
+.quick-manual-card{
+  padding:10px 12px
+}
+.quick-balance-head{
+  align-items:center;
+  padding-bottom:6px
+}
+.quick-manual-copy{
+  min-width:0;
+  display:grid;
+  gap:4px
+}
+.quick-manual-titleline{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  min-width:0
+}
+.quick-manual-titleline>b{
+  font-size:13px;
+  line-height:1.35
+}
+.quick-manual-copy>small{
+  color:#718197;
+  font-size:11px;
+  line-height:1.45
+}
+.quick-ratio-pill{
+  appearance:none;
+  flex:none;
+  min-height:24px;
+  padding:0 8px;
+  border:1px solid #dce7f5;
+  border-radius:999px;
+  background:#f3f7fc;
+  color:#526b8b;
+  font:600 11px/1 inherit;
+  cursor:pointer
+}
+.quick-ratio-pill:hover,.quick-ratio-pill.is-open{
+  border-color:#b9cbee;
+  background:#eef4ff;
+  color:#245ce8
+}
+.quick-ratio-collapse{
+  margin-top:2px
+}
+.quick-manual-card-actions{
+  align-items:center;
+  gap:8px;
+  min-height:24px
+}
+.quick-manual-label{
+  white-space:nowrap
+}
+.quick-manual-label input{
+  width:142px;
+  height:28px
+}
+.quick-manual-amount-grid{
+  gap:8px 10px;
+  padding:4px 0 7px
+}
+.quick-manual-amount-field{
+  gap:3px
+}
+.quick-manual-amount-field .input{
+  height:36px
+}
+.quick-manual-amount-field .quick-amount-help{
+  min-height:16px
+}
+.quick-extras-toggle{
+  min-height:28px
+}
+.quick-manual-result{
+  margin-top:8px;
+  padding:8px 10px
+}
+.quick-manual-result-head b{
+  font-size:17px
+}
+.quick-manual-result p{
+  margin-top:3px;
+  line-height:1.5
+}
+.quick-manual-override{
+  margin-top:7px
+}
+.quick-balance-override-box{
+  margin-top:7px
+}
+.quick-balance-override-box>summary{
+  padding:3px 0
+}
+.quick-entry-dialog .quick-detail-toggle{
+  min-height:27px;
+  font-size:11px
+}
+.quick-entry-dialog .quick-accounting-date{
+  margin-bottom:8px
+}
+@media(max-width:960px){
+  .quick-primary-dashboard.without-pending{
+    grid-template-columns:minmax(0,1fr) minmax(210px,.8fr)
+  }
+}

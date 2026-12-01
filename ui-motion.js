@@ -17,6 +17,7 @@ window.QingchangMotion = (() => {
     '.workflow-phases .active',
     '.role-switch .active',
     '.settings-tabs .is-active',
+    '.optimization-tabs .optimization-tab.is-active',
     '.account-view-tabs:not(.rental-view-tabs) button.active',
     '.rental-view-tabs button.active',
     '.quick-filter button.is-active'
@@ -363,6 +364,29 @@ window.QingchangMotion = (() => {
     ], { duration: 160, easing: EASE_APPLE });
   }
 
+  function settle(node, options = {}) {
+    if (!node) return null;
+    cancelNodeAnimations(node);
+    return animate(node, [
+      { opacity: 0, transform: `translateY(${Number(options.fromY) || 6}px)` },
+      { opacity: 1, transform: 'translateY(0)' }
+    ], {
+      duration: options.duration || DURATION.state,
+      delay: Math.max(0, Number(options.delay) || 0),
+      easing: EASE_APPLE
+    });
+  }
+
+  function springPop(node) {
+    if (!node) return null;
+    cancelNodeAnimations(node);
+    return animate(node, [
+      { transform: 'scale(.78)' },
+      { transform: 'scale(1.12)' },
+      { transform: 'scale(1)' }
+    ], { duration: DURATION.state, easing: EASE_SPRING });
+  }
+
   function syncChoiceStates(root = document) {
     for (const card of root.querySelectorAll?.(CHOICE_CARDS) || []) {
       const input = card.querySelector?.('input[type="radio"],input[type="checkbox"]');
@@ -411,6 +435,8 @@ window.QingchangMotion = (() => {
     shakeError,
     copySuccess,
     valuePulse,
+    settle,
+    springPop,
     syncChoiceStates,
     action
   };

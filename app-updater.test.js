@@ -7,6 +7,7 @@ const fsSync = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { EventEmitter } = require('node:events');
 const {
   compareVersions,
   validateManifest,
@@ -16,6 +17,7 @@ const {
 } = require('./app-updater');
 const {
   resolveFeedUrls,
+  resolveBetaUpdateUrl,
   isAllowedUpdateUrl
 } = require('./update-config');
 const updateUi = require('./update-ui-model');
@@ -75,13 +77,10 @@ test('update URLs enforce HTTPS and explicit localhost test opt-in', () => {
   assert.equal(isAllowedUpdateUrl('http://127.0.0.1:8123/latest.json', { allowLocalhost: true }), true);
   assert.equal(isAllowedUpdateUrl('http://localhost:8123/latest.json', { allowLocalhost: true }), true);
   assert.equal(isAllowedUpdateUrl('http://localhost.example:8123/latest.json', { allowLocalhost: true }), false);
-  assert.deepEqual(resolveFeedUrls({ env: {} }), []);
-  assert.deepEqual(
-    resolveFeedUrls({
-      env: { QINGCHANG_UPDATE_FEED_URL: 'https://pub-example.r2.dev/qingchang/latest.json' }
-    }),
-    ['https://pub-example.r2.dev/qingchang/latest.json']
-  );
+  assert.deepEqual(resolveFeedUrls({ env: {} }), [
+    'https://qingchang-api.xdr1amcn.workers.dev/api/update/stable',
+    'https://pub-b0bb9f8de3ef47b188a0ec7a51450ffa.r2.dev/qingchang/latest.json'
+  ]);
   assert.deepEqual(
     resolveFeedUrls({
       env: {
@@ -90,6 +89,19 @@ test('update URLs enforce HTTPS and explicit localhost test opt-in', () => {
       }
     }),
     ['http://127.0.0.1:7777/latest.json']
+  );
+  assert.equal(
+    resolveBetaUpdateUrl({
+      env: {
+        QINGCHANG_BETA_UPDATE_URL: 'http://127.0.0.1:7777/beta',
+        QINGCHANG_UPDATE_ALLOW_LOCALHOST: '1'
+      }
+    }),
+    'http://127.0.0.1:7777/beta'
+  );
+  assert.equal(
+    resolveBetaUpdateUrl({ env: {} }),
+    'https://qingchang-api.xdr1amcn.workers.dev/api/update/beta'
   );
   assert.throws(
     () => resolveFeedUrls({ env: { QINGCHANG_UPDATE_FEED_URL: 'http://example.com/latest.json' } }),
@@ -149,6 +161,127 @@ test('checkForUpdates treats current or older manifests as up to date', async t 
     assert.equal(status.availableVersion, '');
     await assert.rejects(updater.downloadUpdate(), /还没有发现可下载/);
   }
+});
+
+test('stable channel falls back to the R2-compatible secondary source in the same check', async t => {
+  const dataDir = await tempDirectory(t);
+  const bytes = Buffer.concat([Buffer.from('MZ'), Buffer.alloc(128, 2)]);
+  const manifest = manifestFor(bytes, { version: '0.16.0' });
+  const calls = [];
+  const updater = createAppUpdater({
+    currentVersion: '0.15.2',
+    userDataDir: dataDir,
+    feedUrls: [
+      'https://primary.invalid/api/update/stable',
+      'https://fallback.invalid/qingchang/latest.json'
+    ],
+    allowLocalhost: true,
+    fetchImpl: async url => {
+      calls.push(url);
+      if (url.includes('primary.invalid')) return new Response('primary unavailable', { status: 503 });
+      return new Response(JSON.stringify(manifest), { status: 200 });
+    }
+  });
+  const status = await updater.checkForUpdates();
+  assert.equal(status.phase, 'available');
+  assert.equal(status.channel, 'stable');
+  assert.equal(status.availableVersion, '0.16.0');
+  assert.deepEqual(calls, [
+    'https://primary.invalid/api/update/stable',
+    'https://fallback.invalid/qingchang/latest.json'
+  ]);
+});
+
+test('beta channel posts the access code and anonymous ID without a real network request', async t => {
+  const dataDir = await tempDirectory(t);
+  const bytes = Buffer.concat([Buffer.from('MZ'), Buffer.alloc(96, 3)]);
+  const manifest = manifestFor(bytes, { version: '0.17.0-beta.1' });
+  const posts = [];
+  const updater = createAppUpdater({
+    currentVersion: '0.16.1',
+    userDataDir: dataDir,
+    feedUrls: [],
+    betaUrl: 'https://beta.invalid/api/update/beta',
+    getChannel: () => 'beta',
+    getBetaAccessCode: () => 'TEST-ONLY-CODE',
+    getAnonId: () => '0123456789abcdef0123456789abcdef',
+    fetchImpl: async (url, init = {}) => {
+      posts.push({ url, method: init.method, headers: init.headers, body: JSON.parse(init.body) });
+      return new Response(JSON.stringify(manifest), { status: 200 });
+    }
+  });
+  const status = await updater.checkForUpdates();
+  assert.equal(status.phase, 'available');
+  assert.equal(status.channel, 'beta');
+  assert.equal(status.availableVersion, '0.17.0-beta.1');
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].url, 'https://beta.invalid/api/update/beta');
+  assert.equal(posts[0].method, 'POST');
+  assert.equal(posts[0].headers['Content-Type'], 'application/json');
+  assert.deepEqual(posts[0].body, {
+    code: 'TEST-ONLY-CODE',
+    anonId: '0123456789abcdef0123456789abcdef',
+    version: '0.16.1'
+  });
+});
+
+test('beta channel without a code returns guidance without sending a request', async t => {
+  const dataDir = await tempDirectory(t);
+  let requests = 0;
+  const updater = createAppUpdater({
+    currentVersion: '0.16.1',
+    userDataDir: dataDir,
+    feedUrls: [],
+    betaUrl: 'https://beta.invalid/api/update/beta',
+    getChannel: () => 'beta',
+    getBetaAccessCode: () => '',
+    fetchImpl: async () => {
+      requests += 1;
+      return new Response('{}', { status: 200 });
+    }
+  });
+  await assert.rejects(updater.checkForUpdates(), /请先输入群内测码/);
+  assert.equal(requests, 0);
+  assert.equal(updater.getStatus().phase, 'error');
+});
+
+test('beta HTTP 403 returns the server friendly error and switching to stable recovers', async t => {
+  const dataDir = await tempDirectory(t);
+  const bytes = Buffer.concat([Buffer.from('MZ'), Buffer.alloc(64, 8)]);
+  const stableManifest = manifestFor(bytes, { version: '0.16.2' });
+  let channel = 'beta';
+  let betaPosts = 0;
+  const updater = createAppUpdater({
+    currentVersion: '0.16.1',
+    userDataDir: dataDir,
+    feedUrls: ['https://stable.invalid/api/update/stable'],
+    betaUrl: 'https://beta.invalid/api/update/beta',
+    getChannel: () => channel,
+    getBetaAccessCode: () => 'EXPIRED-CODE',
+    getAnonId: () => 'fedcba9876543210fedcba9876543210',
+    fetchImpl: async (url, init = {}) => {
+      if (url.includes('beta.invalid')) {
+        betaPosts += 1;
+        assert.equal(init.method, 'POST');
+        return new Response(JSON.stringify({
+          error: '内测码无效或已换期，请在轻场交流群公告查看最新免费内测码'
+        }), { status: 403 });
+      }
+      return new Response(JSON.stringify(stableManifest), { status: 200 });
+    }
+  });
+  await assert.rejects(
+    updater.checkForUpdates(),
+    /内测码无效或已换期，请在轻场交流群公告查看最新免费内测码/
+  );
+  assert.equal(updater.getStatus().phase, 'error');
+  assert.equal(updater.getStatus().channel, 'beta');
+  channel = 'stable';
+  const stable = await updater.checkForUpdates();
+  assert.equal(stable.phase, 'available');
+  assert.equal(stable.channel, 'stable');
+  assert.equal(stable.availableVersion, '0.16.2');
+  assert.equal(betaPosts, 1);
 });
 
 test('update check timeout covers a stalled response body', async t => {
@@ -328,13 +461,18 @@ test('install waits for renderer flush and starts detached silent installer with
     prepareInstall: async () => calls.push('flush'),
     spawnImpl: (file, args, spawnOptions) => {
       calls.push({ file, args, spawnOptions });
-      return { unref() {} };
-    }
+      const child = new EventEmitter();
+      child.unref = () => calls.push('unref');
+      setImmediate(() => { calls.push('spawn'); child.emit('spawn'); });
+      return child;
+    },
+    onLaunched: () => calls.push('handoff')
   });
   await updater.checkForUpdates();
   await updater.downloadUpdate();
   const result = await updater.installUpdate();
   assert.equal(calls[0], 'flush');
+  assert.deepEqual(calls.slice(2), ['spawn', 'unref', 'handoff']);
   const spawned = calls[1];
   assert.equal(spawned.file, path.join(dataDir, 'updates', 'qingchang-0.16.0-setup.exe'));
   assert.deepEqual(spawned.args.slice(0, INSTALLER_ARGS.length), INSTALLER_ARGS);
@@ -342,8 +480,39 @@ test('install waits for renderer flush and starts detached silent installer with
   assert.equal(spawned.spawnOptions.detached, true);
   assert.equal(spawned.spawnOptions.stdio, 'ignore');
   assert.equal(spawned.spawnOptions.windowsHide, false);
+  assert.ok(spawned.args.includes('/SILENT'));
+  assert.ok(spawned.args.includes('/AUTORESTART=1'));
+  assert.equal(spawned.args.includes('/VERYSILENT'), false);
+  assert.equal(spawned.args.includes('/AUTORESTART'), false, '无值参数只保留给旧安装包兼容');
   assert.equal(result.version, '0.16.0');
   assert.equal(updater.getStatus().phase, 'installing');
+});
+
+test('安装器异步启动失败保留窗口与已下载文件，用户可以直接重试', async t => {
+  const dataDir = await tempDirectory(t);
+  const bytes = Buffer.concat([Buffer.from('MZ'), Buffer.alloc(64, 6)]);
+  const manifest = manifestFor(bytes);
+  let attempts = 0, exits = 0;
+  const updater = createAppUpdater({
+    currentVersion: '0.15.2', userDataDir: dataDir, feedUrls: ['https://updates.invalid/latest.json'],
+    fetchImpl: async url => new Response(url.endsWith('.json') ? JSON.stringify(manifest) : bytes),
+    spawnImpl: () => {
+      const child = new EventEmitter();
+      child.unref = () => {};
+      attempts++;
+      setImmediate(() => attempts === 1 ? child.emit('error', new Error('mock denied')) : child.emit('spawn'));
+      return child;
+    },
+    onLaunched: () => exits++
+  });
+  await updater.checkForUpdates();
+  await updater.downloadUpdate();
+  await assert.rejects(updater.installUpdate(), /安装程序未能启动/);
+  assert.equal(updater.getStatus().phase, 'ready');
+  assert.match(updater.getStatus().message, /轻场会保持打开/);
+  assert.equal(exits, 0);
+  await updater.installUpdate();
+  assert.equal(exits, 1);
 });
 
 test('background update notices never interrupt recording or live sessions', () => {
@@ -353,4 +522,38 @@ test('background update notices never interrupt recording or live sessions', () 
   assert.equal(updateUi.shouldAnnounceUpdate(status, { liveActive: true }), false);
   assert.equal(updateUi.isUpdateAttention({ phase: 'ready' }), true);
   assert.equal(updateUi.isUpdateAttention({ phase: 'idle' }), false);
+});
+
+test('renderer update surface auto-opens safely and delays exit for the install notice', () => {
+  const app = fsSync.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const main = fsSync.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+  assert.match(app, /kind:'app-update'/);
+  assert.match(app, /data-update-chip/);
+  assert.match(app, /data-act="open-update-modal"/);
+  assert.match(app, /shouldAutoOpenUpdateModal/);
+  assert.match(app, /dismissedUpdateVersion/);
+  assert.match(app, /INSTALL_WAIT_HINT/);
+  assert.match(app, /INSTALLING_HINT/);
+  assert.match(app, /data-update-modal-percent/);
+  assert.match(main, /setTimeout\(\(\)=>app\.quit\(\),1000\)/);
+  assert.doesNotMatch(main, /setTimeout\(\(\)=>app\.quit\(\),80\)/);
+});
+
+test('updater and telemetry IPC handlers reject untrusted renderer senders', () => {
+  const source = fsSync.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
+  for (const name of [
+    'qingchang:updater-status',
+    'qingchang:updater-check',
+    'qingchang:updater-download',
+    'qingchang:updater-cancel',
+    'qingchang:updater-install',
+    'qingchang:telemetry-track'
+  ]) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    assert.match(
+      source,
+      new RegExp(`ipcMain\\.handle\\('${escaped}',[\\s\\S]{0,120}if\\(!senderOk\\(event\\)\\)`),
+      `${name} must authenticate the sender`
+    );
+  }
 });

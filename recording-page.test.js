@@ -30,6 +30,10 @@ test('idle page keeps settings in one summary line and gives the recording list 
   assert.match(html, /已找到三角洲行动/);
   assert.doesNotMatch(html, /GAME CAPTURE/);
   assert.match(html, /data-act="recording-start"/);
+  assert.match(html, /class="recording-highlight-handoff"/);
+  assert.match(html, /高光剪辑 · 自动挑出击杀与灭队/);
+  assert.match(html, /自动剔除助攻和小兵；支持轻场录屏、N 卡即时回放与 OBS 录像，不会修改原文件/);
+  assert.match(html, /data-act="recording-subpage" data-subpage="highlight">进入高光剪辑<\/button>/);
   assert.match(html, /快捷键 <span class="qc-hotkey-badge"><kbd class="qc-kbd">Ctrl<\/kbd><i aria-hidden="true">\+<\/i><kbd class="qc-kbd">Alt<\/kbd><i aria-hidden="true">\+<\/i><kbd class="qc-kbd">R<\/kbd><\/span>/);
   assert.match(html, /data-act="recording-toggle-settings"/);
   assert.match(html, /省空间 1080p·30帧/);
@@ -124,6 +128,7 @@ test('saved state shows the finished duration and opens the new recording', () =
   });
   assert.match(saved, /录像已保存 <em>· 30 分 32 秒<\/em>/);
   assert.match(saved, /data-act="recording-play" data-id="saved-1"[^>]*>播放录像<\/button>/);
+  assert.match(saved, /data-act="recording-highlight" data-id="saved-1"[^>]*>提取本局高光<\/button>/);
   assert.match(saved, /data-act="recording-start"[^>]*>再次录制<\/button>/);
 });
 
@@ -137,6 +142,7 @@ test('recent recordings show time, duration, actual media details and play insid
   assert.match(html, /recording-viewer-video/);
   assert.match(html, /class="recording-file-name" title="三角洲行动_2026-11-19_21-14-05_这是一条用于检查超长中文文件名省略布局的录像\.mp4"/);
   assert.match(html, /data-act="recording-play" data-id="r1"[^>]*>播放<\/button>/);
+  assert.match(html, /data-act="recording-highlight" data-id="r1" title="自动识别本段录像中的击杀与灭队，不修改原文件"[^>]*>提取高光<\/button>/);
   assert.match(html, /data-act="recording-remove" data-id="r1"[^>]*>删除<\/button>/);
   assert.match(html, /class="recording-viewer-head"/);
   assert.match(html, /class="recording-viewer-stage"/);
@@ -188,11 +194,42 @@ test('page keeps capture, audio and FFmpeg explanations inside collapsed technic
   });
   assert.match(html, /<details class="recording-tech-details"><summary>录制方式与来源<\/summary>/);
   assert.match(html, /Windows Graphics Capture 只采集游戏窗口/);
-  assert.match(html, /不会再回退到 GDI 桌面捕获/);
+  assert.match(html, /不会再回退到 GDI 或 CPU 软件编码/);
   assert.match(html, /WASAPI/);
   assert.match(html, /FFmpeg 只负责合并音轨/);
   assert.match(html, /不需要安装 OBS/);
   assert.doesNotMatch(html, /MediaRecorder|Windows Graphics Capture 与 Media Foundation/);
+});
+
+test('recording scope defaults to the game window and exposes an Apple-style two-choice control', () => {
+  const html = P.render(state, { status: menuState('idle'), settingsOpen:true });
+  assert.equal((html.match(/data-recording-setting="captureScope"/g) || []).length, 2);
+  assert.match(html, /value="window" checked/);
+  assert.match(html, /value="monitor"/);
+  assert.match(html, /仅录游戏窗口（推荐）/);
+  assert.match(html, /录整个显示器（兼容兜底）/);
+  assert.match(html, /游戏窗口 · 2560×1440 · 游戏音开/);
+  assert.doesNotMatch(html, /recording-scope-warning/);
+});
+
+test('monitor fallback keeps capture available without a game window and shows the exact privacy warning', () => {
+  const monitor = M.normalizeSettings({ captureScope:'monitor' });
+  const html = P.render(state, {
+    status: menuState('idle', {
+      settings: monitor,
+      recordingWindow: { found:false, message:'没有找到三角洲游戏窗口。' }
+    }),
+    settingsOpen:true
+  });
+  assert.match(html, /准备录制整个显示器/);
+  assert.match(html, /data-act="recording-start">开始录制<\/button>/);
+  assert.match(html, /整个显示器 · 开录时按鼠标所在屏幕确定范围 · 游戏音开/);
+  assert.match(html, /value="monitor" checked/);
+  assert.match(html, /class="recording-scope-warning" role="status"/);
+  assert.match(html, /兼容兜底模式/);
+  assert.match(html, /会录制鼠标所在整个显示器，切出游戏时会录到桌面内容；建议在游戏屏幕内按快捷键开录，仅在游戏窗口录不到或全屏不兼容时切换使用。/);
+  assert.match(html, /始终使用纯显卡捕获与编码/);
+  assert.match(html, /不会再回退到 GDI 或 CPU 软件编码/);
 });
 
 test('a recording whose sound failed keeps the recovery action and progress visible', () => {

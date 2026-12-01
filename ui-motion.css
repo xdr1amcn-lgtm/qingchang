@@ -36,7 +36,7 @@ button.sm:not(:disabled):active,.btn.sm:not(:disabled):active{transform:scale(.9
 .qingchang-shell .nav-link[data-nav="settings"]{position:relative}
 .qingchang-shell .nav-update-dot{position:absolute;right:15px;top:13px;width:7px;height:7px;border-radius:50%;background:#245ce8;box-shadow:0 0 0 3px #245ce814;pointer-events:none}
 .qingchang-shell .nav-link[data-nav="settings"].is-active .nav-update-dot{right:10px;background:#fff;box-shadow:0 0 0 2px #245ce833}
-:is(.workflow-phases,.settings-tabs,.account-view-tabs,.rental-view-tabs,.quick-filter) .q-marker-moving::after{visibility:hidden}
+:is(.workflow-phases,.settings-tabs,.optimization-tabs,.account-view-tabs,.rental-view-tabs,.quick-filter) .q-marker-moving::after{visibility:hidden}
 .qc-collapse-caret{display:inline-block;width:7px;height:7px;flex:none;margin-left:7px;border-right:1.7px solid currentColor;border-bottom:1.7px solid currentColor;transform:rotate(45deg);transform-origin:center;transition:transform 180ms var(--ease-apple)}
 :is(.is-open,[aria-expanded="true"])>.qc-collapse-caret,
 :is(.is-open,[aria-expanded="true"]) .qc-collapse-caret{transform:rotate(225deg)}

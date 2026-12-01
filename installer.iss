@@ -1,5 +1,5 @@
 #define MyAppName "轻场"
-#define MyAppVersion "0.16.1"
+#define MyAppVersion "0.17.1"
 #define MyAppPublisher "凡梦大王"
 #define MyAppExeName "轻场.exe"
 
@@ -9,7 +9,7 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-VersionInfoVersion=0.16.1.0
+VersionInfoVersion=0.17.1.0
 VersionInfoCompany={#MyAppPublisher}
 DefaultDirName={localappdata}\Programs\轻场
 DefaultGroupName=轻场
@@ -19,12 +19,12 @@ DisableWelcomePage=yes
 DisableDirPage=no
 PrivilegesRequired=lowest
 OutputDir=release-inno
-OutputBaseFilename=轻场-0.16.1-安装包
+OutputBaseFilename=轻场-0.17.1-安装包
 SetupIconFile=assets\qingchang.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName=轻场
-Compression=lzma2/ultra64
-SolidCompression=yes
+Compression=lzma2/fast
+SolidCompression=no
 WizardStyle=modern
 WizardSmallImageFile=build\installerSmall.bmp
 WizardSizePercent=100
@@ -46,10 +46,10 @@ Source: "release\win-unpacked\*"; DestDir: "{app}"; Flags: ignoreversion recurse
 
 [Icons]
 Name: "{group}\轻场"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
-Name: "{autodesktop}\轻场"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
+Name: "{autodesktop}\轻场"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Check: ShouldCreateDesktopIcon
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Parameters: ""; WorkingDir: "{app}"; Flags: nowait; Check: ShouldAutoRestart
+Filename: "{app}\{#MyAppExeName}"; Parameters: ""; WorkingDir: "{app}"; Flags: nowait shellexec; Check: ShouldAutoRestart
 
 [Code]
 var
@@ -66,10 +66,24 @@ var
 
 function ShouldAutoRestart(): Boolean;
 var
-  RestartValue: String;
+  Index: Integer;
+  ParamValue: String;
 begin
-  RestartValue := Uppercase(ExpandConstant('{param:AUTORESTART|0}'));
-  Result := (RestartValue <> '0') and (RestartValue <> 'FALSE');
+  Result := False;
+  for Index := 1 to ParamCount do
+  begin
+    ParamValue := Uppercase(ParamStr(Index));
+    if (ParamValue = '/AUTORESTART') or (ParamValue = '/AUTORESTART=1') then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
+function ShouldCreateDesktopIcon(): Boolean;
+begin
+  Result := not ShouldAutoRestart();
 end;
 
 procedure AddBrand(Page: TWizardPage; const HeadingText, Line1Text, Line2Text: String);
@@ -171,6 +185,8 @@ var
 begin
   WizardForm.Color := clWhite;
   WizardForm.MainPanel.Color := clWhite;
+  if ShouldAutoRestart() then
+    WizardForm.Caption := '正在更新轻场';
   WizardForm.NextButton.Visible := False;
   WizardForm.BackButton.Visible := False;
   WizardForm.CancelButton.Visible := False;
@@ -336,6 +352,12 @@ begin
   end
   else if CurPageID = wpInstalling then
   begin
+    if ShouldAutoRestart() then
+    begin
+      WizardForm.Caption := '正在更新轻场';
+      WizardForm.PageNameLabel.Caption := '正在更新轻场 {#MyAppVersion}';
+      WizardForm.PageDescriptionLabel.Caption := '正在更新程序文件，完成后会自动重新打开轻场，请稍候…';
+    end;
     Footer.Visible := False;
     ActionPanel.Visible := False;
     CancelText.Visible := False;

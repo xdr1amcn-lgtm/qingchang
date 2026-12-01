@@ -8,27 +8,44 @@
 .rental-save-check{display:flex;align-items:center;gap:7px;margin-top:11px;font-size:12px;color:#63748b}
 .rental-save-check[hidden]{display:none!important}
 .rental-form-grid{align-items:start}
+.qingchang-shell :is(input,textarea)::placeholder,.modal :is(input,textarea)::placeholder{color:#a3b1c2;font-weight:400;opacity:1}
 .rental-form-grid .field{min-height:0}
 .rental-form-grid .field>label{min-height:18px;display:flex;align-items:center}
 .rental-form-note{margin:10px 0 0;font-size:12px;line-height:1.7;color:#63748b}
+.rental-opening-balance{margin-top:13px;padding:12px;border:1px solid #e4ebf5;border-radius:10px;background:#f8faff}
+.rental-opening-balance>div:first-child{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:9px}
+.rental-opening-balance>div:first-child b{color:#354d69;font-size:12px}
+.rental-opening-balance>div:first-child small{color:#7f8ea2;font-size:11px;line-height:1.5;text-align:right}
+.rental-opening-balance .form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 [data-swap-save-wrap][hidden]{display:none!important}
 [data-rental-order-new][hidden],[data-rental-order-existing][hidden],[data-rental-item][hidden]{display:none!important}
 .rental-workspace-grid{min-height:420px}
-.rental-records .rental-table{table-layout:fixed;min-width:860px}
+.rental-records .rental-table{table-layout:fixed;min-width:1040px}
 .rental-table th{height:35px;padding:0 8px}
 .rental-table th:nth-child(1){width:120px}
-.rental-table th:nth-child(2){width:84px}
-.rental-table th:nth-child(3){width:120px}
-.rental-table th:nth-child(4){width:92px}
-.rental-table th:nth-child(5){width:86px}
-.rental-table th:nth-child(6){width:112px}
-.rental-table th:nth-child(7){width:80px}
-.rental-table th:nth-child(8){width:80px}
+.rental-table th:nth-child(2){width:150px}
+.rental-table th:nth-child(3){width:110px}
+.rental-table th:nth-child(4){width:128px}
+.rental-table th:nth-child(5){width:112px}
+.rental-table th:nth-child(6){width:88px}
+.rental-table th:nth-child(7){width:112px}
+.rental-table th:nth-child(8){width:92px}
+.rental-table th:nth-child(9){width:88px}
 .rental-table td{height:61px;padding:11px 8px;font-size:12px;white-space:normal;overflow-wrap:anywhere;vertical-align:middle}
 .rental-table tr:hover td{background:#fbfcff;cursor:pointer}
 .rental-table tr.is-selected td{background:#f0f5ff}
 .rental-table .btn{height:27px}
 .rental-name{display:block;color:#2c394d}
+.rental-default-button{display:inline-flex;align-items:center;margin-top:4px;padding:2px 6px;border:0;border-radius:999px;background:#f1f5fa;color:#74849a;font:600 10px/1.4 inherit;cursor:pointer;transition:background-color var(--dur-micro,110ms) var(--ease-apple,cubic-bezier(.22,1,.36,1)),color var(--dur-micro,110ms) var(--ease-apple,cubic-bezier(.22,1,.36,1))}
+.rental-default-button:hover{background:#e9f0ff;color:#245ce8}
+.rental-default-button.is-default{background:#edf3ff;color:#245ce8}
+.rental-balance-cell{display:grid;gap:4px;min-width:0}
+.rental-balance-cell>div{display:flex;align-items:center;gap:5px;min-width:0}
+.rental-balance-cell b{color:#314e73;font-size:12px;white-space:nowrap}
+.rental-balance-cell small{color:#8795a8;font-size:10px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rental-balance-low{padding:1px 5px;border-radius:999px;background:#fff4dc;color:#9a681d;font-size:9px;white-space:nowrap}
+.rental-balance-track{display:block;width:100%;height:4px;overflow:hidden;border-radius:999px;background:#e8edf4}
+.rental-balance-track i{display:block;width:calc(var(--balance-progress,0)*100%);height:100%;border-radius:inherit;background:#4d7bea;transition:width var(--dur-state,200ms) var(--ease-apple,cubic-bezier(.22,1,.36,1)),background-color var(--dur-state,200ms) var(--ease-apple,cubic-bezier(.22,1,.36,1))}
 .rental-warning{display:block;margin-top:4px;color:#b4772e;font-size:10px;line-height:1.4}
 .rental-mask{color:#63748b;font-variant-numeric:tabular-nums}
 .rental-status{display:flex;flex-direction:column;align-items:flex-start;gap:5px}
@@ -44,6 +61,22 @@
 .rental-inspector .account-detail-fields>div{grid-template-columns:82px 1fr}
 .rental-inspector .account-detail-fields b{overflow-wrap:anywhere}
 .rental-inspector .account-detail-fields b.is-expired{color:#b4772e}
+.rental-balance-section{margin-top:18px}
+.rental-balance-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.rental-balance-head h3{margin-bottom:3px}
+.rental-balance-head p{margin:0;color:#7f8ea2;font-size:11px;line-height:1.55}
+.rental-balance-summary-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin:12px 0 10px}
+.rental-balance-summary-grid>div{min-width:0;padding:10px;border:1px solid #e6edf6;border-radius:9px;background:#fbfcff}
+.rental-balance-summary-grid span,.rental-balance-summary-grid small{display:block;color:#7f8ea2;font-size:10px;line-height:1.45}
+.rental-balance-summary-grid b{display:block;margin:3px 0;color:#314e73;font-size:15px;overflow-wrap:anywhere}
+.rental-balance-summary-grid .rental-balance-track{margin-top:7px}
+.rental-balance-actions{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.rental-balance-actions small{min-width:0;color:#8492a5;font-size:10px;line-height:1.5}
+.rental-balance-calibrate-panel{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin-top:9px;padding:11px;border:1px solid #e3eaf4;border-radius:9px;background:#f8faff}
+.rental-balance-calibrate-panel label{display:grid;gap:5px;min-width:0;color:#536782;font-size:11px;font-weight:600}
+.rental-balance-calibrate-panel input{width:100%;height:34px;border:1px solid #dbe4ef;border-radius:7px;background:#fff;padding:0 9px;font-size:13px;font-variant-numeric:tabular-nums}
+.rental-balance-calibrate-panel small{color:#8492a5;font-size:10px;font-weight:400;line-height:1.45}
+.rental-balance-calibrate-actions{grid-column:1/-1;display:flex;justify-content:flex-end;gap:7px;padding-top:2px}
 .rental-password-warning{margin:0 0 12px;padding:10px 12px;font-size:11px}
 .rental-detail-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:18px;padding-top:15px;border-top:1px solid #edf0f5}
 .rental-detail-footnote{margin-top:10px;line-height:1.7}
@@ -126,8 +159,10 @@
 .rental-independent-list small{margin-top:2px;color:#94846d;font-size:9px}
 .rental-independent-list strong{color:#9b6429;font-size:11px;white-space:nowrap}
 .rental-independent-list .actions{display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}
-.rental-price-control{display:grid;grid-template-columns:minmax(0,1fr) 104px;gap:6px}
-.rental-price-control input,.rental-price-control select{min-width:0}
+.rental-default-price-row{align-self:start;min-width:0}
+.rental-price-control{display:flex;flex-wrap:nowrap;align-items:stretch;gap:6px;min-width:0}
+.rental-price-control input{flex:1 1 auto;min-width:0}
+.settings-price-control.rental-price-control select{box-sizing:border-box;flex:0 0 88px;width:88px;min-width:88px;max-width:88px;white-space:nowrap}
 .rental-preview .notice{margin-bottom:14px}
 .rental-preview .account-detail-owner{margin-top:5px}
 .rental-preview .account-detail-section:first-of-type{margin-top:12px}
@@ -278,7 +313,9 @@
   .rental-order-action{grid-column:1/-1;justify-content:flex-start}
   .rental-independent-list article{grid-template-columns:minmax(0,1fr) auto}
   .rental-independent-list .actions{grid-column:1/-1;justify-content:flex-start}
-  .rental-price-control{grid-template-columns:1fr}
+   .rental-price-control{flex-wrap:nowrap}
+   .rental-price-control input{flex:1 1 auto;width:auto;max-width:none}
+   .settings-price-control.rental-price-control select{box-sizing:border-box;flex:0 0 88px;width:88px;min-width:88px;max-width:88px}
  .rental-settlement-bar .actions{justify-content:flex-start}
  .rental-settlement-methods,.rental-settlement-items,.rental-settlement-shots{grid-template-columns:1fr}
  .rental-settlement-context,.rental-settlement-direct,.rental-settlement-estimate{align-items:stretch;flex-direction:column}
@@ -294,3 +331,125 @@
 .rental-usage-group>summary:before{content:'';width:7px;height:7px;flex:none;margin-right:4px;border-right:1.5px solid #9aa7b8;border-bottom:1.5px solid #9aa7b8;transform:rotate(-45deg);transform-origin:center;transition:transform 180ms var(--ease-apple)}
 .rental-usage-group[open]>summary:before{transform:rotate(135deg)}
 @media(prefers-reduced-motion:reduce){.rental-usage-group>summary:before{transition:none}.rental-usage-group[open]>summary:before{transform:rotate(135deg)}}
+@media(max-width:760px){
+ .rental-opening-balance .form-grid,.rental-balance-calibrate-panel{grid-template-columns:1fr}
+ .rental-balance-summary-grid{grid-template-columns:1fr}
+ .rental-balance-calibrate-actions{grid-column:1}
+}
+@media(prefers-reduced-motion:reduce){
+ .rental-default-button,.rental-balance-track i{transition:none!important}
+}
+
+/* Keep the list usable while the inspector is open at common desktop widths. */
+.rental-table.is-compact{
+  width:100%;
+  min-width:0
+}
+.rental-table.is-compact .rental-col-account,
+.rental-table.is-compact .rental-col-platform,
+.rental-table.is-compact .rental-col-source,
+.rental-table.is-compact .rental-col-order,
+.rental-table.is-compact .rental-col-expiry{
+  display:none
+}
+.rental-table.is-compact .rental-col-name{width:28%}
+.rental-table.is-compact .rental-col-balance{width:35%}
+.rental-table.is-compact .rental-col-status{width:15%}
+.rental-table.is-compact .rental-col-actions{width:22%;white-space:nowrap}
+.rental-table.is-compact td{
+  height:58px;
+  padding:8px 7px
+}
+.rental-table.is-compact td.rental-col-actions .btn{
+  max-width:100%;
+  padding-left:7px;
+  padding-right:7px
+}
+.rental-workspace-grid.has-selection .rental-records .table-wrap{
+  max-width:100%
+}
+.rental-balance-summary-grid{
+  display:grid;
+  grid-template-columns:1fr;
+  gap:8px
+}
+.rental-balance-primary{
+  min-width:0;
+  padding:13px 14px;
+  border:1px solid #dce7f5;
+  border-radius:10px;
+  background:linear-gradient(180deg,#fbfdff,#f6f9fe)
+}
+.rental-balance-amount-row{
+  display:flex;
+  align-items:baseline;
+  justify-content:space-between;
+  gap:12px;
+  min-width:0
+}
+.rental-balance-amount-row>span{
+  flex:none;
+  color:#6f8096;
+  font-size:11px
+}
+.rental-balance-amount-row>b{
+  min-width:0;
+  margin:0;
+  color:#294b78;
+  font-size:24px;
+  line-height:1.2;
+  letter-spacing:-.5px;
+  white-space:nowrap
+}
+.rental-balance-primary>small{
+  display:block;
+  margin-top:4px;
+  color:#7f8ea2;
+  font-size:11px;
+  line-height:1.45;
+  white-space:nowrap
+}
+.rental-balance-primary .rental-balance-track{
+  height:6px;
+  margin-top:10px
+}
+.rental-balance-secondary{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:8px
+}
+.rental-balance-secondary>div{
+  min-width:0;
+  padding:10px;
+  border:1px solid #e6edf6;
+  border-radius:9px;
+  background:#fbfcff
+}
+.rental-balance-secondary span,
+.rental-balance-secondary small{
+  display:block;
+  color:#7f8ea2;
+  font-size:10px;
+  line-height:1.45
+}
+.rental-balance-secondary b{
+  display:block;
+  margin:3px 0;
+  color:#314e73;
+  font-size:16px;
+  line-height:1.35;
+  white-space:nowrap
+}
+.rental-balance-secondary .rental-balance-track{
+  margin-top:7px
+}
+@media(max-width:760px){
+  .rental-balance-amount-row{
+    align-items:flex-start;
+    flex-direction:column;
+    gap:2px
+  }
+  .rental-balance-secondary{
+    grid-template-columns:1fr
+  }
+}

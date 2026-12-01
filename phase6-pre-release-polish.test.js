@@ -42,7 +42,9 @@ test('commission uses the same rounded formula and keeps legacy amounts unchange
   assert.deepEqual(D.commissionBreakdown(300, 15, 20, 10), {
     commissionRate: 15,
     commissionAmount: 45,
+    afterCommission: 255,
     takeHome: 255,
+    splitCount: 1,
     rentalCost: 20,
     otherExpenses: 10,
     net: 225
@@ -203,12 +205,12 @@ test('quick editor renders the segmented fill control, conversion hint and commi
     ]
   }, entry);
 
-  assert.match(html, /class="qc-segment quick-fill-segment"/);
+  assert.match(html, /class="qc-segment quick-fill-segment[^"]*"/);
   assert.match(html, /class="qc-segment-option is-selected"><input type="radio" name="quick-fill-method" value="manual" checked/);
-  assert.match(html, /placeholder="例如 317,814,999 或 317\.8M"/);
+  assert.match(html, /placeholder="例如 1亿 或 8000万"/);
   assert.match(html, /317,814,999 币 · 约 3\.18 亿 · 317\.8M/);
   assert.match(html, /value="15"/);
-  assert.match(html, /抽成 ¥45\.00 · 到手 ¥255\.00/);
+  assert.match(html, /抽成 ¥45\.00 · 抽后本人到手 ¥255\.00/);
 });
 
 test('hotkey badges split combinations into keycaps and keep unset links actionable', () => {
@@ -219,6 +221,14 @@ test('hotkey badges split combinations into keycaps and keep unset links actiona
   assert.match(set, />Alt<\/kbd>/);
   assert.match(set, />F9<\/kbd>/);
   assert.match(Shortcut.badgeMarkup(''), /class="qc-hotkey-badge is-missing" data-nav="settings" data-settings-tab="shortcuts">设快捷键/);
+});
+
+test('order and settings split controls patch their visible selection without rebuilding the page', () => {
+  const app = read('app.js');
+  assert.match(app, /const splitHelp=orderFlow\?\.querySelector\('\[data-order-split-help\]'\)/);
+  assert.match(app, /\['income','commissionRate'\]\.includes\(changedField\)/);
+  assert.match(app, /target\.name==='quick-default-split'/);
+  assert.match(app, /closest\('\.settings-split-segment'\)/);
 });
 
 test('stream preparation card explains every record/capture combination', () => {
@@ -285,16 +295,44 @@ test('role navigation, tools and empty data no longer expose demonstration conte
   assert.doesNotMatch(app, /data-act="[^"]*demo|演示数据|当前包含演示/);
 });
 
-test('default feed is empty in public source and a silent 404 does not surface an update error', async () => {
-  assert.deepEqual([...DEFAULT_FEED_URLS], []);
+test('hardware acceleration is enabled by default and stops only after an explicit GPU fallback signal', () => {
+  const main = read('main.js');
+  assert.match(main, /if \(process\.env\.QINGCHANG_DISABLE_GPU === '1' \|\| gpuFallbackMarkerFound\) \{[\s\S]*app\.disableHardwareAcceleration\(\);/);
+  assert.match(main, /type === 'gpu' && \['abnormal-exit', 'crashed', 'oom', 'launch-failed', 'integrity-failure'\]\.includes\(reason\)/);
+  assert.match(main, /gpu-hardware-fallback\.json/);
+  const disableCalls = main.match(/\bapp\.disableHardwareAcceleration\(\);/g) || [];
+  assert.equal(disableCalls.length, 1, 'hardware acceleration may only be disabled inside the guarded fallback branch');
+});
+
+test('final polish copy removes developer jargon and keeps focused rental billing controls', () => {
+  const app = read('app.js');
+  const adminator = read('adminator-adapter.css');
+  const quickCss = read('quick-page.css');
+  const rentalCss = read('rental-page.css');
+  assert.doesNotMatch(app, /PSO 缓存|个逻辑核心|处理器逻辑核心|原始输入|轮询率|回读校验|相同平台、区服|复用原整期结算/);
+  assert.match(app, /修改前会自动留备份，随时可一键还原，不会动游戏文件/);
+  assert.match(app, /QingchangQuickLedger\.clearFeeOverride/);
+  assert.match(app, /actualRentalFee=order\.billingMode==='none'[\s\S]*qingchangDomain\.round2/);
+  assert.match(app, /function syncRentalDefaultPriceRows/);
+  assert.match(adminator, /\.optimization-settings-side \.optimize-item \.optimize-actions \{margin:0;justify-content:flex-end;\}/);
+  assert.doesNotMatch(adminator, /\.optimization-settings-side \.optimize-actions \{margin:0;justify-content:flex-end;\}/);
+  assert.match(quickCss, /::placeholder\{color:#a3b1c2;font-weight:400;opacity:1\}/);
+  assert.match(rentalCss, /::placeholder\{color:#a3b1c2;font-weight:400;opacity:1\}/);
+});
+
+test('stable updates keep Workers and R2 fallback sources without surfacing a silent 404', async () => {
+  assert.deepEqual([...DEFAULT_FEED_URLS], [
+    'https://qingchang-api.xdr1amcn.workers.dev/api/update/stable',
+    'https://pub-b0bb9f8de3ef47b188a0ec7a51450ffa.r2.dev/qingchang/latest.json'
+  ]);
   const configSource = read('update-config.js');
-  assert.doesNotMatch(configSource, /xiaofm|个人网站/i);
+  assert.doesNotMatch(configSource, /xiaofm|个人网站|BETA-ACCESS-CODE/i);
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qingchang-phase6-updater-'));
   try {
     const updater = createAppUpdater({
       currentVersion: '0.15.2',
-      feedUrls: ['https://pub-example.r2.dev/qingchang/latest.json'],
+      feedUrls: [...DEFAULT_FEED_URLS],
       userDataDir: dir,
       fetchImpl: async url => ({
         ok: false,

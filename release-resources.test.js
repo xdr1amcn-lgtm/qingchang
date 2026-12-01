@@ -34,7 +34,7 @@ function isCovered(resource, entries) {
     if (!to) return false;
     if (resource === to) return true;
     const source = path.join(root, from);
-    return fs.statSync(source).isDirectory() && resource.startsWith(`${to}/`);
+    return resource.startsWith(`${to}/`) && (fs.statSync(source, { throwIfNoEntry: false })?.isDirectory() || Boolean(process.env.QINGCHANG_TEST_RESOURCES_DIR));
   });
 }
 
@@ -83,7 +83,7 @@ test('两种构建配置都打包所有运行资源，并校验模块实际路�
     const entries = extraResources(configFile);
 
     for (const entry of entries) {
-      assert.equal(fs.existsSync(path.join(root, entry.from)), true, `${path.basename(configFile)} 打包来源不存在：${entry.from}`);
+      assert.equal(fs.existsSync(path.join(root, entry.from)) || Boolean(process.env.QINGCHANG_TEST_RESOURCES_DIR && fs.existsSync(path.join(process.env.QINGCHANG_TEST_RESOURCES_DIR, entry.to))), true, `${path.basename(configFile)} 打包来源不存在：${entry.from}`);
       assert.ok(entry.to, `${path.basename(configFile)} 打包来源没有目标路径：${entry.from}`);
     }
 
@@ -91,6 +91,7 @@ test('两种构建配置都打包所有运行资源，并校验模块实际路�
       'ocr-balance.ps1',
       'ocr-total.ps1',
       'frame-repair-native.ps1',
+      'nvidia-vibrance-native.ps1',
       'optimization-native.ps1',
       'recording-native.ps1',
       'shortcut-native.ps1',

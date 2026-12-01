@@ -3,19 +3,19 @@ const assert = require('node:assert/strict');
 const content = require('./agreement-content');
 
 test('协议使用统一提供者信息和生效日期', () => {
-  assert.equal(content.VERSION, '2026-11-29');
-  assert.equal(content.EFFECTIVE_DATE, '2026-11-29');
+  assert.equal(content.VERSION, '2026-11-30');
+  assert.equal(content.EFFECTIVE_DATE, '2026-11-30');
   assert.deepEqual(content.PROVIDER, {
     type: '个人开发者',
     name: '凡梦大王',
     wechat: 'XDr1amCN'
   });
   for (const document of Object.values(content.documents)) {
-    assert.equal(document.version, '2026-11-29');
-    assert.equal(document.effectiveDate, '2026-11-29');
+    assert.equal(document.version, '2026-11-30');
+    assert.equal(document.effectiveDate, '2026-11-30');
     assert.match(document.text, /个人开发者：凡梦大王/);
     assert.match(document.text, /反馈微信：XDr1amCN/);
-    assert.match(document.text, /生效日期：2026-11-29/);
+    assert.match(document.text, /生效日期：2026-11-30/);
     assert.doesNotMatch(document.text, /实际提供者姓名/);
     assert.doesNotMatch(document.text, /【正式发布/);
     assert.doesNotMatch(document.text, /草案/);
@@ -33,6 +33,11 @@ test('两份协议包含完整章节和关键边界', () => {
   assert.match(privacy.text, /223\.5\.5\.5/);
   assert.match(privacy.text, /1\.1\.1\.1/);
   assert.match(privacy.text, /aka\.ms/);
+  assert.match(privacy.text, /匿名使用统计/);
+  assert.match(privacy.text, /随机 32 位十六进制匿名 ID/);
+  assert.match(privacy.text, /不会发送 MAC 地址、硬盘序列号、电脑用户名、账本内容、金额、账号密码、截图或电脑路径/);
+  assert.match(privacy.text, /群内测码/);
+  assert.match(privacy.text, /正式稳定版不发送口令/);
   assert.match(privacy.text, /本地账本加密也不代表所有配置、声音特征、录像文件、下载缓存、导出文件或第三方日志都经过相同加密/);
 });
 

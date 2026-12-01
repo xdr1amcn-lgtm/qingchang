@@ -1,4 +1,4 @@
-const { app, BrowserWindow, clipboard, dialog, ipcMain, shell, safeStorage, desktopCapturer, nativeImage, Tray, Menu, Notification, protocol, session } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, ipcMain, shell, safeStorage, desktopCapturer, nativeImage, Tray, Menu, Notification, protocol, session, powerSaveBlocker } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -12,6 +12,9 @@ const execFileAsync = promisify(execFile);
 const liveAssistant = require('./live-integration');
 const optimization = require('./optimization');
 const optimizationTools = require('./optimization-tools');
+const pcCheckup = require('./pc-checkup');
+const { createNvidiaVibranceController } = require('./nvidia-vibrance');
+const { createGameSessionService } = require('./game-session-service');
 const {createRepair}=require('./frame-repair');
 const {nativeRunner,downloadRuntime}=require('./frame-repair-runtime');
 const douyinTelemetry = require('./douyin-telemetry');
@@ -43,26 +46,29 @@ const quickLedger = require('./quick-ledger');
 const { createFileStorageService, ensureStorageShape, markAttachmentAvailability } = require('./file-storage-service');
 const {
   TRIAL_DIR_NAME,
+  DATABASE_NAME: DATA_DIR_DATABASE_NAME,
   resolveDataDir,
   legacyDataDir,
   isQuickTrialVersion,
   migrateTrialDataIfNeeded
 } = require('./data-dir');
 const { trialLedgerImportStatus, importTrialLedger } = require('./trial-ledger-import');
-const { signatureOf, fileSignature, assertFileUnchanged } = require('./data-store');
+const { signatureOf, fileSignature, assertFileUnchanged, withLedgerLock, replaceLedgerFile } = require('./data-store');
 const { loadPreference: loadClosePreference, savePreference: saveClosePreferenceFile } = require('./close-preference');
 const agreementContent = require('./agreement-content');
 const consentStore = require('./consent-store');
 const { createQuickTrace } = require('./quick-event-trace');
 const { createRecordingService } = require('./recording-service');
+const { createHighlightCutService } = require('./highlight-cut-service');
 const shortcutModel = require('./shortcut-model');
 const { createWindowsInput } = require('./windows-input');
 const { createQuickFeedbackService } = require('./quick-feedback-service');
 const { createRapidOcr, expandBox, amountMatches } = require('./ocr-engine');
 const backgroundRuntime = require('./background-runtime');
 const { createTitleFontService } = require('./title-font-service');
-const { resolveFeedUrls, localhostAllowed } = require('./update-config');
+const { resolveFeedUrls, resolveBetaUpdateUrl, localhostAllowed } = require('./update-config');
 const { createAppUpdater } = require('./app-updater');
+const { createTelemetryService, ALLOWED_EVENTS } = require('./telemetry-service');
 const { createAppLogger } = require('./app-logger');
 const { createDiagnosticLogExportService, isTrustedSender } = require('./diagnostic-log-export');
 const {
@@ -75,7 +81,6 @@ const {
 app.setName('轻场');
 app.setAppUserModelId('com.qingchang.desktop');
 app.commandLine.appendSwitch('enable-usermedia-screen-capturing');
-app.disableHardwareAcceleration();
 if (process.platform === 'win32' && app.isPackaged) {
   // 轻场正式打包版需以 requireAdministrator 运行以捕获管理员游戏快捷键；
   // Windows 下 Chromium 沙箱用降权 Token 拉起 requireAdministrator 子进程会触发 error_code=18 (ERROR_ELEVATION_REQUIRED)。
@@ -139,12 +144,21 @@ const dataDir = resolveDataDir({
   envDir: configuredDataDir,
   appData: appDataRoot
 });
+const gpuFallbackMarkerPath = path.join(dataDir, 'gpu-hardware-fallback.json');
+let gpuFallbackMarkerFound = false;
+try {
+  gpuFallbackMarkerFound = fs.existsSync(gpuFallbackMarkerPath);
+} catch (_) {}
+if (process.env.QINGCHANG_DISABLE_GPU === '1' || gpuFallbackMarkerFound) {
+  // 只有用户显式排障或上一轮 GPU 主进程异常退出时，才回退到软件渲染。
+  app.disableHardwareAcceleration();
+}
 if (app.isPackaged) {
   try {
-    const migration = migrateTrialDataIfNeeded({
+    const migration = withLedgerLock(path.join(dataDir, DATA_DIR_DATABASE_NAME), () => migrateTrialDataIfNeeded({
       targetDir: dataDir,
       trialDir: path.join(appDataRoot, TRIAL_DIR_NAME)
-    });
+    }));
     if (migration.migrated) console.log('已将快速记账试用数据安全迁入正式目录：', migration.markerPath);
   } catch (error) {
     console.error('快速记账试用数据自动迁移失败，已保留原目录：', error.message);
@@ -163,6 +177,12 @@ const appLogger = createAppLogger({
   maxBytes: 2 * 1024 * 1024,
   maxBackups: 3
 });
+if (gpuFallbackMarkerFound) {
+  appLogger.warn('electron', 'hardware-acceleration-fallback', {
+    reason: 'previous-gpu-process-failure',
+    marker: gpuFallbackMarkerPath
+  });
+}
 let rendererErrorWindowStartedAt = 0;
 let rendererErrorCount = 0;
 let administratorDetected = null;
@@ -201,6 +221,22 @@ app.on('child-process-gone', (_event, details) => {
     exitCode: details?.exitCode,
     serviceName: details?.serviceName || ''
   });
+  const type = String(details?.type || '').toLowerCase();
+  const reason = String(details?.reason || '').toLowerCase();
+  if (type === 'gpu' && ['abnormal-exit', 'crashed', 'oom', 'launch-failed', 'integrity-failure'].includes(reason)) {
+    try {
+      fs.mkdirSync(path.dirname(gpuFallbackMarkerPath), { recursive: true });
+      fs.writeFileSync(gpuFallbackMarkerPath, JSON.stringify({
+        at: new Date().toISOString(),
+        reason: details?.reason || 'unknown',
+        exitCode: details?.exitCode ?? null
+      }, null, 2), 'utf8');
+    } catch (error) {
+      appLogger.warn('electron', 'hardware-acceleration-fallback-marker-failed', {
+        message: error?.message || String(error)
+      });
+    }
+  }
 });
 const DB_NAME = 'qingchang-local.enc';
 const CLOSE_PREFERENCE_NAME = 'close-preference.json';
@@ -256,12 +292,18 @@ let screenMonitor=null;
 let performanceCapture=null;
 let frameRepair=null;
 let recordingService=null;
+let highlightCutService=null;
 let fileStorageService=null;
 let douyinLiveCapture=null;
 let titleFontService=null;
 let appUpdater=null;
+let telemetryService=null;
+let nvidiaVibrance=null;
+let nvidiaIntegrationController=null;
+let gameSessionService=null;
 let updaterStartupTimer=null;
 let updaterFlushPending=null;
+let recordingTelemetryPhase='';
 let trialLedgerImportInFlight=false;
 let mainWindowBackground=false;
 let foregroundAudioActive=false;
@@ -276,6 +318,25 @@ douyinLiveCapture=createDouyinLiveCapture({
 let repairRestartScheduled=false;
 const requireRepair=()=>{if(!frameRepair)throw Error('掉帧修复未初始化，请重新打开轻场');return frameRepair;};
 function requireToolkit() { if(!toolkit)throw new Error(toolkitError || '维护工具尚未初始化');return toolkit; }
+function readEncryptedLedger(file) {
+  let bytes;
+  try {
+    bytes = fs.readFileSync(file);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows 本机加密不可用');
+  const data = JSON.parse(safeStorage.decryptString(bytes));
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('还原记录不完整');
+  return data;
+}
+function writeEncryptedLedger(file, data) {
+  if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows 本机加密不可用');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(`${file}.tmp`, safeStorage.encryptString(JSON.stringify(data)));
+  fs.renameSync(`${file}.tmp`, file);
+}
 function recordOptimization(label, result) { try { toolkit?.record(label, result.liveApplied !== false, result.detail || '设置已应用并回读校验'); } catch(error) { console.error('优化记录保存失败', error.message); } }
 function getTitleFontService() {
   if (!titleFontService) titleFontService=createTitleFontService({root:path.join(app.getPath('userData'),'fonts')});
@@ -461,14 +522,10 @@ async function recognizeScreenshotAmount(kind, imageBase64) {
   };
 }
 
-function saveLocal(data, { force = false } = {}) {
+function saveLocal(data, { force = false, backup = false, lockedFile = ''} = {}) {
   if (!app.isReady()) throw new Error('应用尚未启动完成');
   if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows 本机加密不可用，轻场已阻止保存敏感数据');
   const body = Buffer.from(JSON.stringify(data), 'utf8');
-  const file = databasePath();
-  if (!force) assertFileUnchanged(file, loadedSignature);
-  fs.mkdirSync(app.getPath('userData'), { recursive: true });
-  const temporary = `${file}.tmp`;
   if (!localKey) localKey = crypto.randomBytes(32);
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', localKey, iv);
@@ -476,12 +533,20 @@ function saveLocal(data, { force = false } = {}) {
   const wrappedKey = safeStorage.encryptString(localKey.toString('base64'));
   const sealed = JSON.stringify({ format: 'qingchang-local-v1', key: wrappedKey.toString('base64'), iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), data: ciphertext.toString('base64') });
   const sealedBytes = Buffer.from(sealed, 'utf8');
-  fs.writeFileSync(temporary, sealedBytes);
-  fs.renameSync(temporary, file);
-  loadedSignature = signatureOf(sealedBytes);
-  appData = data;
-  loadError = '';
-  return { ok: true };
+  const write = file => {
+    if (!force) assertFileUnchanged(file, loadedSignature);
+    let backupPath = '';
+    if (backup && fileSignature(file)) {
+      backupPath = file + '.bak-' + Date.now() + '-' + crypto.randomUUID();
+      fs.copyFileSync(file, backupPath, fs.constants.COPYFILE_EXCL);
+    }
+    replaceLedgerFile(file, sealedBytes);
+    loadedSignature = signatureOf(sealedBytes);
+    appData = data;
+    loadError = '';
+    return backupPath ? { ok: true, backupPath } : { ok: true };
+  };
+  return lockedFile ? write(lockedFile) : withLedgerLock(databasePath(), write);
 }
 
 function detectAdministrator() {
@@ -580,6 +645,12 @@ function sendUpdaterStatus(value) {
   if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
     mainWindow.webContents.send('updater:status', value);
   }
+}
+
+function trackTelemetry(event) {
+  if (!telemetryService) return;
+  Promise.resolve(telemetryService.track(String(event || '')))
+    .catch(error => appLogger.warn('telemetry', 'telemetry-request-failed', { message: error?.message || String(error) }));
 }
 
 function updaterDevelopmentBlockReason() {
@@ -807,6 +878,66 @@ function startWorkspace() {
     ensureStorageShape(appData);
     markAttachmentAvailability(appData);
   }
+  const vibranceLedger = path.join(app.getPath('userData'), 'nvidia-vibrance.enc');
+  nvidiaVibrance = createNvidiaVibranceController({
+    scriptPath: app.isPackaged
+      ? path.join(process.resourcesPath, 'nvidia-vibrance-native.ps1')
+      : path.join(__dirname, 'nvidia-vibrance-native.ps1'),
+    read: () => readEncryptedLedger(vibranceLedger),
+    write: data => writeEncryptedLedger(vibranceLedger, data),
+    logger: appLogger,
+    onChange: status => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('nvidia-vibrance:update', status);
+      }
+    }
+  });
+  nvidiaIntegrationController = nvidiaIntegration.createNvidiaIntegrationController({
+    userDataPath: app.getPath('userData'),
+    logger: appLogger,
+    smokeMode: process.env.QINGCHANG_NVIDIA_SMOKE_MODE === '1',
+    progress: value => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('nvidia-dlss:progress', value);
+      }
+    }
+  });
+  const gameSessionLedger = path.join(app.getPath('userData'), 'game-session.enc');
+  gameSessionService = createGameSessionService({
+    read: () => readEncryptedLedger(gameSessionLedger),
+    write: data => writeEncryptedLedger(gameSessionLedger, data),
+    logger: appLogger,
+    detectGame: () => optimizationTools.runNative('game-running'),
+    power: {
+      snapshot: () => optimization.activePowerGuid(),
+      supply: () => optimization.powerSupplyStatus(),
+      apply: () => optimization.applyPerformancePower(),
+      restore: guid => optimization.restorePowerPlan(guid)
+    },
+    background: {
+      status: () => requireToolkit().status(),
+      start: () => requireToolkit().startResources(),
+      restore: () => requireToolkit().restoreResources()
+    },
+    preventSleep: {
+      start: () => powerSaveBlocker.start('prevent-display-sleep'),
+      stop: id => powerSaveBlocker.stop(id)
+    },
+    vibrance: nvidiaVibrance,
+    onChange: status => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('game-session:update', status);
+      }
+    }
+  });
+  telemetryService=createTelemetryService({
+    userDataDir:app.getPath('userData'),
+    version:app.isPackaged?app.getVersion():'0.17.1-dev',
+    enabled:()=>appData?.settings?.privacy?.anonymousTelemetry!==false,
+    channel:()=>appData?.settings?.updates?.channel==='beta'?'beta':'stable',
+    role:()=>appData?.role||'unknown',
+    onError:error=>appLogger.warn('telemetry','telemetry-init-failed',{message:String(error?.message||error).slice(0,500)})
+  });
   fileStorageService=createFileStorageService({
     app,shell,dialog,
     getMainWindow:()=>mainWindow,
@@ -845,6 +976,7 @@ function startWorkspace() {
   }
   recordingService=createRecordingService({
     app,BrowserWindow,desktopCapturer,dialog,shell,ipcMain,
+    userDataDir:app.getPath('userData'),
     getMainWindow:()=>mainWindow,
     getSettings:()=>appData?.settings?.recording,
     saveSettings:next=>{
@@ -856,11 +988,24 @@ function startWorkspace() {
       if(loadError||!appData)throw new Error('本地数据不可写，录像记录未保存');
       const updated=structuredClone(appData);updated.recordings=list;saveLocal(updated);
     },
-    onUpdate:value=>{if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('recording:update',value);},
+    onUpdate:value=>{
+      const phase=String(value?.phase||'');
+      if(phase==='recording'&&recordingTelemetryPhase!=='recording')trackTelemetry('recording_start');
+      if(phase==='saved'&&recordingTelemetryPhase!=='saved')trackTelemetry('recording_finish');
+      recordingTelemetryPhase=phase;
+      if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('recording:update',value);
+    },
     onDiagnostic:event=>{
-      const details={type:event?.type||'',message:event?.message||'',previous:event?.previous||'',phase:event?.phase||'',warning:event?.warning||'',capturedBytes:event?.capturedBytes};
-      if(event?.type==='recording-error'||event?.type==='wcap-stderr')appLogger.error('recording',event?.type||'recording-diagnostic',details);
-      else appLogger.info('recording',event?.type||'recording-diagnostic',details);
+      const details={
+       type:event?.type||'',message:event?.message||'',previous:event?.previous||'',phase:event?.phase||'',
+       warning:event?.warning||'',capturedBytes:event?.capturedBytes,exitCode:event?.exitCode,
+       hardwarePreferIntegrated:event?.hardwarePreferIntegrated,captureScope:event?.captureScope,
+       wcapErrorLog:event?.wcapErrorLog
+      };
+      for(const key of Object.keys(details))if(details[key]===undefined)delete details[key];
+      const logMessage=`${event?.type||'recording-diagnostic'}${event?.wcapErrorLog?` | ${event.wcapErrorLog}`:''}`;
+      if(['recording-error','wcap-stderr','wcap-attempt-failed'].includes(event?.type))appLogger.error('recording',logMessage,details);
+      else appLogger.info('recording',logMessage,details);
     },
     getSavedShortcut:()=>appData?.settings?.shortcuts?.recordToggle||'',
     getActiveSessionId:()=>appData?.stream?.active===true?String(appData.stream.id||''):'',
@@ -875,6 +1020,18 @@ function startWorkspace() {
     getStorageFolders:()=>fileStorageService.folders(),
     chooseStorageRoot:()=>fileStorageService.chooseRoot(),
     changeStorageRoot:root=>fileStorageService.changeRoot(root)
+  });
+  highlightCutService=createHighlightCutService({
+    app,
+    dialog,
+    shell,
+    getMainWindow:()=>mainWindow,
+    userDataDir:app.getPath('userData'),
+    ffmpegPath:app.isPackaged?path.join(process.resourcesPath,'recording','ffmpeg','ffmpeg.exe'):path.join(__dirname,'vendor','recording','ffmpeg','ffmpeg.exe'),
+    ocrDirectory:app.isPackaged?path.join(process.resourcesPath,'ocr'):path.join(__dirname,'vendor','ocr'),
+    tempRoot:path.join(app.getPath('userData'),'highlight-cut','tmp'),
+    logger:appLogger,
+    onUpdate:value=>{if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('highlight-cut:update',value);}
   });
   performanceCapture=createPerformanceCapture({
     executable:app.isPackaged?path.join(process.resourcesPath,'presentmon','PresentMon.exe'):path.join(__dirname,'vendor','presentmon','PresentMon.exe'),
@@ -895,9 +1052,11 @@ function startWorkspace() {
     onChange:value=>{if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('monitor:update',value);}
   });
   let updaterFeedUrls=[];
+  let updaterBetaUrl='';
   try {
     updaterFeedUrls=resolveFeedUrls();
-    updaterFeedSourceCount=updaterFeedUrls.length;
+    updaterBetaUrl=resolveBetaUpdateUrl();
+    updaterFeedSourceCount=updaterFeedUrls.length+(updaterBetaUrl?1:0);
   } catch (error) {
     updaterFeedSourceCount=0;
     appLogger.error('updater','feed-config-invalid',error);
@@ -907,7 +1066,11 @@ function startWorkspace() {
     currentVersion:app.getVersion(),
     userDataDir:app.getPath('userData'),
     feedUrls:updaterFeedUrls,
+    betaUrl:updaterBetaUrl,
     allowLocalhost:localhostAllowed(),
+    getChannel:()=>appData?.settings?.updates?.channel==='beta'?'beta':'stable',
+    getBetaAccessCode:()=>appData?.settings?.updates?.betaAccessCode||'',
+    getAnonId:()=>telemetryService?.getAnonymousId?.()||'',
     installExecutablePath:app.getPath('exe'),
     onStatus:sendUpdaterStatus,
     getInstallBlockReason:()=>{
@@ -917,17 +1080,18 @@ function startWorkspace() {
       if(developmentBlock)return developmentBlock;
       return '';
     },
-    prepareInstall:()=>requestUpdaterFlush(),
+    prepareInstall:async()=>{await requestUpdaterFlush();douyinLiveCapture?.flushPending();},
     onLaunched:()=>{
       explicitQuit=true;
       pendingCloseRemember=false;
       closeApproved=true;
-      setTimeout(()=>app.quit(),80);
+      setTimeout(()=>app.quit(),1000);
     }
   });
   createTray();
   createWindow();
   updaterStartupTimer=appUpdater.scheduleSilentCheck(3000);
+  trackTelemetry('app_start');
   setTimeout(async()=>{
     try{
       const result=await fileStorageService?.maybeAutoCleanup?.();
@@ -938,6 +1102,10 @@ function startWorkspace() {
   },8000);
   closeAgreementWindowForWorkspace();
   if(toolkit?.status().resource.count)toolkit.restoreResources().catch(error=>console.error('后台设置恢复未完成:',error.message));
+  Promise.resolve(nvidiaVibrance?.recover?.())
+    .then(()=>gameSessionService?.recover?.())
+    .then(()=>gameSessionService?.start?.())
+    .catch(error=>appLogger.error('game-session','startup-recovery-failed',error));
   applyHotkeys(appData?.settings?.shortcuts||{},appData?.settings?.shortcutScopes||{}).catch(error=>console.error('快捷键启动失败：',error.message));
 }
 
@@ -1158,7 +1326,7 @@ function createWindow() {
     showCloseDialog();
   });
   mainWindow.on('closed', () => {
-    mainWindow = null;if(screenMonitor&&process.platform==='win32')app.quit();
+    mainWindow = null;if(!closeApproved&&screenMonitor&&process.platform==='win32')app.quit();
   });
 }
 
@@ -1238,7 +1406,66 @@ ipcMain.handle('qingchang:shortcut-unbind',(event,action)=>{
   if(event.sender!==mainWindow?.webContents)throw new Error('无效的快捷键解绑请求');
   return shortcutManager.unbind(String(action||''));
 });
-function senderOk(event){return isTrustedSender(event,mainWindow);}
+const mainPageUrl = pathToFileURL(path.join(__dirname, 'index.html')).href;
+function senderOk(event){return isTrustedSender(event, mainWindow, mainPageUrl);}
+ipcMain.handle('qingchang:telemetry-track',(event,name)=>{
+ if(!senderOk(event))throw new Error('无效的匿名统计请求');
+ const value=String(name||'').trim();
+ if(!ALLOWED_EVENTS.includes(value))return {ok:false,suppressed:true};
+ trackTelemetry(value);
+ return {ok:true};
+});
+function requireHighlightCutService(){if(!highlightCutService)throw new Error('高光剪辑还没有准备好，请重新打开轻场');return highlightCutService;}
+ipcMain.handle('qingchang:highlight-cut-status',event=>{
+ if(!senderOk(event))throw new Error('无效的高光状态请求');
+ return requireHighlightCutService().status();
+});
+ipcMain.handle('qingchang:highlight-cut-choose-files',event=>{
+ if(!senderOk(event))throw new Error('无效的高光文件选择请求');
+ return requireHighlightCutService().chooseFiles();
+});
+ipcMain.handle('qingchang:highlight-cut-scan',async(event,files)=>{
+ if(!senderOk(event))throw new Error('无效的高光扫描请求');
+ if(!Array.isArray(files)||files.length<1||files.length>20)throw new Error('一次请选择 1 到 20 个 MP4 文件');
+ const value=await requireHighlightCutService().scan(files);
+ if(value?.phase==='ready')trackTelemetry('highlight_scan');
+ return value;
+});
+ipcMain.handle('qingchang:highlight-cut-scan-recording',async(event,id)=>{
+ if(!senderOk(event))throw new Error('无效的录像高光请求');
+ const record=(appData?.recordings||[]).find(item=>item.id===String(id))||
+  (recordingService?.status?.().lastSaved?.id===String(id)?recordingService.status().lastSaved:null);
+ if(!record?.path)throw new Error('录像记录不存在');
+ const value=await requireHighlightCutService().scan([record.path]);
+ if(value?.phase==='ready')trackTelemetry('highlight_scan');
+ return value;
+});
+ipcMain.handle('qingchang:highlight-cut-cancel',event=>{
+ if(!senderOk(event))throw new Error('无效的高光取消请求');
+ return requireHighlightCutService().cancel();
+});
+ipcMain.handle('qingchang:highlight-cut-restore',(event,id)=>{
+ if(!senderOk(event))throw new Error('无效的高光恢复请求');
+ return requireHighlightCutService().restoreExcluded(String(id||''));
+});
+ipcMain.handle('qingchang:highlight-cut-sync',(event,segments)=>{
+ if(!senderOk(event))throw new Error('无效的高光同步请求');
+ return requireHighlightCutService().updateSegments(segments);
+});
+ipcMain.handle('qingchang:highlight-cut-choose-output',event=>{
+ if(!senderOk(event))throw new Error('无效的高光目录请求');
+ return requireHighlightCutService().chooseOutputDirectory();
+});
+ipcMain.handle('qingchang:highlight-cut-export',async(event,options={})=>{
+ if(!senderOk(event))throw new Error('无效的高光导出请求');
+ const value=await requireHighlightCutService().exportHighlights(options&&typeof options==='object'?options:{});
+ if(value?.lastExport?.createdAt)trackTelemetry('highlight_export');
+ return value;
+});
+ipcMain.handle('qingchang:highlight-cut-open-output',event=>{
+ if(!senderOk(event))throw new Error('无效的高光目录打开请求');
+ return requireHighlightCutService().openOutput();
+});
 ipcMain.handle('qingchang:log-error',(event,input={})=>{
   if(!senderOk(event))throw new Error('无效的日志上报请求');
   const timestamp=Date.now();
@@ -1268,9 +1495,11 @@ ipcMain.handle('qingchang:quick-feedback',(event,input={})=>{
   try{if(body&&Notification.isSupported()){new Notification({title,body,silent:true}).show();notification=true;}}catch(_){notification=false;}
   return {ok:true,notification,beep:feedback.beepEmitted,beepThrottled:feedback.beepThrottled};
 });
-ipcMain.handle('qingchang:export-diagnostic-logs',event=>{
+ipcMain.handle('qingchang:export-diagnostic-logs',async event=>{
   if(!senderOk(event))throw new Error('无效的排障日志导出请求');
-  return diagnosticLogExportService.exportDiagnosticLogs();
+  const result=await diagnosticLogExportService.exportDiagnosticLogs();
+  if(result?.ok)trackTelemetry('diagnostic_export');
+  return result;
 });
 ipcMain.handle('qingchang:open-logs-folder',event=>{
   if(!senderOk(event))throw new Error('无效的日志目录请求');
@@ -1284,33 +1513,33 @@ ipcMain.handle('qingchang:quick-trace',(event,record={})=>{
   quickTrace.append({event:'renderer-stage',stage,requestId,payload:record});
   return {ok:true};
 });
-ipcMain.handle('qingchang:app-info',()=>({version:app.isPackaged?app.getVersion():'0.16.1-dev',runtimeId:workflowRuntimeId,dataPath:app.getPath('userData'),legacyDataPath:legacyDataDir(appDataRoot),trialDataPath:trialDataDirectory(),dataIsolated:app.isPackaged&&isQuickTrialVersion(app.getVersion()),trial:isQuickTrialVersion(app.isPackaged?app.getVersion():'0.16.1-dev'),trialLedgerImport:trialLedgerImportInfo(),closeBehavior:effectiveCloseBehavior(),trayAvailable:!!tray,quickTracePath:quickTrace.tracePath(),platform:process.platform,windows:require('node:os').release()}));
+ipcMain.handle('qingchang:app-info',()=>({version:app.isPackaged?app.getVersion():'0.17.1-dev',runtimeId:workflowRuntimeId,dataPath:app.getPath('userData'),legacyDataPath:legacyDataDir(appDataRoot),trialDataPath:trialDataDirectory(),dataIsolated:app.isPackaged&&isQuickTrialVersion(app.getVersion()),trial:isQuickTrialVersion(app.isPackaged?app.getVersion():'0.17.1-dev'),trialLedgerImport:trialLedgerImportInfo(),closeBehavior:effectiveCloseBehavior(),trayAvailable:!!tray,quickTracePath:quickTrace.tracePath(),platform:process.platform,windows:require('node:os').release()}));
 ipcMain.handle('qingchang:updater-status',event=>{
-  if(event.sender!==mainWindow?.webContents)throw new Error('无效的更新状态请求');
+  if(!senderOk(event))throw new Error('无效的更新状态请求');
   return appUpdater?.getStatus?.()||{phase:'unconfigured',currentVersion:app.getVersion(),feedsConfigured:false,message:'更新服务尚未初始化'};
 });
 ipcMain.handle('qingchang:updater-check',async event=>{
-  if(event.sender!==mainWindow?.webContents)throw new Error('无效的更新检查请求');
+  if(!senderOk(event))throw new Error('无效的更新检查请求');
   if(!appUpdater)throw new Error('更新服务尚未初始化');
   return appUpdater.checkForUpdates({silent:false});
 });
 ipcMain.handle('qingchang:updater-download',async event=>{
-  if(event.sender!==mainWindow?.webContents)throw new Error('无效的更新下载请求');
+  if(!senderOk(event))throw new Error('无效的更新下载请求');
   if(!appUpdater)throw new Error('更新服务尚未初始化');
   return appUpdater.downloadUpdate();
 });
 ipcMain.handle('qingchang:updater-cancel',async event=>{
-  if(event.sender!==mainWindow?.webContents)throw new Error('无效的更新取消请求');
+  if(!senderOk(event))throw new Error('无效的更新取消请求');
   if(!appUpdater)throw new Error('更新服务尚未初始化');
   return appUpdater.cancelDownload();
 });
 ipcMain.handle('qingchang:updater-install',async event=>{
-  if(event.sender!==mainWindow?.webContents)throw new Error('无效的更新安装请求');
+  if(!senderOk(event))throw new Error('无效的更新安装请求');
   if(!appUpdater)throw new Error('更新服务尚未初始化');
   return appUpdater.installUpdate();
 });
 ipcMain.on('qingchang:updater-install-ready',(event,requestId,ok,message)=>{
-  if(event.sender!==mainWindow?.webContents||!updaterFlushPending||updaterFlushPending.requestId!==requestId)return;
+  if(!senderOk(event)||!updaterFlushPending||updaterFlushPending.requestId!==requestId)return;
   if(ok===true)updaterFlushPending.finish(null,{ok:true});
   else updaterFlushPending.finish(new Error(String(message||'当前数据尚未保存，已取消更新')));
 });
@@ -1378,12 +1607,12 @@ ipcMain.handle('qingchang:douyin-capture-status',event=>{
  if(event.sender!==mainWindow?.webContents)throw new Error('无效的弹幕记录请求');
  return douyinLiveCapture.status();
 });
-ipcMain.handle('qingchang:stream-review-load',(event,sessionId)=>{
+ipcMain.handle('qingchang:stream-review-load',async(event,sessionId)=>{
  if(event.sender!==mainWindow?.webContents)throw new Error('无效的复盘请求');
  const id=String(sessionId||'');
  const session=(appData?.streamSessions||[]).find(item=>String(item.id||'')===id);
  if(!session)throw new Error('没有找到这场直播记录');
- const capture=douyinLiveCapture.loadReview(id);
+ const capture=await douyinLiveCapture.loadReview(id);
  const sessionStart=Date.parse(session.startedAt||'');
  const sessionEnd=Date.parse(session.endedAt||'')||(session.active?Date.now():sessionStart);
  const recordings=(appData?.recordings||[]).map(record=>{
@@ -1516,7 +1745,7 @@ ipcMain.on('qingchang:close-ready',async(event,ok)=>{
     }
   }
   closeApproved=true;
-  mainWindow.close();
+  app.quit();
 });
 ipcMain.handle('qingchang:agreement-info', event => {
   if (!agreementWindow || event.sender !== agreementWindow.webContents) throw new Error('无效的协议请求');
@@ -1584,7 +1813,8 @@ ipcMain.handle('qingchang:ack-notice', (event, name) => {
     microphone: { at: consentStore.notice(consentPath(), 'microphone') }
   };
 });
-ipcMain.handle('qingchang:load', () => {
+ipcMain.handle('qingchang:load', event => {
+  if (!senderOk(event)) throw new Error('请在轻场主窗口读取账本');
   if(appData)markAttachmentAvailability(appData);
   return { data: appData, encrypted: safeStorage.isEncryptionAvailable(), error: loadError };
 });
@@ -1827,7 +2057,8 @@ ipcMain.handle('qingchang:quick-shot-prepare', async (event, input = {}) => {
   const kind = String(input.kind || '').slice(0, 30);
   return quickShotStorageEnvelope(dataUrl, kind);
 });
-ipcMain.handle('qingchang:save', async (_event, data) => {
+ipcMain.handle('qingchang:save', async (event, data) => {
+  if (!senderOk(event)) throw new Error('请在轻场主窗口保存账本');
   if (loadError) throw new Error(`本地数据库读取失败，已暂停自动写入以免覆盖旧数据。可在“设置 → 数据与备份”中恢复加密备份。${loadError}`);
   if (!data || data.version !== 1 || !Array.isArray(data.accounts) || !Array.isArray(data.orders) || (data.rentalLeases != null && !Array.isArray(data.rentalLeases))) throw new Error('数据格式不正确');
   data.performanceReports=appData?.performanceReports||[];
@@ -1921,7 +2152,7 @@ ipcMain.handle('qingchang:highlights-export',async(_event,sessionId,format)=>{
  if(result.canceled||!result.filePath)return {canceled:true};fs.writeFileSync(result.filePath,content,'utf8');return {ok:true,count:highlights.clipsFor(appData,sessionId).length,filePath:result.filePath};
 });
 ipcMain.handle('qingchang:backup', async (event, password) => {
-  if (event.sender !== mainWindow?.webContents) throw new Error('无效的备份请求');
+  if (!senderOk(event)) throw new Error('无效的备份请求');
   if (!appData) throw new Error('暂无可备份的数据');
   const result = await dialog.showSaveDialog(mainWindow, { title: '保存轻场加密备份', defaultPath: `轻场-加密备份-${new Date().toISOString().slice(0, 10)}.qcbak`, filters: [{ name: '轻场加密备份', extensions: ['qcbak'] }] });
   if (result.canceled || !result.filePath) return { canceled: true };
@@ -1932,7 +2163,7 @@ ipcMain.handle('qingchang:backup', async (event, password) => {
   return { ok: true, filePath: result.filePath, attachments: attachments.length, bytes: written.bytes };
 });
 ipcMain.handle('qingchang:restore', async (event, password) => {
-  if (event.sender !== mainWindow?.webContents) throw new Error('无效的恢复请求');
+  if (!senderOk(event)) throw new Error('无效的恢复请求');
   if(performanceCapture?.status(false).running)throw new Error('请先完成或取消性能采样，再恢复备份');
   const result = await dialog.showOpenDialog(mainWindow, { title: '选择轻场加密备份', properties: ['openFile'], filters: [{ name: '轻场加密备份', extensions: ['qcbak'] }] });
   if (result.canceled || !result.filePaths[0]) return { canceled: true };
@@ -1967,32 +2198,12 @@ ipcMain.handle('qingchang:restore', async (event, password) => {
     }
     ensureStorageShape(restored);
     markAttachmentAvailability(restored);
-    const file = databasePath();
-    if (fs.existsSync(file)) {
-      databaseBackup = `${file}.bak-${new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)}`;
-      fs.copyFileSync(file, databaseBackup);
-    }
-    try {
-      saveLocal(restored, { force: true });
-      saved = true;
-    } catch (error) {
-      if (databaseBackup && fs.existsSync(databaseBackup)) fs.copyFileSync(databaseBackup, file);
-      loadedSignature = fileSignature(file);
-      cleanupRestoreArtifacts({ writers: restoreWriters, files: restoredFiles });
-      restoredFiles = [];
-      throw error;
-    }
+    ({ backupPath: databaseBackup = '' } = saveLocal(restored, { force: true, backup: true }));
+    saved = true;
     await applyHotkeys(restored.settings?.shortcuts||{},restored.settings?.shortcutScopes||{});
     return { ok: true, data: restored, backup: databaseBackup, attachments: restoredFiles.length, skippedAttachments };
   } catch (error) {
     if (!saved) {
-      const file = databasePath();
-      if (databaseBackup && fs.existsSync(databaseBackup)) {
-        try {
-          fs.copyFileSync(databaseBackup, file);
-          loadedSignature = fileSignature(file);
-        } catch {}
-      }
       cleanupRestoreArtifacts({ writers: restoreWriters, files: restoredFiles });
       restoredFiles = [];
     }
@@ -2004,7 +2215,7 @@ ipcMain.handle('qingchang:restore', async (event, password) => {
   }
 });
 ipcMain.handle('qingchang:import-trial-ledger', async event => {
-  if (event.sender !== mainWindow?.webContents) throw new Error('无效的试用版账本导入请求');
+  if (!senderOk(event)) throw new Error('无效的试用版账本导入请求');
   if (!appData) throw new Error('当前正式账本尚未读取，暂时不能导入');
   if (trialLedgerImportInFlight) throw new Error('试用版账本正在导入，请稍候');
   if (performanceCapture?.status(false).running) throw new Error('请先完成或取消性能采样，再导入试用版账本');
@@ -2020,7 +2231,9 @@ ipcMain.handle('qingchang:import-trial-ledger', async event => {
         markAttachmentAvailability(restored);
         return restored;
       },
-      writeTarget: data => saveLocal(data, { force: true })
+      writeTarget: (data, file) => saveLocal(data, { force: true, lockedFile: file }),
+      withTargetLock: withLedgerLock,
+      atomicTargetWrite: true
     });
     if (!result.ok) return result;
     try {
@@ -2059,6 +2272,68 @@ ipcMain.handle('qingchang:optimization-info', () => optimization.getOptimization
 ipcMain.handle('qingchang:optimization-apply-power', () => optimization.applyPerformancePower());
 ipcMain.handle('qingchang:optimization-restore-power', (_event, guid) => optimization.restorePowerPlan(guid));
 ipcMain.handle('qingchang:optimization-sample', () => optimization.performanceSample());
+ipcMain.handle('qingchang:pc-checkup-run', async event => {
+  if (!senderOk(event)) throw new Error('无效的电脑体检请求');
+  const gamePath = await optimization.deltaGamePath().catch(() => '');
+  return pcCheckup.run({ gamePath });
+});
+ipcMain.handle('qingchang:pc-checkup-open-display', async event => {
+  if (!senderOk(event)) throw new Error('无效的显示设置请求');
+  await shell.openExternal('ms-settings:display');
+  return { ok: true };
+});
+ipcMain.handle('qingchang:game-session-status', async event => {
+  if (!senderOk(event)) throw new Error('无效的游戏护航状态请求');
+  if (!gameSessionService) throw new Error('游戏护航尚未初始化');
+  return gameSessionService.status();
+});
+ipcMain.handle('qingchang:game-session-configure', async (event, change) => {
+  if (!senderOk(event)) throw new Error('无效的游戏护航设置请求');
+  if (!gameSessionService) throw new Error('游戏护航尚未初始化');
+  return gameSessionService.configure(change && typeof change === 'object' ? change : {});
+});
+ipcMain.handle('qingchang:game-session-stop', async event => {
+  if (!senderOk(event)) throw new Error('无效的游戏护航结束请求');
+  if (!gameSessionService) throw new Error('游戏护航尚未初始化');
+  return gameSessionService.stop();
+});
+ipcMain.handle('qingchang:game-session-restore-item', async (event, type) => {
+  if (!senderOk(event)) throw new Error('无效的游戏护航恢复请求');
+  if (!gameSessionService) throw new Error('游戏护航尚未初始化');
+  return gameSessionService.restoreItem(type);
+});
+ipcMain.handle('qingchang:nvidia-vibrance-status', async event => {
+  if (!senderOk(event)) throw new Error('无效的画面色彩状态请求');
+  if (!nvidiaVibrance) throw new Error('画面色彩增强尚未初始化');
+  if (nvidiaVibrance.status().supported == null) await nvidiaVibrance.inspect(false);
+  return nvidiaVibrance.status();
+});
+ipcMain.handle('qingchang:nvidia-vibrance-preview', async (event, percent, durationMs) => {
+  if (!senderOk(event)) throw new Error('无效的画面色彩试看请求');
+  if (!nvidiaVibrance) throw new Error('画面色彩增强尚未初始化');
+  return nvidiaVibrance.preview(percent, durationMs);
+});
+ipcMain.handle('qingchang:nvidia-vibrance-restore', async event => {
+  if (!senderOk(event)) throw new Error('无效的画面色彩恢复请求');
+  if (!nvidiaVibrance) throw new Error('画面色彩增强尚未初始化');
+  return nvidiaVibrance.restore({ reason: 'user' });
+});
+ipcMain.handle('qingchang:rollback-center-status', async event => {
+  if (!senderOk(event)) throw new Error('无效的备份与还原请求');
+  const [pso, repair] = await Promise.allSettled([
+    Promise.resolve().then(() => requireToolkit().status()),
+    Promise.resolve().then(() => requireRepair().status())
+  ]);
+  return {
+    psoStatus: pso.status === 'fulfilled'
+      ? pso.value
+      : { backups: [], error: pso.reason?.message || '着色器缓存备份读取失败' },
+    repairStatus: repair.status === 'fulfilled'
+      ? repair.value
+      : { runs: [], error: repair.reason?.message || '掉帧修复备份读取失败' },
+    gameSessionStatus: gameSessionService?.status?.() || null
+  };
+});
 ipcMain.handle('qingchang:monitor-status',()=>screenMonitor?.status()||{});
 ipcMain.handle('qingchang:monitor-processes',()=>optimizationTools.runNative('game-processes'));
 ipcMain.handle('qingchang:monitor-start',(_event,pid)=>screenMonitor.start(Number(pid)||0));
@@ -2106,25 +2381,67 @@ ipcMain.handle('qingchang:relaunch-admin', async () => {
   setTimeout(() => app.quit(), 100);
   return { ok: true, alreadyElevated: false, restarted: true };
 });
-ipcMain.handle('qingchang:open-nvidia-app', async () => {
+function requireNvidiaIntegrationController(){
+  if(!nvidiaIntegrationController)throw new Error('NVIDIA 驱动设置服务尚未准备好');
+  return nvidiaIntegrationController;
+}
+function normalizeNvidiaOptions(options){
+  if(!options||typeof options!=='object')throw new Error('NVIDIA 方案参数无效');
+  if(!['performance','clarity'].includes(options.preset))throw new Error('NVIDIA 驱动方案无效');
+  if(!Object.hasOwn(nvidiaIntegration.DLSS_MODEL,options.model))throw new Error('DLSS 模型无效');
+  if(typeof options.dlaa!=='boolean')throw new Error('DLAA 开关状态无效');
+  if(typeof options.executable!=='string'||!path.isAbsolute(options.executable)||path.extname(options.executable).toLowerCase()!=='.exe'||options.executable.length>1500)throw new Error('请先选择《三角洲行动》的游戏程序');
+  return {preset:options.preset,model:options.model,dlaa:options.dlaa,executable:options.executable};
+}
+ipcMain.handle('qingchang:open-nvidia-app', async event => {
+  if(!senderOk(event))throw new Error('无效的 NVIDIA App 请求');
   const candidate = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'NVIDIA Corporation', 'NVIDIA App', 'CEF', 'NVIDIA App.exe');
   if (!fs.existsSync(candidate)) throw new Error('这台电脑未找到 NVIDIA App');
   const error = await shell.openPath(candidate);
   if (error) throw new Error(error);
   return { ok: true };
 });
-ipcMain.handle('qingchang:nvidia-select-game', async () => {
+ipcMain.handle('qingchang:nvidia-select-game', async event => {
+  if(!senderOk(event))throw new Error('无效的游戏程序选择请求');
   const result = await dialog.showOpenDialog(mainWindow, { title: '选择三角洲游戏程序', properties: ['openFile'], filters: [{ name: 'Windows 程序', extensions: ['exe'] }] });
   return result.canceled ? '' : (result.filePaths[0] || '');
 });
-ipcMain.handle('qingchang:nvidia-prepare', async (_event, options) => {
-  if (!options || !['performance', 'clarity'].includes(options.preset) || !['off', 'C', 'K'].includes(options.model) || typeof options.executable !== 'string') throw new Error('NVIDIA 方案参数无效');
-  return nvidiaIntegration.prepareNvidiaPreset(app.getPath('userData'), options);
+ipcMain.handle('qingchang:nvidia-preset-status', async (event,savedExecutable='') => {
+  if(!senderOk(event))throw new Error('无效的 NVIDIA 游戏探测请求');
+  if(typeof savedExecutable!=='string'||savedExecutable.length>1500)throw new Error('上次选择的游戏程序路径无效');
+  return requireNvidiaIntegrationController().status(savedExecutable);
 });
-ipcMain.handle('qingchang:nvidia-open-preset', (_event, file) => nvidiaIntegration.openPresetInInspector(app.getPath('userData'), file));
-ipcMain.handle('qingchang:nvidia-open-backup', async (_event, file) => {
-  const dir = path.join(app.getPath('userData'), 'nvidia-profile-inspector');
-  if (typeof file !== 'string' || path.dirname(file) !== dir || !fs.existsSync(file)) throw new Error('找不到原配置备份');
+ipcMain.handle('qingchang:nvidia-apply', async (event,options) => {
+  if(!senderOk(event))throw new Error('无效的 NVIDIA 驱动应用请求');
+  return requireNvidiaIntegrationController().apply(normalizeNvidiaOptions(options));
+});
+ipcMain.handle('qingchang:nvidia-recheck', async (event,options) => {
+  if(!senderOk(event))throw new Error('无效的 NVIDIA 回读核验请求');
+  return requireNvidiaIntegrationController().recheck(normalizeNvidiaOptions(options));
+});
+ipcMain.handle('qingchang:nvidia-restore', async (event,file) => {
+  if(!senderOk(event))throw new Error('无效的 NVIDIA 驱动恢复请求');
+  if(typeof file!=='string'||!path.isAbsolute(file)||file.length>1800)throw new Error('NVIDIA 配置备份路径无效');
+  return requireNvidiaIntegrationController().restore(file);
+});
+ipcMain.handle('qingchang:nvidia-prepare', async (event,options) => {
+  if(!senderOk(event))throw new Error('无效的 NVIDIA 配置准备请求');
+  return requireNvidiaIntegrationController().apply(normalizeNvidiaOptions(options));
+});
+ipcMain.handle('qingchang:nvidia-open-preset', async event => {
+  if(!senderOk(event))throw new Error('无效的 NVIDIA 配置工具请求');
+  return requireNvidiaIntegrationController().openInspector();
+});
+ipcMain.handle('qingchang:nvidia-open-backup', async (event,file) => {
+  if(!senderOk(event))throw new Error('无效的 NVIDIA 备份定位请求');
+  if(typeof file!=='string'||!path.isAbsolute(file)||file.length>1800)throw new Error('找不到原配置备份');
+  const allowedRoots=[
+    path.join(app.getPath('userData'),'nvidia-backups'),
+    path.join(app.getPath('userData'),'nvidia-profile-inspector'),
+    path.join(app.getPath('userData'),'nvidia-presets')
+  ].map(root=>path.resolve(root).toLowerCase());
+  const resolved=path.resolve(file),lower=resolved.toLowerCase();
+  if(!allowedRoots.some(root=>lower.startsWith(root+path.sep))||!fs.existsSync(resolved))throw new Error('找不到原配置备份');
   shell.showItemInFolder(file);
   return { ok: true };
 });
@@ -2205,7 +2522,6 @@ app.on('activate', () => {
 let optimizationQuitReady=false;
 let optimizationQuitPending=false;
 app.on('before-quit', event => {
-  douyinLiveCapture?.shutdownSync();
   if(frameRepair?.isBusy()){event.preventDefault();mainWindow?.show();mainWindow?.webContents.send('app:close-blocked','正在检查或处理游戏，请等待完成后再关闭。');return;}
   if(mainWindow&&!mainWindow.isDestroyed()&&!closeApproved){
     event.preventDefault();
@@ -2217,16 +2533,32 @@ app.on('before-quit', event => {
     mainWindow.close();
     return;
   }
-  if(optimizationQuitReady||(!toolkit&&!screenMonitor&&!performanceCapture&&!recordingService))return;
+  if(optimizationQuitReady||(!toolkit&&!screenMonitor&&!performanceCapture&&!recordingService&&!highlightCutService&&!gameSessionService)){
+    try{douyinLiveCapture?.flushPending();}
+    catch(error){
+      event.preventDefault();
+      explicitQuit=false;
+      closeApproved=false;
+      optimizationQuitReady=false;
+      gameSessionService?.resume().catch(()=>{});
+      void showBusinessDialog({
+        title:'复盘还没保存，已取消退出',
+        message:error.message,
+        buttons:[{label:'返回轻场',value:'ok',variant:'primary',autofocus:true}]
+      });
+    }
+    return;
+  }
   event.preventDefault();
   if(optimizationQuitPending)return;
   optimizationQuitPending=true;
   shortcutManager.shutdown();
-  Promise.all([toolkit?.shutdown(),screenMonitor?.shutdown(),performanceCapture?.shutdown(),recordingService?.shutdown()]).then(results=>{
+  Promise.all([toolkit?.shutdown(),screenMonitor?.shutdown(),performanceCapture?.shutdown(),recordingService?.shutdown(),highlightCutService?.shutdown(),gameSessionService?.shutdown()]).then(results=>{
     const recordingResult=results[3];
     if(recordingResult===null){
       optimizationQuitPending=false;
       explicitQuit=false;
+      closeApproved=false;
       void showBusinessDialog({
         title:'录像还没保存，已取消退出',
         message:'轻场还开着。请检查保存目录、磁盘空间和录像状态，处理好后再退出。',
@@ -2239,6 +2571,7 @@ app.on('before-quit', event => {
   }).catch(error=>{
     optimizationQuitPending=false;
     explicitQuit=false;
+    closeApproved=false;
     console.error('退出时恢复未完成，下次启动重试:',error.message);
     void showBusinessDialog({
       title:'退出前还有事情没处理完',
@@ -2246,9 +2579,13 @@ app.on('before-quit', event => {
       detail:String(error.message||'请处理后重试。'),
       buttons:[{label:'返回轻场',value:'ok',variant:'primary',autofocus:true}]
     });
+  }).finally(()=>{
+    if(!optimizationQuitReady)gameSessionService?.resume().catch(error=>{
+      appLogger.warn('game-session','resume-failed',{message:String(error.message||error)});
+    });
   });
 });
-app.on('will-quit', () => { clearTimeout(updaterStartupTimer);appUpdater?.dispose();rapidOcr?.cleanup();if(tray){tray.destroy();tray=null;}toolkit?.stop();shortcutManager.shutdown();clearTimeout(copyTimer);if(copiedSecret&&clipboard.readText()===copiedSecret)clipboard.clear(); });
+app.on('will-quit', () => { douyinLiveCapture?.shutdownSync();clearTimeout(updaterStartupTimer);appUpdater?.dispose();telemetryService?.dispose();rapidOcr?.cleanup();if(tray){tray.destroy();tray=null;}toolkit?.stop();gameSessionService?.dispose();nvidiaVibrance?.dispose();shortcutManager.shutdown();clearTimeout(copyTimer);if(copiedSecret&&clipboard.readText()===copiedSecret)clipboard.clear(); });
 app.on('window-all-closed', () => {
   if (process.platform === 'darwin') return;
   if (workspaceStarted && mainWindow && !mainWindow.isDestroyed()) return;

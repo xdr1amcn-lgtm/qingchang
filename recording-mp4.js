@@ -4,29 +4,92 @@ const CONTAINERS=new Set(['moov','trak','mdia','minf','stbl','mvex','moof','traf
 function boxHeader(buffer,offset,end,{headerOnly=false}={}){if(offset+8>end)return null;let size=buffer.readUInt32BE(offset),header=8;const type=buffer.toString('ascii',offset+4,offset+8);if(size===1){if(offset+16>end)return null;size=Number(buffer.readBigUInt64BE(offset+8));header=16;}else if(size===0)size=end-offset;if(size<header||(!headerOnly&&offset+size>end))return null;return {type,start:offset,size,header,bodyStart:offset+header,bodyEnd:offset+size};}
 function boxes(buffer,start=0,end=buffer.length){const rows=[];for(let offset=start;offset+8<=end;){const box=boxHeader(buffer,offset,end);if(!box)break;rows.push(box);offset+=box.size;}return rows;}
 function childBoxes(buffer,parent,type){return parent?boxes(buffer,parent.bodyStart,parent.bodyEnd).filter(box=>!type||box.type===type):[];}
-function descendants(buffer,parent,type,output=[]){if(!parent)return output;for(const box of boxes(buffer,parent.bodyStart,parent.bodyEnd)){if(box.type===type)output.push(box);if(CONTAINERS.has(box.type))descendants(buffer,box,type,output);}return output;}
-function readTimeBox(buffer,box){const version=buffer[box.bodyStart];if(version===1){return {version,timescale:buffer.readUInt32BE(box.bodyStart+20),duration:Number(buffer.readBigUInt64BE(box.bodyStart+24))};}return {version,timescale:buffer.readUInt32BE(box.bodyStart+12),duration:buffer.readUInt32BE(box.bodyStart+16)};}
-function trackId(buffer,tkhd){const version=buffer[tkhd.bodyStart];const offset=tkhd.bodyStart+(version===1?20:12);return buffer.readUInt32BE(offset);}
-function trackDimensions(buffer,tkhd){const end=tkhd.bodyEnd;return {width:buffer.readUInt32BE(end-8)/65536,height:buffer.readUInt32BE(end-4)/65536};}
-function sampleEntryCodec(buffer,stsd){if(!stsd||stsd.bodyStart+16>stsd.bodyEnd)return '';const entryOffset=stsd.bodyStart+8;if(entryOffset+8>stsd.bodyEnd)return '';return buffer.toString('ascii',entryOffset+4,entryOffset+8);}
-function sumStts(buffer,stts){let count=0,duration=0;if(!stts||stts.bodyStart+8>stts.bodyEnd)return {count,duration};const entries=buffer.readUInt32BE(stts.bodyStart+4);for(let index=0;index<entries;index++){const at=stts.bodyStart+8+index*8;if(at+8>stts.bodyEnd)break;const samples=buffer.readUInt32BE(at);count+=samples;duration+=samples*buffer.readUInt32BE(at+4);}return {count,duration};}
-function parseMoov(buffer,moov){
- const mvhd=descendants(buffer,moov,'mvhd')[0];
- const tracks=[];
- for(const trak of childBoxes(buffer,moov,'trak')){
-  const hdlr=descendants(buffer,trak,'hdlr')[0];
-  const tkhd=descendants(buffer,trak,'tkhd')[0];
-  const mdhd=descendants(buffer,trak,'mdhd')[0];
-  const stts=descendants(buffer,trak,'stts')[0];
-  const stsd=descendants(buffer,trak,'stsd')[0];
-  const handler=hdlr?buffer.toString('ascii',hdlr.bodyStart+8,hdlr.bodyStart+12):'';
-  const time=mdhd?readTimeBox(buffer,mdhd):{timescale:0,duration:0};
-  const samples=sumStts(buffer,stts);
-  tracks.push({id:tkhd?trackId(buffer,tkhd):0,type:handler==='vide'?'video':handler==='soun'?'audio':'',timescale:time.timescale,duration:time.duration,sampleCount:samples.count,sampleDuration:samples.duration,...(tkhd?trackDimensions(buffer,tkhd):{width:0,height:0}),codec:sampleEntryCodec(buffer,stsd)});
+function readBoxAt(fd,offset,end,header){
+ const read=fs.readSync(fd,header,0,Math.min(header.length,end-offset),offset);
+ if(read<8)return null;
+ const box=boxHeader(header,0,read,{headerOnly:true});
+ if(!box)return null;
+ if(header.readUInt32BE(0)===0)box.size=end-offset;
+ if(!Number.isSafeInteger(box.size)||box.size<box.header||box.size>end-offset)return null;
+ return {type:box.type,bodyStart:offset+box.header,bodyEnd:offset+box.size};
+}
+
+function readMoov(fd,moov){
+ const header=Buffer.alloc(16);
+ const tracks=[],trex={};
+ let movie=null;
+ const read=(offset,length)=>{
+  const bytes=Buffer.alloc(length);
+  if(fs.readSync(fd,bytes,0,length,offset)!==length)throw new Error('MP4 索引读取不完整');
+  return bytes;
+ };
+ const prefix=(box,length)=>read(box.bodyStart,Math.min(length,box.bodyEnd-box.bodyStart));
+ const readTime=box=>{
+  const bytes=prefix(box,32);
+  if(bytes.length<(bytes[0]===1?32:20))return {timescale:0,duration:0};
+  return bytes[0]===1
+   ?{timescale:bytes.readUInt32BE(20),duration:Number(bytes.readBigUInt64BE(24))}
+   :{timescale:bytes.readUInt32BE(12),duration:bytes.readUInt32BE(16)};
+ };
+ const samples=box=>{
+  let sampleCount=0,sampleDuration=0;
+  if(box.bodyEnd-box.bodyStart<8)return {sampleCount,sampleDuration};
+  const start=box.bodyStart+8;
+  const end=start+8*Math.min(read(box.bodyStart+4,4).readUInt32BE(),Math.floor((box.bodyEnd-start)/8));
+  for(let offset=start;offset<end;){
+   const bytes=read(offset,Math.min(65536,end-offset));
+   for(let at=0;at<bytes.length;at+=8){
+    const count=bytes.readUInt32BE(at);
+    sampleCount+=count;
+    sampleDuration+=count*bytes.readUInt32BE(at+4);
+   }
+   offset+=bytes.length;
+  }
+  return {sampleCount,sampleDuration};
+ };
+ function visit(parent,track=null,depth=0){
+  if(depth>8)return;
+  for(let offset=parent.bodyStart;offset+8<=parent.bodyEnd;){
+   const box=readBoxAt(fd,offset,parent.bodyEnd,header);
+   if(!box)break;
+   offset=box.bodyEnd;
+   if(box.type==='trak'&&parent.type==='moov'){
+    const row={id:0,type:'',timescale:0,duration:0,sampleCount:0,sampleDuration:0,width:0,height:0,codec:''};
+    visit(box,row,depth+1);
+    tracks.push(row);
+   }else if(box.type==='mvhd'&&parent.type==='moov'){
+    movie=readTime(box);
+   }else if(box.type==='trex'&&parent.type==='mvex'){
+    const bytes=prefix(box,20);
+    if(bytes.length>=20)trex[bytes.readUInt32BE(4)]={duration:bytes.readUInt32BE(12),size:bytes.readUInt32BE(16)};
+   }else if(CONTAINERS.has(box.type)){
+    visit(box,track,depth+1);
+   }else if(track){
+    switch(box.type){
+    case 'tkhd':{
+     const bytes=prefix(box,24);
+     const idOffset=bytes[0]===1?20:12;
+     if(bytes.length<idOffset+4)break;
+     track.id=bytes.readUInt32BE(idOffset);
+     const dims=read(box.bodyEnd-8,8);
+     track.width=dims.readUInt32BE(0)/65536;
+     track.height=dims.readUInt32BE(4)/65536;
+     break;
+    }
+    case 'hdlr':{
+     const handler=prefix(box,12).toString('ascii',8,12);
+     track.type=handler==='vide'?'video':handler==='soun'?'audio':'';
+     break;
+    }
+    case 'mdhd':Object.assign(track,readTime(box));break;
+    case 'stts':Object.assign(track,samples(box));break;
+    case 'stsd':track.codec=prefix(box,16).toString('ascii',12,16);break;
+    }
+   }
+  }
  }
- const trex={};
- for(const box of descendants(buffer,moov,'trex')){const id=buffer.readUInt32BE(box.bodyStart+4);trex[id]={duration:buffer.readUInt32BE(box.bodyStart+12),size:buffer.readUInt32BE(box.bodyStart+16)};}
- return {movie:mvhd?readTimeBox(buffer,mvhd):null,tracks,trex};
+ visit(moov);
+ return {movie,tracks,trex};
 }
 function parseFragment(buffer,moof,parsed){
  for(const traf of childBoxes(buffer,moof,'traf')){
@@ -97,24 +160,18 @@ function inspectRecording(file){
  const parsed={movie:null,tracks:[],trex:{}};
  try{
   const header=Buffer.alloc(16);
-  for(let offset=0;offset<stat.size;){
-   const read=fs.readSync(fd,header,0,Math.min(16,stat.size-offset),offset);
-   if(read<8)break;
-   let size=header.readUInt32BE(0),head=8;
-   const type=header.toString('ascii',4,8);
-   if(size===1){if(read<16)break;size=Number(header.readBigUInt64BE(8));head=16;}else if(size===0)size=stat.size-offset;
-   if(size<8||size>stat.size-offset)break;
-   if(type==='moov'||type==='moof'){
-    const limit=Math.min(size,8*1024*1024);
+  for(let offset=0;offset+8<=stat.size;){
+   const box=readBoxAt(fd,offset,stat.size,header);
+   if(!box)break;
+   if(box.type==='moov')Object.assign(parsed,readMoov(fd,box));
+   if(box.type==='moof'){
+    const limit=Math.min(box.bodyEnd-offset,8*1024*1024);
     const buffer=Buffer.alloc(limit);
     fs.readSync(fd,buffer,0,limit,offset);
     const top=boxes(buffer,0,limit)[0];
-    if(top){
-     if(type==='moov')Object.assign(parsed,parseMoov(buffer,top));
-     else parseFragment(buffer,top,parsed);
-    }
+    if(top)parseFragment(buffer,top,parsed);
    }
-   offset+=size;
+   offset=box.bodyEnd;
   }
  }finally{fs.closeSync(fd);}
  const video=parsed.tracks.find(track=>track.type==='video');

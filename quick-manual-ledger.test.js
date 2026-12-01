@@ -88,25 +88,95 @@ test('balance-manual calculates without screenshots and matches the same balance
   assert.ok(Q.segmentProblems(segment, 'balance-items').some(issue => /截图/.test(issue)));
 });
 
-test('balance-manual lists the exact missing field instead of asking for screenshots', () => {
-  const segment = manualSegment({ startTotal: null, startTotalManual: null, startTotalText: '', ammoQty: null });
+test('balance-manual only asks for the missing cash balance and treats blank item quantities as zero', () => {
+  const segment = manualSegment({
+    startTotal: null,
+    startTotalManual: null,
+    endTotal: null,
+    endTotalManual: null,
+    startCashBalance: null,
+    startCashManual: null,
+    startTotalText: '',
+    endTotalText: '',
+    suitQty: null,
+    ammoQty: null
+  });
   const problems = Q.segmentProblems(segment, 'balance-manual');
-  assert.ok(problems.includes('还差开始总资产'));
-  assert.ok(problems.some(issue => /AW子弹消耗/.test(issue)));
+  assert.ok(problems.includes('还差开始哈夫币余额'));
+  assert.ok(!problems.some(issue => /总资产|六套消耗|AW子弹消耗/.test(issue)));
   assert.ok(!problems.some(issue => /截图|收工后/.test(issue)));
+  assert.equal(Q.itemBalancePart(segment, 'suit').qty, 0);
+  assert.equal(Q.itemBalancePart(segment, 'ammo').fee, 0);
 });
 
-test('manual values still require start and end assets even when cash and item fields are complete', () => {
+test('cash-only manual records do not require start or end total assets', () => {
   const segment = manualSegment({
     startTotal: null,
     startTotalManual: null,
     endTotal: null,
     endTotalManual: null
   });
-  assert.deepEqual(
-    Q.segmentProblems(segment, 'balance-manual').filter(issue => /资产/.test(issue)),
-    ['还差开始总资产', '还差结束总资产']
-  );
+  assert.deepEqual(Q.segmentProblems(segment, 'balance-manual').filter(issue => /总资产/.test(issue)), []);
+  const saved = save(manualState(segment));
+  assert.equal(saved.entry.status, 'confirmed');
+});
+
+test('a started balance-only entry saves as an in-progress draft and switches to confirm after the end balance', () => {
+  const started = manualState(manualSegment({
+    endedAt: '',
+    endTotal: null,
+    endTotalManual: null,
+    endCashBalance: null,
+    endCashManual: null
+  }));
+  assert.equal(Q.primaryActionForEntry(started.quickEntries[0]), 'save-draft');
+  const draft = Q.saveEntry(started, started.quickEntries[0].id, {
+    income: null,
+    rentalMode: 'balance-manual',
+    actualRentalFee: null,
+    otherExpenses: 0,
+    segments: started.quickEntries[0].segments
+  }, { confirm: false, now: '2026-11-26T08:10:00.000Z' });
+  assert.equal(draft.entry.status, 'draft');
+  assert.equal(draft.entry.segments[0].startCashBalance, 20000000);
+  const finished = Q.saveEntry(draft.state, draft.entry.id, {
+    income: 100,
+    rentalMode: 'balance-manual',
+    actualRentalFee: null,
+    otherExpenses: 0,
+    segments: manualSegment().segments || [manualSegment()]
+  }, { confirm: true, now: '2026-11-26T10:30:00.000Z' });
+  assert.equal(Q.primaryActionForEntry(finished.entry), 'confirm');
+  assert.equal(finished.entry.status, 'confirmed');
+});
+
+test('manual total-asset mode can confirm with start, end and income without screenshots', () => {
+  const entity = Q.normalizeEntry({
+    id: 'asset-manual',
+    status: 'review',
+    income: 100,
+    rentalMode: 'asset',
+    fillMethod: 'manual',
+    actualRentalFee: null,
+    otherExpenses: 0,
+    segments: [Q.normalizeSegment({
+      id: 'asset-manual-seg',
+      startedAt: '2026-11-26T08:00:00.000Z',
+      endedAt: '2026-11-26T10:00:00.000Z',
+      startTotal: 300000000,
+      endTotal: 291000000,
+      startTotalManual: 300000000,
+      endTotalManual: 291000000,
+      startTotalSource: 'manual',
+      endTotalSource: 'manual',
+      ratioCoinPerYuan: ratio
+    }, '2026-11-26T10:00:00.000Z')]
+  }, '2026-11-26T10:00:00.000Z');
+  const state = { quickEntries: [entity], orders: [], rentalLeases: [], settings: { quick: {} } };
+  const saved = Q.saveEntry(state, entity.id, entity, { confirm: true, now: '2026-11-26T10:30:00.000Z' });
+  assert.equal(Q.primaryActionForEntry(saved.entry), 'confirm');
+  assert.equal(saved.entry.fillMethod, 'manual');
+  assert.equal(saved.entry.status, 'confirmed');
 });
 
 test('actual fee overrides manual calculation and clearing it restores auto calculation', () => {

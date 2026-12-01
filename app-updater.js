@@ -4,17 +4,18 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
-const { isAllowedUpdateUrl } = require('./update-config');
+const { once } = require('node:events');
+const { isAllowedUpdateUrl, normalizeFeedUrl } = require('./update-config');
 
 const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 const SHA256_RE = /^[a-f0-9]{64}$/;
 const INSTALLER_ARGS = Object.freeze([
-  '/VERYSILENT',
+  '/SILENT',
   '/SUPPRESSMSGBOXES',
   '/NORESTART',
   '/CLOSEAPPLICATIONS',
   '/SP-',
-  '/AUTORESTART'
+  '/AUTORESTART=1'
 ]);
 const MAX_MANIFEST_BYTES = 256 * 1024;
 const MAX_INSTALLER_BYTES = 2 * 1024 * 1024 * 1024;
@@ -163,6 +164,7 @@ function publicStatus(status) {
   return {
     phase: status.phase,
     currentVersion: status.currentVersion,
+    channel: status.channel === 'beta' ? 'beta' : 'stable',
     feedsConfigured: status.feedsConfigured,
     availableVersion: status.availableVersion || '',
     releasedAt: status.releasedAt || '',
@@ -215,6 +217,10 @@ function createAppUpdater(options = {}) {
   parseVersion(currentVersion);
   const feedUrls = Array.isArray(options.feedUrls) ? [...new Set(options.feedUrls)] : [];
   const allowLocalhost = options.allowLocalhost === true;
+  let betaUrl = '';
+  if (options.betaUrl) {
+    betaUrl = normalizeFeedUrl(String(options.betaUrl), { allowLocalhost });
+  }
   const userDataDir = pathApi.resolve(String(options.userDataDir || ''));
   if (!options.userDataDir) throw new Error('更新服务缺少 userData 目录');
   const updatesDir = pathApi.join(userDataDir, 'updates');
@@ -226,17 +232,40 @@ function createAppUpdater(options = {}) {
     ? options.prepareInstall
     : async () => undefined;
   const onLaunched = typeof options.onLaunched === 'function' ? options.onLaunched : () => {};
+  const getChannel = typeof options.getChannel === 'function'
+    ? options.getChannel
+    : () => options.channel || 'stable';
+  const getBetaAccessCode = typeof options.getBetaAccessCode === 'function'
+    ? options.getBetaAccessCode
+    : () => options.betaAccessCode || '';
+  const getAnonId = typeof options.getAnonId === 'function'
+    ? options.getAnonId
+    : () => options.anonId || '';
   const checkTimeoutMs = Math.max(100, Number(options.checkTimeoutMs) || DEFAULT_CHECK_TIMEOUT_MS);
   const downloadTimeoutMs = Math.max(100, Number(options.downloadTimeoutMs) || DEFAULT_DOWNLOAD_TIMEOUT_MS);
   const idleTimeoutMs = Math.max(100, Number(options.idleTimeoutMs) || DEFAULT_IDLE_TIMEOUT_MS);
   let manifest = null;
+  let manifestChannel = '';
   let activeDownload = null;
   let downloadPromise = null;
   let disposed = false;
+  function currentChannel() {
+    try {
+      return String(getChannel() || '').trim() === 'beta' ? 'beta' : 'stable';
+    } catch (_) {
+      return 'stable';
+    }
+  }
+
+  function feedsConfiguredFor(channel) {
+    return channel === 'beta' ? Boolean(betaUrl) : feedUrls.length > 0;
+  }
+
   let status = {
-    phase: feedUrls.length ? 'idle' : 'unconfigured',
+    phase: feedsConfiguredFor(currentChannel()) ? 'idle' : 'unconfigured',
     currentVersion,
-    feedsConfigured: feedUrls.length > 0,
+    channel: currentChannel(),
+    feedsConfigured: feedsConfiguredFor(currentChannel()),
     availableVersion: '',
     releasedAt: '',
     mandatory: false,
@@ -246,7 +275,7 @@ function createAppUpdater(options = {}) {
     totalBytes: 0,
     percent: 0,
     bytesPerSecond: 0,
-    message: feedUrls.length ? '' : '当前为本地开发或尚未接入更新源'
+    message: feedsConfiguredFor(currentChannel()) ? '' : '当前为本地开发或尚未接入更新源'
   };
 
   function installBlockReason() {
@@ -258,7 +287,8 @@ function createAppUpdater(options = {}) {
   }
 
   function publish(patch = {}) {
-    status = { ...status, ...patch };
+    const channel = currentChannel();
+    status = { ...status, ...patch, channel, feedsConfigured: feedsConfiguredFor(channel) };
     const block = installBlockReason();
     status.installBlockReason = block;
     status.safetyBusy = Boolean(block);
@@ -269,7 +299,14 @@ function createAppUpdater(options = {}) {
 
   function getStatus() {
     const block = installBlockReason();
-    return publicStatus({ ...status, installBlockReason: block, safetyBusy: Boolean(block) });
+    const channel = currentChannel();
+    return publicStatus({
+      ...status,
+      channel,
+      feedsConfigured: feedsConfiguredFor(channel),
+      installBlockReason: block,
+      safetyBusy: Boolean(block)
+    });
   }
 
   function installerPathFor(nextManifest) {
@@ -308,14 +345,146 @@ function createAppUpdater(options = {}) {
     }
   }
 
+  async function fetchBetaManifestWithTimeout(code, timeoutMs) {
+    if (typeof fetchImpl !== 'function') throw new Error('当前运行环境不支持网络更新');
+    const controller = new AbortController();
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(createHttpError('检查内测更新超时', 'UPDATER_TIMEOUT'));
+      }, timeoutMs);
+    });
+    try {
+      return await Promise.race([
+        (async () => {
+          let anonId = '';
+          try { anonId = String(getAnonId() || '').trim(); } catch (_) {}
+          const response = await fetchImpl(betaUrl, {
+            method: 'POST',
+            signal: controller.signal,
+            redirect: 'error',
+            headers: {
+              Accept: 'application/json',
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+              code,
+              anonId,
+              version: currentVersion
+            })
+          });
+          const text = await responseTextLimited(response);
+          let parsed = null;
+          try { parsed = JSON.parse(text); } catch (_) {}
+          if (response?.status === 403) {
+            throw createHttpError(
+              String(parsed?.error || '内测码无效或已换期，请在轻场交流群公告查看最新免费内测码').trim(),
+              'UPDATER_BETA_FORBIDDEN'
+            );
+          }
+          if (response?.status !== 200) {
+            throw createHttpError(
+              String(parsed?.error || `内测更新源返回 HTTP ${response?.status || '未知'}`).trim(),
+              'UPDATER_HTTP_ERROR'
+            );
+          }
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('内测更新响应不是有效 JSON');
+          }
+          return {
+            url: response?.url || betaUrl,
+            manifest: parsed.manifest && typeof parsed.manifest === 'object' ? parsed.manifest : parsed
+          };
+        })(),
+        timeout
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function checkForUpdates({ silent = false } = {}) {
     if (activeDownload || status.phase === 'downloading' || status.phase === 'installing') return getStatus();
     const checkedAt = new Date().toISOString();
-    if (!feedUrls.length) {
+    const channel = currentChannel();
+    if (!feedsConfiguredFor(channel)) {
       publish({ phase: 'unconfigured', checkedAt, message: '当前为本地开发或尚未接入更新源' });
       return getStatus();
     }
-    publish({ phase: 'checking', checkedAt, message: '正在检查更新', downloadedBytes: 0, percent: 0, bytesPerSecond: 0 });
+    publish({
+      phase: 'checking',
+      channel,
+      checkedAt,
+      message: channel === 'beta' ? '正在验证内测码并检查更新' : '正在检查更新',
+      downloadedBytes: 0,
+      percent: 0,
+      bytesPerSecond: 0
+    });
+    if (channel === 'beta') {
+      let code = '';
+      try { code = String(getBetaAccessCode() || '').trim(); } catch (_) {}
+      if (!code) {
+        const message = '请先输入群内测码';
+        publish({ phase: silent ? 'idle' : 'error', channel, checkedAt, message, notes: [], availableVersion: '' });
+        if (!silent) throw new Error(message);
+        return getStatus();
+      }
+      try {
+        const response = await fetchBetaManifestWithTimeout(code, checkTimeoutMs);
+        const validated = validateManifest(response.manifest, {
+          feedUrl: response.url,
+          allowLocalhost,
+          allowCurrentOrOlder: true
+        });
+        if (compareVersions(validated.version, currentVersion) > 0) {
+          manifest = validated;
+          manifestChannel = 'beta';
+          return publish({
+            phase: 'available',
+            channel: 'beta',
+            availableVersion: validated.version,
+            releasedAt: validated.releasedAt,
+            mandatory: validated.mandatory,
+            notes: [...validated.notes],
+            checkedAt,
+            downloadedBytes: 0,
+            totalBytes: validated.installer.size,
+            percent: 0,
+            bytesPerSecond: 0,
+            message: `发现内测新版本 v${validated.version}`
+          });
+        }
+        manifest = null;
+        manifestChannel = '';
+        return publish({
+          phase: 'up-to-date',
+          channel: 'beta',
+          availableVersion: '',
+          releasedAt: '',
+          mandatory: false,
+          notes: [],
+          checkedAt,
+          downloadedBytes: 0,
+          totalBytes: 0,
+          percent: 0,
+          bytesPerSecond: 0,
+          message: '当前已经是最新内测版本'
+        });
+      } catch (error) {
+        const message = error?.message || '内测更新检查失败';
+        publish({
+          phase: silent ? 'idle' : 'error',
+          channel: 'beta',
+          checkedAt,
+          availableVersion: '',
+          notes: [],
+          message
+        });
+        if (!silent) throw new Error(message);
+        return getStatus();
+      }
+    }
     let newest = null;
     let latestVersion = '';
     const errors = [];
@@ -343,8 +512,10 @@ function createAppUpdater(options = {}) {
     }
     if (newest) {
       manifest = newest;
+      manifestChannel = 'stable';
       return publish({
         phase: 'available',
+        channel: 'stable',
         availableVersion: newest.version,
         releasedAt: newest.releasedAt,
         mandatory: newest.mandatory,
@@ -359,8 +530,10 @@ function createAppUpdater(options = {}) {
     }
     if (latestVersion) {
       manifest = null;
+      manifestChannel = '';
       return publish({
         phase: 'up-to-date',
+        channel: 'stable',
         availableVersion: '',
         releasedAt: '',
         mandatory: false,
@@ -376,6 +549,7 @@ function createAppUpdater(options = {}) {
     const message = errors[0]?.message || '暂时无法连接更新源';
     publish({
       phase: silent ? 'idle' : 'error',
+      channel: 'stable',
       checkedAt,
       message: silent ? '已静默检查，本次暂时无法连接更新源' : message,
       notes: [],
@@ -453,6 +627,9 @@ function createAppUpdater(options = {}) {
 
   async function performDownload() {
     if (!manifest) throw new Error('还没有发现可下载的新版本');
+    if (manifestChannel !== currentChannel()) {
+      throw new Error('更新通道已经切换，请重新检查后再下载');
+    }
     const nextManifest = manifest;
     const finalPath = installerPathFor(nextManifest);
     const partPath = `${finalPath}.part`;
@@ -579,10 +756,12 @@ function createAppUpdater(options = {}) {
         stdio: 'ignore',
         windowsHide: false
       });
-      child?.unref?.();
+      await once(child, 'spawn');
+      child.unref();
     } catch (error) {
-      publish({ phase: 'ready', message: `安装程序未能启动：${error.message}` });
-      throw error;
+      const message = '安装程序未能启动，轻场会保持打开。请稍后重试。';
+      publish({ phase: 'ready', message });
+      throw new Error(message, { cause: error });
     }
     try { onLaunched({ file, args }); } catch (error) { console.error('更新安装交接失败：', error); }
     return { ok: true, version: manifest.version, installerPath: file, args };

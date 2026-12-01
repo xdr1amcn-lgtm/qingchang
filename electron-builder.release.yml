@@ -94,6 +94,8 @@ extraResources:
     to: frame-repair-native.ps1
   - from: optimization-native.ps1
     to: optimization-native.ps1
+  - from: nvidia-vibrance-native.ps1
+    to: nvidia-vibrance-native.ps1
   - from: ocr-balance.ps1
     to: ocr-balance.ps1
   - from: ocr-total.ps1

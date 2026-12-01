@@ -34,3 +34,12 @@ test('explicit billed items remain required and a correction preserves the compl
  const o=F.create({...input,suitUnused:false,suitStart:2,suitPrice:5},options);o.income=100;o.segments[0].endBalance='107M';assert.equal(F.amounts(o).netReady,false);assert.ok(S.issues(o).some(x=>x.field==='suitEnd'));o.segments[0].suitEnd=1;
  const done=F.advance(F.advance(o,'ended'),'original'),draft=structuredClone(done);draft.income=110;const correction=S.correction(done,draft,'补录收入','corrected');assert.equal(correction.completedAt,'original');assert.equal(correction.corrections[0].before.income,100);assert.equal(correction.income,110);assert.equal(D.netIncome(correction),85);
 });
+test('order creation persists split ownership and defaults legacy callers to a full share',()=>{
+ const splitOptions={orderId:'order-split',segmentId:'account-split',at:'2026-10-28T08:00:00.000Z'};
+ const split=F.create({name:'双护航',billingMode:'none',accountName:'自有账号',commissionRate:10,splitCount:2,income:100},splitOptions);
+ assert.equal(split.splitCount,2);
+ assert.equal(F.amounts(split).takeHome,45);
+ const legacy=F.create({name:'旧调用',billingMode:'none',accountName:'自有账号',commissionRate:0,income:100},{...splitOptions,orderId:'order-legacy',segmentId:'account-legacy'});
+ assert.equal(legacy.splitCount,1);
+ assert.equal(F.amounts(legacy).takeHome,100);
+});

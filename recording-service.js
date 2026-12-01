@@ -8,6 +8,7 @@ const M=require('./recording-model');
 const F=require('./recording-ffmpeg');
 const S=require('./stream-review-model');
 const {inspectRecording,hasFirstFrame}=require('./recording-mp4');
+const {redactLogContent}=require('./diagnostic-log-export');
 
 const execFileAsync=promisify(execFile);
 const WCAP_REFERENCE_COMMIT='aa25ccb806d7a6e1c0bfdcca863aabcd8e9badfa';
@@ -19,6 +20,8 @@ const AUDIO_HELPER_BUILT_SHA256='0ED05B1EDF46BBE9C044A3025000D38177CC2845C4A5D5B
 const CAPTURE_HELPER_SHA256='4435A00CFF8FC87BF515FCDDFAA5DFEB1BC41C166D920C9C58E5A228ED0E916A';
 const WCAP_WINDOW_CLASS='qingchang_cap_win';
 const AUDIO_PENDING_MESSAGE='这段录像的声音没保存上，点「恢复声音」找回来。';
+const WCAP_ERROR_LOG_LIMIT=4000;
+const RECORDING_FAILURE_ARCHIVE_LIMIT=512*1024;
 
 function delay(ms){return new Promise(resolve=>setTimeout(resolve,ms));}
 function number(value){const n=Number(value);return Number.isFinite(n)?n:0;}
@@ -34,6 +37,48 @@ function appendRecordingLog(workDir,label,error,details=''){
    const text=[`[${new Date().toISOString()}] ${label}`,String(error?.stack||error?.message||error||''),String(details||'')].filter(Boolean).join('\n');
    fs.appendFileSync(path.join(workDir,'recording.log'),`${text}\n\n`,'utf8');
   }catch{}
+}
+function redactedWcapErrorLog(value,limit=WCAP_ERROR_LOG_LIMIT){
+ return redactLogContent(String(value||'').slice(-Math.max(limit*2,limit))).slice(-Math.max(1,Number(limit)||WCAP_ERROR_LOG_LIMIT));
+}
+function shouldEmitWcapDiagnostic(phase,now,lastAt,throttleMs=1000){
+ return phase!=='recording'||Number(now)-Number(lastAt)>=Number(throttleMs);
+}
+function readTail(file,maxBytes){
+ try{
+  const stat=fs.statSync(file);
+  const length=Math.min(stat.size,Math.max(1,Number(maxBytes)||RECORDING_FAILURE_ARCHIVE_LIMIT));
+  const handle=fs.openSync(file,'r');
+  try{
+   const buffer=Buffer.alloc(length);
+   const offset=Math.max(0,stat.size-length);
+   const read=fs.readSync(handle,buffer,0,length,offset);
+   return buffer.subarray(0,read).toString('utf8');
+  }finally{fs.closeSync(handle);}
+ }catch{return '';}
+}
+function persistRecordingFailureLog(workDir,userDataDir,details={}){
+ if(!workDir||!userDataDir)return '';
+ const source=path.join(workDir,'recording.log');
+ if(!fs.existsSync(source))return '';
+ try{
+  const logs=path.join(userDataDir,'logs');
+  const target=path.join(logs,'recording-last-failure.log');
+  fs.mkdirSync(logs,{recursive:true});
+  fs.rmSync(`${target}.2`,{force:true});
+  if(fs.existsSync(`${target}.1`))fs.renameSync(`${target}.1`,`${target}.2`);
+  if(fs.existsSync(target))fs.renameSync(target,`${target}.1`);
+  const header=[
+   `[${new Date().toISOString()}] 录制启动失败`,
+   JSON.stringify({...details,sourceLog:'recording.log'})
+  ].join('\n');
+  const body=redactLogContent(readTail(source,RECORDING_FAILURE_ARCHIVE_LIMIT));
+  fs.writeFileSync(target,`${header}\n${body}\n`,'utf8');
+  return target;
+ }catch(error){
+  try{console.error(`录制失败日志归档失败：${error.message}`);}catch{}
+  return '';
+ }
 }
 function keepRecordingWork(){return process.env.QINGCHANG_KEEP_RECORDING_WORK==='1';}
 function retainIntermediate(file,label,{force=false}={}){
@@ -121,7 +166,7 @@ function jsonLine(text){
  if(index<0)return null;
  try{return JSON.parse(line.slice(index));}catch{return null;}
 }
-function wcapIni({folder,width,height,fps,bitrate,preferIntegrated=false}){
+function wcapIni({folder,width,height,fps,bitrate,preferIntegrated=false,captureScope='window'}){
  const lines=[
   '[wcap]',
   `OutputFolder=${path.resolve(folder)}`,
@@ -130,7 +175,7 @@ function wcapIni({folder,width,height,fps,bitrate,preferIntegrated=false}){
   'EnableLimitLength=0',
   'EnableLimitSize=0',
   'MouseCursor=0',
-  'OnlyClientArea=1',
+  `OnlyClientArea=${captureScope==='monitor'?0:1}`,
   'ShowRecordingBorder=0',
   'KeepRoundedWindowCorners=0',
   'IncludeSecondaryWindows=0',
@@ -188,20 +233,22 @@ function friendlySaveError(error){
 function createRecordingService(options={}){
  const {
   app,BrowserWindow,desktopCapturer,dialog,shell,ipcMain,
+  userDataDir='',
   getMainWindow=()=>null,getSettings=()=>null,getRecordings=()=>[],
   persistRecordings=()=>{},onUpdate=()=>{},getSavedShortcut=()=>M.DEFAULT_SHORTCUT,
   onDiagnostic=()=>{},
   getStorageFolders=null,chooseStorageRoot=null,changeStorageRoot=null,
   getActiveSessionId=()=>'',getChapters=()=>[],
-  windowProvider=null,recycleFile=null,muxRunner=null,probeAudioDuration=null,muxStallMs=90000,autoRecover=true
+  windowProvider=null,nativeRunner=null,recycleFile=null,muxRunner=null,probeAudioDuration=null,muxStallMs=90000,autoRecover=true
  }=options;
  let phase='idle',startedAt=0,lastSaved=null,message='',warning=null,needsAudioConfirm=false;
  let currentWindow=null,detectedAt=0,currentConfig=null,startDetails=null,metrics=null;
  let wcapProcess=null,audioProcess=null,startPromise=null,stopPromise=null;
+ let cancelStart=false;
  let wcapVideoPath='',finalPath='',systemAudioPath='',microphonePath='',ffmpegLog='',audioLog='';
  let diskTimer=null,healthTimer=null;
  let lastVideoSize=0,lastEncodedFrames=-1,stalledChecks=0,stopRequested=false;
- let wcapStats=null,wcapErrorLog='',lastWcapStatsAt=0;
+ let wcapStats=null,wcapErrorLog='',lastWcapStatsAt=0,wcapLastExitCode=null;
  let lastWcapDiagnosticAt=0;
  let startDetailsKnown=false;
  let lastError='';
@@ -240,9 +287,10 @@ function createRecordingService(options={}){
    shortcut:getSavedShortcut?.()||M.DEFAULT_SHORTCUT,savedShortcut:getSavedShortcut?.()||M.DEFAULT_SHORTCUT,
     lastSaved,message,warning,needsAudioConfirm,saveProgress,diskConfirm,recovery,
    actual:startDetails?{...startDetails}:null,metrics,
+   captureScope:currentConfig?.captureScope||data.captureScope,
    audioIsolation:false,
    audioDisclosure:data.gameSound?'会录到全部系统播放声音，包括浏览器、语音和系统提示音；麦克风单独控制。':'不录系统播放声音，只按设置决定是否录麦克风。',
-   backend:{id:'wcap-wasapi-ffmpeg',label:`Windows Graphics Capture · WASAPI 系统声音 · FFmpeg ${FFMPEG_VERSION} 合并`,audioIsolation:false},
+   backend:{id:'wcap-wasapi-ffmpeg',label:`Windows Graphics Capture${(currentConfig?.captureScope||data.captureScope)==='monitor'?'（整个显示器）':'（游戏窗口）'} · WASAPI 系统声音 · FFmpeg ${FFMPEG_VERSION} 合并`,audioIsolation:false},
    reference:reference()
   };
  }
@@ -271,13 +319,15 @@ function createRecordingService(options={}){
  function captureExecutable(){return app?.isPackaged?path.join(process.resourcesPath,'recording','recording-capture.exe'):path.join(__dirname,'vendor','recording','capture','recording-capture.exe');}
  function audioExecutable(){return app?.isPackaged?path.join(process.resourcesPath,'recording','recording-audio.exe'):path.join(__dirname,'vendor','recording','audio','recording-audio.exe');}
  function nativeHelper(){return app?.isPackaged?path.join(process.resourcesPath,'recording-native.ps1'):path.join(__dirname,'recording-native.ps1');}
- async function runNative(action,{handle=0,processId=0,filePath='',timeout=6000}={}){
+ async function runNative(action,{handle=0,processId=0,filePath='',mode='window',timeout=6000}={}){
   if(windowProvider&&action==='windows')return windowProvider();
+  if(nativeRunner)return nativeRunner(action,{handle,processId,filePath,mode,timeout});
   const powershell=path.join(process.env.WINDIR||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
   const args=['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',nativeHelper(),'-Action',action];
   if(handle)args.push('-Handle',String(handle));
   if(processId)args.push('-ProcessId',String(processId));
   if(filePath)args.push('-Path',filePath);
+  if(mode==='monitor')args.push('-Mode','monitor');
   const {stdout}=await execFileAsync(powershell,args,{windowsHide:true,encoding:'utf8',timeout,maxBuffer:2*1024*1024});
   const text=String(stdout||'').trim();
   if(!text)return null;
@@ -315,7 +365,28 @@ function createRecordingService(options={}){
   };
   return currentWindow;
  }
- async function refreshWindow(){const result=await detectWindow();broadcast();return result;}
+ async function detectMonitor(){
+  let monitor=null;
+  try{monitor=await runNative('monitor-at-cursor',{timeout:5000});}
+  catch(error){throw new Error(`没有读到鼠标所在显示器：${friendlyRecordingError(error.message)}`);}
+  const width=Math.round(number(monitor?.width)),height=Math.round(number(monitor?.height));
+  detectedAt=Date.now();
+  if(monitor?.found!==true||width<320||height<200){
+   currentWindow={found:false,detectedAt,message:'没有读到鼠标所在显示器。请把鼠标放到游戏屏幕内，再重新检测。'};
+   return currentWindow;
+  }
+  currentWindow={
+   found:true,handle:0,sourceId:'monitor:cursor',title:'显示器兼容捕获',windowTitle:'鼠标所在显示器',
+   processName:'',pid:0,width,height,captureRect:{x:number(monitor.x),y:number(monitor.y),width,height},
+   sizeReliable:true,minimized:false,fullscreen:false,detectedAt,captureScope:'monitor',
+   primary:monitor.primary===true,cursor:{x:number(monitor.cursorX),y:number(monitor.cursorY)}
+  };
+  return currentWindow;
+ }
+ async function refreshWindow(){
+  const result=dataSettings().captureScope==='monitor'?await detectMonitor():await detectWindow();
+  broadcast();return result;
+ }
  function validateFolder(target){
   const directory=path.resolve(target||folder());
    try{writableDirectory(directory);}catch(error){throw new Error(`保存目录不能写入：${error.code==='EPERM'||error.code==='EACCES'?'没有写入权限':error.message}。请点“更换目录”，换一个能写入的文件夹。`);}
@@ -449,12 +520,12 @@ function createRecordingService(options={}){
     microphone:`${base}.microphone.aac`
   };
  }
- function prepareWcap(paths,size,{hardwarePreferIntegrated=false}={}){
+ function prepareWcap(paths,size,{hardwarePreferIntegrated=false,captureScope='window'}={}){
   fs.mkdirSync(paths.runtime,{recursive:true});
   fs.mkdirSync(paths.wcap,{recursive:true});
   const executablePath=path.join(paths.runtime,'wcap-capture.exe');
   fs.copyFileSync(wcapExecutable(),executablePath);
-  fs.writeFileSync(path.join(paths.runtime,'wcap-capture.ini'),wcapIni({folder:paths.wcap,width:size.width,height:size.height,fps:size.fps,bitrate:size.bitrate,preferIntegrated:hardwarePreferIntegrated}),'utf16le');
+  fs.writeFileSync(path.join(paths.runtime,'wcap-capture.ini'),wcapIni({folder:paths.wcap,width:size.width,height:size.height,fps:size.fps,bitrate:size.bitrate,preferIntegrated:hardwarePreferIntegrated,captureScope}),'utf16le');
   return executablePath;
  }
  async function waitForWcapWindow(processId,timeout=6000){
@@ -489,7 +560,7 @@ function createRecordingService(options={}){
   throw new Error('录像文件里还没有画面，这次没有开始成功。请重新检测游戏窗口后重试。');
  }
  function observeWcapOutput(child,{hardwarePreferIntegrated=false}={}){
-  let outputBuffer='';wcapErrorLog='';wcapStats=null;lastWcapStatsAt=0;
+  let outputBuffer='';wcapErrorLog='';wcapStats=null;lastWcapStatsAt=0;lastWcapDiagnosticAt=0;
   const consume=chunk=>{
    outputBuffer=(outputBuffer+chunk.toString('utf8')).slice(-32000);
    const lines=outputBuffer.replace(/\r/g,'\n').split('\n');
@@ -530,9 +601,9 @@ function createRecordingService(options={}){
    const text=chunk.toString('utf8');
    wcapErrorLog=(wcapErrorLog+text).slice(-16000);
    const now=Date.now();
-   if(text.trim()&&now-lastWcapDiagnosticAt>=1000){
+   if(text.trim()&&shouldEmitWcapDiagnostic(phase,now,lastWcapDiagnosticAt,1000)){
     lastWcapDiagnosticAt=now;
-    emitDiagnostic('wcap-stderr',startLine(text),{capturedBytes:text.length});
+    emitDiagnostic('wcap-stderr',String(text).trim().slice(-4000),{phase,capturedBytes:text.length});
    }
    if(text.trim())console.error(`wcap stderr: ${text.trim()}`);
   });
@@ -547,20 +618,29 @@ function createRecordingService(options={}){
   if(!ended&&child.exitCode===null){try{child.kill();}catch{}}
   if(wcapProcess===child)wcapProcess=null;
  }
- async function startWcapAttempt(paths,size,windowInfo,hardwarePreferIntegrated){
-  const runtimeExecutable=prepareWcap(paths,size,{hardwarePreferIntegrated});
+ function checkStartCanceled(){
+  if(!cancelStart)return;
+  const error=new Error('已取消开始录屏');
+  error.code='RECORDING_START_CANCELED';
+  throw error;
+ }
+ async function startWcapAttempt(paths,size,windowInfo,hardwarePreferIntegrated,captureScope='window'){
+  const runtimeExecutable=prepareWcap(paths,size,{hardwarePreferIntegrated,captureScope});
   const before=new Set(listWcapFiles(paths.wcap));
   const child=spawn(runtimeExecutable,[],{cwd:paths.runtime,windowsHide:true,stdio:['ignore','pipe','pipe']});
   wcapProcess=child;
+  wcapLastExitCode=null;
   currentConfig.wcapProcessId=child.pid;
   currentConfig.hardwarePreferIntegrated=hardwarePreferIntegrated;
+  currentConfig.captureScope=captureScope;
    delete currentConfig.firstFrameAt;
    delete currentConfig.captureStoppedAt;
   wcapVideoPath='';
   metrics={fileBytes:0,sourceFps:size.fps,fps:size.fps,received:0,encoded:0,repeated:0,dropped:0,hardwarePreferIntegrated};
   lastVideoSize=0;lastEncodedFrames=-1;stalledChecks=0;
   observeWcapOutput(child,{hardwarePreferIntegrated});
-  child.once('exit',()=>{
+  child.once('exit',exitCode=>{
+   wcapLastExitCode=Number.isInteger(exitCode)?exitCode:-1;
    if(wcapProcess!==child||stopRequested||phase==='saving')return;
    if(phase==='recording'){
     warning={code:'interrupted',message:'录屏中断了，正在保存已经录下来的部分。'};
@@ -568,14 +648,16 @@ function createRecordingService(options={}){
    }
   });
   await waitForWcapWindow(child.pid);
+  checkStartCanceled();
   currentConfig.videoStartedAt=Date.now();
-  const startedResult=await runNative('wcap-start',{processId:child.pid,handle:windowInfo.handle,timeout:5000});
+  const startedResult=await runNative('wcap-start',{processId:child.pid,handle:windowInfo.handle,mode:captureScope==='monitor'?'monitor':'window',timeout:5000});
   if(!startedResult?.found)throw new Error('录屏组件没有响应，这次没有开始录制。请重新检测后重试。');
-  if(!startedResult.focused&&!(testTitle&&titleKey(windowInfo.windowTitle).startsWith(titleKey(testTitle))))throw new Error('没把游戏窗口切到前台。轻场不会改录桌面；请点回游戏画面，再重新检测后重试。');
+  if(captureScope==='window'&&!startedResult.focused&&!(testTitle&&titleKey(windowInfo.windowTitle).startsWith(titleKey(testTitle))))throw new Error('没把游戏窗口切到前台。轻场不会改录桌面；请点回游戏画面，再重新检测后重试。');
   if(!startedResult.sent)throw new Error('没有把录制指令送到游戏窗口。请点回游戏后重试。');
 
   const deadline=Date.now()+5000;
   while(Date.now()<deadline){
+   checkStartCanceled();
    if(child.exitCode!==null){
     const error=new Error('录屏组件启动后马上退出了，这次没有开始录制。');
     error.gpuFallback=true;
@@ -763,7 +845,8 @@ function createRecordingService(options={}){
    fps:info?.fps||startDetails?.fps||currentConfig?.target?.fps||0,
    videoStartedAt:currentConfig?.videoStartedAt?new Date(currentConfig.videoStartedAt).toISOString():'',
    sessionId:String(currentConfig?.sessionId||''),
-   presetId:currentConfig?.presetId,fileSize:fs.statSync(file).size,
+   presetId:currentConfig?.presetId,captureScope:currentConfig?.captureScope,
+   fileSize:fs.statSync(file).size,
     hasAudio:info?.hasAudio===true,hasGameAudio,hasMicrophone,audioPending,intermediates,
    warning:[warningText,parseError?'文件已经保存，但读取录像信息时出错，时长或分辨率可能显示不完整。':''].filter(Boolean).join('；')
   });
@@ -950,6 +1033,20 @@ function createRecordingService(options={}){
   clearTimers();
   await Promise.allSettled([stopAudio(),stopWcap()]);
   wcapProcess=null;
+  if(error?.code==='RECORDING_START_CANCELED'){
+   retainIntermediate(currentConfig?.work||'','已取消的录制目录');
+   wcapVideoPath='';finalPath='';systemAudioPath='';microphonePath='';currentConfig=null;startDetails=null;
+   startDetailsKnown=false;
+   setPhase('idle',{text:'已取消开始录屏',warningValue:null});
+   return {ok:false,code:'start-canceled',status:status()};
+  }
+  const failureDetails={
+   exitCode:wcapLastExitCode??-1,
+   hardwarePreferIntegrated:currentConfig?.hardwarePreferIntegrated===true,
+   captureScope:currentConfig?.captureScope||dataSettings().captureScope,
+   error:redactedWcapErrorLog(error?.stack||error?.message||error)
+  };
+  persistRecordingFailureLog(currentConfig?.work||'',userDataDir||app?.getPath?.('userData')||'',failureDetails);
   retainIntermediate(currentConfig?.work||'','失败录制目录');
   wcapVideoPath='';finalPath='';systemAudioPath='';microphonePath='';currentConfig=null;startDetails=null;
   startDetailsKnown=false;
@@ -961,19 +1058,30 @@ function createRecordingService(options={}){
   if(startPromise)return startPromise;
   if(recoveryPromise)return {ok:false,error:'正在恢复上一段录像的声音，请稍候',status:status()};
   if(['starting','recording','saving'].includes(phase))return {ok:false,error:'当前正在录制或保存，请稍候',status:status()};
-  startPromise=(async()=>{
+  cancelStart=false;
+  startPromise=Promise.resolve().then(async()=>{
    lastError='';lastSaved=null;warning=null;metrics=null;needsAudioConfirm=false;saveProgress=null;
    const data=dataSettings(),preset=M.preset(data.quality);
+   const captureScope=data.captureScope==='monitor'?'monitor':'window';
    if(data.gameSound&&data.audioAcknowledged!==true){
     needsAudioConfirm=true;setPhase('idle',{text:'开始前先确认：开启“系统声音”后，浏览器、语音和系统提示音也会录进去。',warningValue:null});
     return {ok:false,code:'audio-confirm-required',error:'开始前要先确认会录到全部系统播放声音。',status:status()};
    }
    let windowInfo;
-   try{windowInfo=await detectWindow();}catch(error){return failStart(error);}
-    if(!windowInfo?.found)return failStart(new Error(windowInfo?.message||'没有找到三角洲游戏窗口。请先进游戏，再回轻场点“重新检测”。'));
-    if(!String(windowInfo.windowTitle||'').trim())return failStart(new Error('游戏窗口现在不能录。请改成窗口或无边框模式，再点“重新检测”。'));
-    if(windowInfo.minimized)return failStart(new Error('三角洲窗口已经最小化。请先恢复游戏窗口，再开始录制。'));
-    if(!windowInfo.sizeReliable)return failStart(new Error('没有读到游戏窗口大小。请恢复游戏窗口，再点“重新检测”。'));
+   try{
+    checkStartCanceled();
+    windowInfo=captureScope==='monitor'?await detectMonitor():await detectWindow();
+    checkStartCanceled();
+   }catch(error){
+    if(cancelStart){
+     try{checkStartCanceled();}catch(canceled){return failStart(canceled);}
+    }
+    return failStart(error);
+   }
+    if(!windowInfo?.found)return failStart(new Error(windowInfo?.message||(captureScope==='monitor'?'没有读到鼠标所在显示器。请把鼠标放到游戏屏幕内，再重新检测。':'没有找到三角洲游戏窗口。请先进游戏，再回轻场点“重新检测”。')));
+    if(captureScope==='window'&&!String(windowInfo.windowTitle||'').trim())return failStart(new Error('游戏窗口现在不能录。请改成窗口或无边框模式，再点“重新检测”。'));
+    if(captureScope==='window'&&windowInfo.minimized)return failStart(new Error('三角洲窗口已经最小化。请先恢复游戏窗口，再开始录制。'));
+    if(captureScope==='window'&&!windowInfo.sizeReliable)return failStart(new Error('没有读到游戏窗口大小。请恢复游戏窗口，再点“重新检测”。'));
    let targetFolder,diskCheck;
    try{targetFolder=validateFolder(data.folder);diskCheck=checkDisk(targetFolder.directory,preset);}catch(error){return failStart(error);}
    if(diskCheck.low&&input.confirmLowDisk!==true){
@@ -989,42 +1097,55 @@ function createRecordingService(options={}){
    const paths=workPaths(targetFolder.directory);
    currentConfig={
     requestId:crypto.randomUUID(),target:size,presetId:preset.id,gameSound:data.gameSound,microphone:data.microphone,
-    audioAcknowledged:data.audioAcknowledged,work:paths.work,sessionId:String(getActiveSessionId?.()||'')
+    audioAcknowledged:data.audioAcknowledged,captureScope,work:paths.work,sessionId:String(getActiveSessionId?.()||'')
    };
    finalPath=paths.final;wcapVideoPath='';
-   setPhase('starting',{text:'正在检查游戏窗口…',warningValue:null});
    try{
     let preflightWarning=null;
-    try{
-     const frame=await runSnapshot(windowInfo);
-      if(frame.black)throw new Error('游戏画面是黑的，轻场没法录。请把游戏改成窗口或无边框模式，再开始录制。');
-    }catch(error){
-     if(/画面持续发黑/.test(error.message))throw error;
-      preflightWarning={code:'preflight',message:`开始前没读到游戏画面，录制还会继续。如果录像发黑，请点“重新检测”后再试：${error.message}`};
+    if(captureScope==='window'){
+     try{
+      const frame=await runSnapshot(windowInfo);
+       if(frame.black)throw new Error('游戏画面是黑的，轻场没法录。请把游戏改成窗口或无边框模式，再开始录制。');
+     }catch(error){
+      if(/画面持续发黑/.test(error.message))throw error;
+       preflightWarning={code:'preflight',message:`开始前没读到游戏画面，录制还会继续。如果录像发黑，请点“重新检测”后再试：${error.message}`};
+     }
     }
+    checkStartCanceled();
     const audioStarted=await startAudio(data,paths.base);
     audioProcess=audioStarted.process;systemAudioPath=audioStarted.system;microphonePath=audioStarted.microphone;
     currentConfig.audioStartedAt=audioStarted.startedAt;
     currentConfig.audioStartTimes=audioStarted.startedTimes;
     currentConfig.audioLatencies=audioStarted.latencies;
+    checkStartCanceled();
     let lastWcapError=null;
     for(const hardwarePreferIntegrated of [false,true]){
      try{
-      await startWcapAttempt(paths,size,windowInfo,hardwarePreferIntegrated);
+      checkStartCanceled();
+      await startWcapAttempt(paths,size,windowInfo,hardwarePreferIntegrated,captureScope);
       lastWcapError=null;
       break;
      }catch(error){
+      if(error?.code==='RECORDING_START_CANCELED')throw error;
       lastWcapError=error;
       console.error(`wcap 录屏尝试失败（${hardwarePreferIntegrated?'集显':'独显'}）：${error.message}`);
       currentConfig.adaptiveStruggled=false;
-      appendRecordingLog(paths.work,'显卡编码尝试失败',error,JSON.stringify({hardwarePreferIntegrated,stdout:wcapErrorLog}));
       await abortWcap();
+      const failureDetails={
+       exitCode:wcapLastExitCode??-1,
+       hardwarePreferIntegrated,
+       captureScope:currentConfig.captureScope,
+       wcapErrorLog:redactedWcapErrorLog(wcapErrorLog)
+      };
+      appendRecordingLog(paths.work,'显卡编码尝试失败',error,JSON.stringify(failureDetails));
+      emitDiagnostic('wcap-attempt-failed',error.message,failureDetails);
       if(!error.gpuFallback)throw error;
      }
     }
     if(lastWcapError)throw new Error('两块显卡的录制方式都试过了，还是没有录到画面。请更新显卡驱动，或把游戏改成窗口模式后再试。');
+    checkStartCanceled();
     startedAt=currentConfig.videoStartedAt||Date.now();
-    startDetails={width:size.width,height:size.height,fps:size.fps,sourceWidth:windowInfo.width,sourceHeight:windowInfo.height,systemAudio:!!systemAudioPath,microphone:!!microphonePath};
+    startDetails={width:size.width,height:size.height,fps:size.fps,sourceWidth:windowInfo.width,sourceHeight:windowInfo.height,captureScope,systemAudio:!!systemAudioPath,microphone:!!microphonePath};
     startDetailsKnown=true;
     metrics={...(metrics||{}),fileBytes:fs.statSync(wcapVideoPath).size,sourceFps:size.fps};
     lastVideoSize=0;stalledChecks=0;
@@ -1037,7 +1158,9 @@ function createRecordingService(options={}){
    }catch(error){
     return failStart(error);
    }
-  })().finally(()=>{startPromise=null;});
+  }).finally(()=>{startPromise=null;cancelStart=false;});
+  const captureScope=dataSettings().captureScope;
+  setPhase('starting',{text:captureScope==='monitor'?'正在检查鼠标所在显示器…':'正在检查游戏窗口…',warningValue:null});
   return startPromise;
  }
  function startMonitors(){
@@ -1151,6 +1274,11 @@ function createRecordingService(options={}){
  }
  async function shutdown(){
   clearTimers();
+  if(startPromise&&phase==='starting'){
+   cancelStart=true;
+   await startPromise;
+   if(phase==='idle')return true;
+  }
   if(['starting','recording','saving'].includes(phase))return stop({forQuit:true});
   return true;
  }
@@ -1182,9 +1310,9 @@ function createRecordingService(options={}){
  }
  const service={
   status,start,stop,toggle,refreshWindow,updateSettings,chooseFolder,acknowledgeAudio,openFolder,openFile,remove,recover,recoverPending,shutdown,isActive,broadcast,protectedPaths,
-  reference:reference(),detectWindow,
+  reference:reference(),detectWindow,detectMonitor,
   cancelDiskConfirm(){diskConfirm=null;message='';warning=null;broadcast();return status();},
-  _test:{parseSourceHandle,isDeltaGameWindow,selectDeltaNativeWindow,selectDeltaSource,wcapIni,listWcapFiles,workPaths,planChapters,spokenDuration,validAac,checkDisk,muxAudio,WCAP_REFERENCE_COMMIT,WCAP_BINARY_SHA256,FFMPEG_SHA256}
+  _test:{parseSourceHandle,isDeltaGameWindow,selectDeltaNativeWindow,selectDeltaSource,wcapIni,listWcapFiles,workPaths,planChapters,spokenDuration,validAac,checkDisk,muxAudio,redactedWcapErrorLog,shouldEmitWcapDiagnostic,persistRecordingFailureLog,WCAP_REFERENCE_COMMIT,WCAP_BINARY_SHA256,FFMPEG_SHA256}
  };
  if(autoRecover&&M.normalizeRecordingList(getRecordings?.()).some(item=>item.audioPending)){
   setImmediate(()=>recoverPending().catch(error=>console.error('启动时恢复录像声音失败：',error?.stack||error)));

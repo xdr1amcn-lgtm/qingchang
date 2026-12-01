@@ -28,6 +28,12 @@
     const number = finite(value);
     return number != null && number >= 0 ? number : null;
   };
+  const balanceNumber = value => {
+    if (value === '' || value == null) return null;
+    const parsed = D.parseAmount ? D.parseAmount(value) : null;
+    if (parsed?.ok && parsed.value != null) return parsed.value;
+    return R.balanceValue ? R.balanceValue(value) : nonNegative(value);
+  };
   const dateKey = value => {
     if (!value) return '';
     if (/^\d{4}-\d{2}-\d{2}$/.test(String(value))) return String(value);
@@ -60,17 +66,12 @@
   const leaseById = (state, id) => (state?.rentalLeases || []).find(lease => lease?.id === id) || null;
   function quickEntryPreview(state, entry) {
     const leaseIds = leaseIdsForQuickEntry(entry);
-    const pendingWhole = leaseIds.some(id => settlementMode(leaseById(state, id)) === 'whole');
-    const income = finite(entry?.income);
-    const otherExpense = finite(entry?.otherExpenses) ?? 0;
-    const commission = D.commissionBreakdown(income, entry?.commissionRate, 0, otherExpense);
-    return {
-      leaseIds,
-      pendingWhole,
-      net: pendingWhole
-        ? commission.net
-        : Q.entryNet(entry)
-    };
+    const booking = Q.quickRentalBooking(state, entry);
+    const pendingWhole = booking.parts.some(part => part.settledMode === 'whole');
+    const net = booking.bookedCost == null ? null : D.commissionBreakdown(
+      entry.income, entry.commissionRate, booking.bookedCost, entry.otherExpenses, entry.splitCount
+    ).net;
+    return { leaseIds, pendingWhole, net };
   }
   function rentalSettlementExtrasOpen(draft, overrideOpen) {
     if (typeof overrideOpen === 'boolean') return overrideOpen;
@@ -106,24 +107,38 @@
         changed = true;
       }
     }
+    for (const order of state.orders || []) {
+      if (!order || typeof order !== 'object') continue;
+      const splitCount = D.normalizeSplitCount(order.splitCount);
+      if (order.splitCount !== splitCount) {
+        order.splitCount = splitCount;
+        changed = true;
+      }
+    }
+    // Freeze the totals the old client actually showed, including its historical
+    // mixed-lease rule. Never retroactively "correct" already posted statements.
+    for (const entry of state.quickEntries || []) {
+      if (entry?.status !== 'confirmed' || entry.rentalBooking) continue;
+      entry.rentalBooking = Q.quickRentalBooking(state, entry, true);
+      changed = true;
+    }
+    for (const order of state.orders || []) {
+      if (!settledOrder(order) || order.rentalBooking) continue;
+      order.rentalBooking = orderRentalBooking(state, order, true);
+      changed = true;
+    }
     return changed;
   }
 
+  const orderRentalBooking = D.orderRentalBooking;
+
   function perOrderLeaseCost(state, order, onlyLeaseId = '') {
     if (!order || order.billingMode === 'none') return { cost: 0, formal: true, wholeLeaseIds: [] };
-    const segments = (order.segments || []).filter(segment => !onlyLeaseId || segment.rentalLeaseId === onlyLeaseId);
-    const wholeLeaseIds = [...new Set(segments
-      .filter(segment => settlementMode(leaseById(state, segment.rentalLeaseId)) === 'whole')
-      .map(segment => segment.rentalLeaseId)
-      .filter(Boolean))];
-    if (order.actualRentalFee != null) {
-      const amount = nonNegative(order.actualRentalFee);
-      return { cost: amount || 0, formal: amount != null, wholeLeaseIds, actual: amount != null };
-    }
-    const cost = segments
-      .filter(segment => !wholeLeaseIds.includes(segment.rentalLeaseId))
-      .reduce((sum, segment) => sum + (Number(D.segmentCost(segment, order).total) || 0), 0);
-    return { cost, formal: true, wholeLeaseIds, actual: false };
+    const booking = (settledOrder(order) && order.rentalBooking) || orderRentalBooking(state, order);
+    const parts = booking.parts.filter(part => !onlyLeaseId || part.leaseId === onlyLeaseId);
+    const wholeLeaseIds = [...new Set(parts.filter(part => part.settledMode === 'whole').map(part => part.leaseId).filter(Boolean))];
+    const cost = parts.reduce((sum, part) => sum + part.bookedCost, 0);
+    return { cost, formal: true, wholeLeaseIds, actual: D.actualRentalFee(order) != null };
   }
 
   function quickFee(entry) {
@@ -138,11 +153,12 @@
       if (!entry || entry.sample) continue;
       if (entry.orderId && orderIds.has(entry.orderId)) continue;
       const confirmed = entry.status === 'confirmed';
-      const fee = quickFee(entry);
+      const booking = (confirmed && entry.rentalBooking) || Q.quickRentalBooking(state, entry);
+      const fee = booking.bookedCost;
       const leaseIds = leaseIdsForQuickEntry(entry);
-      const pendingWhole = leaseIds.some(id => settlementMode(leaseById(state, id)) === 'whole');
+      const pendingWhole = booking.parts.some(part => part.settledMode === 'whole');
       const income = finite(entry.income) || 0;
-      const commission = D.commissionBreakdown(income, entry.commissionRate, 0, entry.otherExpenses);
+      const commission = D.commissionBreakdown(income, entry.commissionRate, 0, entry.otherExpenses, entry.splitCount);
       records.push({
         key: `quick:${entry.id}`,
         kind: 'quick',
@@ -155,12 +171,14 @@
         income,
         commissionRate: commission.commissionRate,
         commissionAmount: commission.commissionAmount,
+        afterCommission: commission.afterCommission,
         takeHome: commission.takeHome,
-        rentalCost: pendingWhole ? 0 : fee || 0,
+        splitCount: commission.splitCount,
+        rentalCost: fee ?? 0,
         otherExpense: Number(entry.otherExpenses) || 0,
-        net: fee == null && !pendingWhole
+        net: fee == null
           ? null
-          : D.commissionBreakdown(income, entry.commissionRate, pendingWhole ? 0 : fee || 0, entry.otherExpenses).net,
+          : D.commissionBreakdown(income, entry.commissionRate, fee, entry.otherExpenses, entry.splitCount).net,
         orderId: entry.orderId || '',
         leaseIds,
         pendingWhole
@@ -174,7 +192,7 @@
       const confirmed = settledOrder(order);
       const fee = perOrderLeaseCost(state, order);
       const otherExpense = Number(order.expenses) || 0;
-      const commission = D.commissionBreakdown(order.income, order.commissionRate, fee.cost, otherExpense);
+      const commission = D.commissionBreakdown(order.income, order.commissionRate, fee.cost, otherExpense, order.splitCount);
       records.push({
         key: `order:${order.id}`,
         kind: 'order',
@@ -187,7 +205,9 @@
         income: finite(order.income) || 0,
         commissionRate: commission.commissionRate,
         commissionAmount: commission.commissionAmount,
+        afterCommission: commission.afterCommission,
         takeHome: commission.takeHome,
+        splitCount: commission.splitCount,
         rentalCost: fee.cost,
         otherExpense,
         net: confirmed ? commission.net : null,
@@ -212,6 +232,9 @@
         income: 0,
         rentalCost: Number(settlement.amount) || 0,
         otherExpense: 0,
+        afterCommission: 0,
+        takeHome: 0,
+        splitCount: 1,
         net: -(Number(settlement.amount) || 0),
         orderId: '',
         leaseIds: settlement.leaseId ? [settlement.leaseId] : []
@@ -234,6 +257,9 @@
         income: 0,
         rentalCost: rentalExpense ? amount : 0,
         otherExpense: rentalExpense ? 0 : amount,
+        afterCommission: 0,
+        takeHome: 0,
+        splitCount: 1,
         net: -amount,
         orderId: '',
         leaseIds: expense.leaseId ? [expense.leaseId] : []
@@ -247,14 +273,18 @@
 
   function summarizeRecords(records) {
     const totals = records.reduce((sum, record) => {
-      sum.income += Number(record.income) || 0;
+      sum.grossIncome += Number(record.income) || 0;
       sum.commissionAmount += Number(record.commissionAmount) || 0;
+      sum.afterCommission += Number(record.afterCommission ?? ((Number(record.income) || 0) - (Number(record.commissionAmount) || 0))) || 0;
+      sum.takeHome += Number(record.takeHome ?? ((Number(record.income) || 0) - (Number(record.commissionAmount) || 0))) || 0;
       sum.rentalCost += Number(record.rentalCost) || 0;
       sum.otherExpense += Number(record.otherExpense) || 0;
       sum.confirmedCount += record.confirmed ? 1 : 0;
       return sum;
-    }, { income: 0, commissionAmount: 0, rentalCost: 0, otherExpense: 0, confirmedCount: 0 });
-    totals.net = totals.income - totals.commissionAmount - totals.rentalCost - totals.otherExpense;
+    }, { grossIncome: 0, commissionAmount: 0, afterCommission: 0, takeHome: 0, rentalCost: 0, otherExpense: 0, confirmedCount: 0 });
+    totals.income = totals.takeHome;
+    totals.splitAdjustment = D.round2(totals.afterCommission - totals.takeHome);
+    totals.net = totals.takeHome - totals.rentalCost - totals.otherExpense;
     totals.recordCount = records.length;
     return totals;
   }
@@ -369,16 +399,7 @@
   }
 
   function hasFormalPerOrderCost(state, leaseId) {
-    const lease = leaseById(state, leaseId);
-    const currentMode = settlementMode(lease);
-    return (state?.orders || []).some(order => {
-      if (!settledOrder(order) || order.billingMode === 'none') return false;
-      const segments = (order.segments || []).filter(segment => segment.rentalLeaseId === leaseId);
-      if (!segments.length) return false;
-      if (order.actualRentalFee != null && Number(order.actualRentalFee) >= 0) return true;
-      if (currentMode === 'whole') return false;
-      return segments.some(segment => Number(D.segmentCost(segment, order).total) > 0);
-    });
+    return leaseSummary(state, leaseId).orders.some(row => row.confirmed && row.cost > 0);
   }
 
   function upsertRentalSettlement(source, input = {}, options = {}) {
@@ -504,6 +525,29 @@
     return { amount: 0, allocated: false, ambiguous: true };
   }
 
+  function commissionForLease(record, leaseId, leaseIds, attributed) {
+    const result = D.commissionBreakdown(attributed, record.commissionRate, 0, 0, record.splitCount);
+    if (leaseIds.length < 2 || (!result.commissionRate && result.splitCount === 1)) return result;
+    const sortedIds = [...leaseIds].sort();
+    const shares = sortedIds.map(id => incomeForLease(record, id, leaseIds).amount);
+    const income = Number(record.income) || 0;
+    const unassigned = income - shares.reduce((sum, value) => sum + value, 0);
+    if (unassigned > 0.0000001) shares.push(unassigned);
+    const index = sortedIds.indexOf(leaseId);
+    const total = D.commissionBreakdown(income, record.commissionRate, 0, 0, record.splitCount);
+    result.takeHome = D.allocateMoney(total.takeHome, shares)[index];
+    result.commissionAmount = D.allocateMoney(total.commissionAmount, shares)[index];
+    return result;
+  }
+
+  function leaseCharge(booking, leaseId) {
+    const parts = booking.parts.filter(part => part.leaseId === leaseId);
+    const whole = parts.length > 0 && parts.every(part => part.settledMode === 'whole' && !part.bookedCost);
+    const cost = whole || parts.some(part => part.bookedCost == null) ? null :
+      parts.reduce((sum, part) => sum + part.bookedCost, 0);
+    return { whole, cost };
+  }
+
   function leaseSummary(state, leaseId) {
     const lease = leaseById(state, leaseId);
     const byOrder = new Map();
@@ -520,6 +564,7 @@
     );
     const settlement = lease ? existingSettlement(state, lease) : null;
     let confirmedIncome = 0;
+    let takeHomeIncome = 0;
     let commissionAmount = 0;
     let formalCost = 0;
     let unallocatedCount = 0;
@@ -527,25 +572,15 @@
       const leaseIds = leaseIdsForOrder(order);
       const allocation = incomeForLease(order, leaseId, leaseIds);
       const confirmed = settledOrder(order);
+      const attributedCommission = commissionForLease(order, leaseId, leaseIds, allocation.amount);
       if (confirmed) {
         confirmedIncome += allocation.amount;
-        const orderCommission = D.commissionBreakdown(
-          order.income,
-          order.commissionRate,
-          0,
-          0
-        ).commissionAmount;
-        if (leaseIds.length === 1) commissionAmount += orderCommission;
-        else if (Number(order.income) > 0) commissionAmount += orderCommission * allocation.amount / Number(order.income);
+        takeHomeIncome += attributedCommission.takeHome || 0;
+        commissionAmount += attributedCommission.commissionAmount;
         if (allocation.ambiguous) unallocatedCount += 1;
       }
-      const whole = settlementMode(lease) === 'whole';
-      const orderActual = D.actualRentalFee(order);
-      const segmentCost = whole
-        ? null
-        : leaseIds.length === 1 && orderActual != null
-          ? orderActual
-          : segments.reduce((sum, segment) => sum + (Number(D.segmentCost(segment, order).total) || 0), 0);
+      const booking = (confirmed && order.rentalBooking) || orderRentalBooking(state, order);
+      const { whole, cost: segmentCost } = leaseCharge(booking, leaseId);
       if (confirmed && segmentCost != null) formalCost += segmentCost;
       return {
         sourceKind: 'order',
@@ -555,9 +590,9 @@
         confirmed,
         income: Number(order.income) || 0,
         attributedIncome: allocation.amount,
-        commissionAmount: leaseIds.length === 1
-          ? D.commissionBreakdown(order.income, order.commissionRate).commissionAmount
-          : D.commissionBreakdown(allocation.amount, order.commissionRate).commissionAmount,
+        commissionAmount: attributedCommission.commissionAmount,
+        takeHome: attributedCommission.takeHome,
+        splitCount: attributedCommission.splitCount,
         allocation: allocation.allocated ? 'assigned' : 'ambiguous',
         cost: segmentCost,
         costLabel: whole ? '还号统一结' : null,
@@ -570,19 +605,15 @@
       const leaseIds = leaseIdsForQuickEntry(entry);
       const allocation = incomeForLease(entry, leaseId, leaseIds);
       const confirmed = entry.status === 'confirmed';
+      const attributedCommission = commissionForLease(entry, leaseId, leaseIds, allocation.amount);
       if (confirmed) {
         confirmedIncome += allocation.amount;
-        commissionAmount += D.commissionBreakdown(
-          allocation.amount,
-          entry.commissionRate,
-          0,
-          0
-        ).commissionAmount;
+        takeHomeIncome += attributedCommission.takeHome || 0;
+        commissionAmount += attributedCommission.commissionAmount;
         if (allocation.ambiguous) unallocatedCount += 1;
       }
-      const whole = settlementMode(lease) === 'whole';
-      const fee = quickFee(entry);
-      const segmentCost = whole ? null : leaseIds.length === 1 ? fee : null;
+      const booking = (confirmed && entry.rentalBooking) || Q.quickRentalBooking(state, entry);
+      const { whole, cost: segmentCost } = leaseCharge(booking, leaseId);
       if (confirmed && segmentCost != null) formalCost += segmentCost;
       const segments = (entry.segments || []).filter(segment => segment?.rentalLeaseId === leaseId);
       orders.push({
@@ -594,12 +625,9 @@
         confirmed,
         income: Number(entry.income) || 0,
         attributedIncome: allocation.amount,
-        commissionAmount: D.commissionBreakdown(
-          allocation.amount,
-          entry.commissionRate,
-          0,
-          0
-        ).commissionAmount,
+        commissionAmount: attributedCommission.commissionAmount,
+        takeHome: attributedCommission.takeHome,
+        splitCount: attributedCommission.splitCount,
         allocation: allocation.allocated ? 'assigned' : 'ambiguous',
         cost: segmentCost,
         costLabel: whole ? '还号统一结' : segmentCost == null ? '待核对' : null,
@@ -613,7 +641,7 @@
       expense?.kind === 'rental' && expense?.leaseId === leaseId && expense?.status === 'confirmed'
     ).sort((a, b) => String(a.accountingDate || '').localeCompare(String(b.accountingDate || '')));
     const independentCost = independentExpenses.reduce((sum, expense) => sum + (Number(expense.amount) || 0), 0);
-    const settledCost = settlement?.status === 'confirmed' ? Number(settlement.amount) || 0 : formalCost;
+    const settledCost = formalCost + (settlement?.status === 'confirmed' ? Number(settlement.amount) || 0 : 0);
     const pendingWhole = settlementMode(lease) === 'whole' && (!settlement || settlement.status !== 'confirmed');
     const confirmedOrders = orders.filter(order => order.confirmed);
     const cost = settledCost + independentCost;
@@ -621,7 +649,8 @@
       lease,
       orderCount: orders.length,
       confirmedOrderCount: confirmedOrders.length,
-      income: confirmedIncome,
+      income: D.round2(takeHomeIncome),
+      grossIncome: D.round2(confirmedIncome),
       commissionAmount: D.round2(commissionAmount),
       rawIncome: confirmedOrders.reduce((sum, order) => sum + order.income, 0),
       cost,
@@ -632,8 +661,104 @@
       pendingWhole,
       settlement,
       unallocatedCount,
-      profit: D.round2(confirmedIncome - commissionAmount - cost),
+      profit: D.round2(takeHomeIncome - cost),
       orders
+    };
+  }
+
+  function leaseBalanceSummary(state, leaseOrId) {
+    const lease = typeof leaseOrId === 'string' ? leaseById(state, leaseOrId) : leaseOrId;
+    if (!lease) return null;
+    const leaseId = lease.id;
+    const accounting = leaseSummary(state, leaseId);
+    const orderIds = new Set((state?.orders || []).map(order => order?.id).filter(Boolean));
+    const cashCandidates = [];
+    const totalCandidates = [];
+    let linkedSegments = 0;
+
+    for (const entry of state?.quickEntries || []) {
+      if (!entry || entry.sample || entry.status !== 'confirmed') continue;
+      if (entry.orderId && orderIds.has(entry.orderId)) continue;
+      if (!leaseIdsForQuickEntry(entry).includes(leaseId)) continue;
+      const segments = (entry.segments || []).filter(segment =>
+        segment?.rentalLeaseId === leaseId || (!segment?.rentalLeaseId && entry.rentalLeaseId === leaseId)
+      );
+      for (const segment of segments) {
+        linkedSegments += 1;
+        const at = segment.useEndedAt || segment.endedAt || entry.confirmedAt || entry.updatedAt || entry.createdAt || '';
+        const cash = balanceNumber(segment.endCashBalance ?? segment.endBalance);
+        const total = balanceNumber(segment.endTotal);
+        if (cash != null) cashCandidates.push({ value: cash, at, source: 'record', entryId: entry.id, segmentId: segment.id });
+        if (total != null) totalCandidates.push({ value: total, at, source: 'record', entryId: entry.id, segmentId: segment.id });
+      }
+    }
+
+    for (const order of state?.orders || []) {
+      if (!order || order.sample || !settledOrder(order)) continue;
+      const segments = (order.segments || []).filter(segment => segment?.rentalLeaseId === leaseId);
+      for (const segment of segments) {
+        linkedSegments += 1;
+        const at = segment.useEndedAt || segment.endedAt || order.completedAt || order.updatedAt || order.createdAt || '';
+        const cash = balanceNumber(segment.endCashBalance ?? segment.endBalance);
+        const total = balanceNumber(segment.endTotal);
+        if (cash != null) cashCandidates.push({ value: cash, at, source: 'record', orderId: order.id, segmentId: segment.id });
+        if (total != null) totalCandidates.push({ value: total, at, source: 'record', orderId: order.id, segmentId: segment.id });
+      }
+    }
+
+    const calibration = R.normalizeCalibration(lease.balanceCalibration);
+    const latest = candidates => candidates
+      .map(candidate => ({ ...candidate, time: Date.parse(candidate.at || 0) || 0 }))
+      .sort((a, b) => b.time - a.time)[0] || null;
+    const latestCash = latest(cashCandidates);
+    const latestTotal = latest(totalCandidates);
+    const calibrationTime = Date.parse(calibration?.at || 0) || 0;
+    const choose = (record, calibrated) => {
+      if (record && (calibrated == null || record.time > calibrationTime)) return record;
+      if (calibrated != null) return { value: calibrated, at: calibration?.at || '', source: 'calibration' };
+      return record || null;
+    };
+    const currentCash = choose(latestCash, calibration?.haufcoin);
+    const currentTotal = choose(latestTotal, calibration?.totalAsset);
+    const initialHaufcoin = balanceNumber(lease.initialHaufcoin);
+    const initialTotalAsset = balanceNumber(lease.initialTotalAsset);
+    const percent = (remaining, initial) =>
+      remaining == null || initial == null || initial <= 0
+        ? null
+        : Math.max(0, Math.min(100, remaining / initial * 100));
+    const consumed = (initial, remaining) =>
+      initial == null || remaining == null ? null : Math.max(0, initial - remaining);
+
+    const currentHaufcoin = currentCash?.value ?? initialHaufcoin;
+    const currentTotalAsset = currentTotal?.value ?? initialTotalAsset;
+    const haufcoinPercent = percent(currentHaufcoin, initialHaufcoin);
+    const totalAssetPercent = percent(currentTotalAsset, initialTotalAsset);
+    const lowHaufcoin = initialHaufcoin != null && currentHaufcoin != null && initialHaufcoin > 0 && currentHaufcoin < initialHaufcoin * 0.2;
+    const lowTotalAsset = initialTotalAsset != null && currentTotalAsset != null && initialTotalAsset > 0 && currentTotalAsset < initialTotalAsset * 0.2;
+
+    return {
+      lease,
+      initialHaufcoin,
+      initialTotalAsset,
+      currentHaufcoin,
+      currentTotalAsset,
+      haufcoinPercent,
+      totalAssetPercent,
+      haufcoinSource: currentCash?.source || (initialHaufcoin != null ? 'initial' : 'none'),
+      totalAssetSource: currentTotal?.source || (initialTotalAsset != null ? 'initial' : 'none'),
+      haufcoinAt: currentCash?.at || '',
+      totalAssetAt: currentTotal?.at || '',
+      consumedHaufcoin: consumed(initialHaufcoin, currentHaufcoin),
+      consumedTotalAsset: consumed(initialTotalAsset, currentTotalAsset),
+      lowHaufcoin,
+      lowTotalAsset,
+      lowBalance: lowHaufcoin || lowTotalAsset,
+      linkedSegmentCount: linkedSegments,
+      confirmedOrderCount: accounting?.confirmedOrderCount || 0,
+      income: accounting?.income || 0,
+      rentalCost: accounting?.cost || 0,
+      net: accounting?.profit || 0,
+      calibration
     };
   }
 
@@ -653,8 +778,9 @@
     if (entry.status !== 'confirmed') return next;
     order.income = entry.income;
     order.commissionRate = entry.commissionRate;
+    order.splitCount = D.normalizeSplitCount(entry.splitCount);
     order.expenses = Number(entry.otherExpenses) || 0;
-    const wholeLease = leaseIdsForOrder(order).some(id => settlementMode(leaseById(next, id)) === 'whole');
+    const wholeLease = orderRentalBooking(next, order).parts.every(part => part.settledMode === 'whole');
     if (wholeLease) {
       // 还号统一结的费用必须在租期结账时一次入账；快速补记只更新收入和明细。
     } else if (entry.rentalMode === 'none') {
@@ -667,6 +793,10 @@
     }
     if (entry.status === 'confirmed') {
       order.status = '已完成';
+      const captured = entry.rentalBooking;
+      const basisMatches = captured && (order.segments || []).length === captured.parts.length &&
+        order.segments.every((segment, i) => (segment.rentalLeaseId || '') === captured.parts[i].leaseId);
+      order.rentalBooking = orderRentalBooking(next, order, false, basisMatches ? captured : null);
       order.completedAt = entry.confirmedAt || order.completedAt || new Date().toISOString();
       order.updatedAt = entry.updatedAt || order.updatedAt;
       if (entry.note) order.note = entry.note;
@@ -702,6 +832,7 @@
     summaryForPeriod,
     summarizeRecords,
     perOrderLeaseCost,
+    orderRentalBooking,
     settlementEstimate,
     upsertRentalSettlement,
     existingSettlement,
@@ -709,6 +840,7 @@
     deleteRentalSettlement,
     restoreRentalSettlement,
     leaseSummary,
+    leaseBalanceSummary,
     saveLinkedQuickOrder,
     setOrderIncomeAllocations
   };

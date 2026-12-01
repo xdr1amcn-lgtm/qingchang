@@ -1,0 +1,72 @@
+appId: com.qingchang.desktop
+productName: 轻场
+copyright: Copyright © 2026 轻场
+extraMetadata:
+  name: qingchang
+  version: 0.13.6
+  description: 轻场：三角洲主播与陪玩本地工作台
+  main: qingchang/main.js
+asar: true
+electronDist: node_modules/electron/dist
+asarUnpack:
+  - qingchang/vendor/nvidia-profile-inspector/**
+  - live-speaker-worker.js
+  - live-speaker-policy.js
+  - node_modules/sherpa-onnx-node/**
+  - node_modules/sherpa-onnx-win-x64/**
+files:
+  - qingchang/**
+  - src/live.html
+  - src/live.js
+  - src/live.css
+  - live-preload.js
+  - live-speaker-worker.js
+  - live-speaker-policy.js
+  - package.json
+  - node_modules/sherpa-onnx-node/**
+  - node_modules/sherpa-onnx-win-x64/**
+  - assets/qingchang.ico
+  - assets/qingchang-icon.png
+  - assets/主播角色-持枪闭嘴.png
+  - assets/主播角色-持枪张嘴.png
+  - assets/直播伴侣背景-确定版.png
+  - assets/哈基蜂角色-闭嘴.png
+  - assets/哈基蜂角色-张嘴.png
+  - '!qingchang/*.test.js'
+  - '!qingchang/test-support/**'
+  - '!qingchang/README.md'
+  - '!qingchang/DESIGN-SYSTEM.md'
+  - '!qingchang/vendor/presentmon/**'
+  - '!qingchang/vendor/hardware-monitor/**'
+extraResources:
+  - from: qingchang/frame-repair-native.ps1
+    to: frame-repair-native.ps1
+  - from: qingchang/vendor/hardware-monitor
+    to: hardware-monitor
+  - from: qingchang/vendor/presentmon
+    to: presentmon
+  - from: qingchang/optimization-native.ps1
+    to: optimization-native.ps1
+  - from: assets/live-speaker-campplus.onnx
+    to: live-speaker-campplus.onnx
+  - from: assets/live-vad-model.onnx
+    to: live-vad-model.onnx
+  - from: qingchang/ocr-balance.ps1
+    to: ocr-balance.ps1
+directories:
+  output: release/qingchang
+  buildResources: assets
+win:
+  signAndEditExecutable: false
+  icon: assets/qingchang.ico
+  target:
+    - nsis
+    - portable
+  artifactName: '${productName}-${version}-${arch}.${ext}'
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  shortcutName: 轻场
+portable:
+  artifactName: '${productName}-${version}-portable-${arch}.${ext}'

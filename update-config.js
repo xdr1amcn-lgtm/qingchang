@@ -2,11 +2,16 @@
 
 const { URL } = require('node:url');
 
-// 发布前只需在这里填入公开的 latest.json 地址。
-// 例如 Cloudflare R2：https://pub-xxxx.r2.dev/qingchang/latest.json
-// 也可以设置 QINGCHANG_UPDATE_FEED_URL 临时覆盖，不把具体域名写进源码。
-const DEFAULT_FEED_URLS = Object.freeze([]);
+// 稳定通道保留主源与 R2 兜底；测试可通过环境变量改写为 localhost。
+const DEFAULT_STABLE_FEED_URLS = Object.freeze([
+  'https://qingchang-api.xdr1amcn.workers.dev/api/update/stable',
+  'https://pub-b0bb9f8de3ef47b188a0ec7a51450ffa.r2.dev/qingchang/latest.json'
+]);
+const DEFAULT_BETA_UPDATE_URL = 'https://qingchang-api.xdr1amcn.workers.dev/api/update/beta';
+// 保留旧导出名，避免已有更新清单和发布脚本发生无意义迁移。
+const DEFAULT_FEED_URLS = DEFAULT_STABLE_FEED_URLS;
 const LOCALHOST_OPT_IN = 'QINGCHANG_UPDATE_ALLOW_LOCALHOST';
+const BETA_UPDATE_URL_ENV = 'QINGCHANG_BETA_UPDATE_URL';
 
 function localhostAllowed(env = process.env) {
   return String(env?.[LOCALHOST_OPT_IN] || '') === '1';
@@ -40,7 +45,7 @@ function normalizeFeedUrl(value, options = {}) {
   return parsed.href;
 }
 
-function resolveFeedUrls({ env = process.env, defaults = DEFAULT_FEED_URLS, allowLocalhost = localhostAllowed(env) } = {}) {
+function resolveFeedUrls({ env = process.env, defaults = DEFAULT_STABLE_FEED_URLS, allowLocalhost = localhostAllowed(env) } = {}) {
   const override = String(env?.QINGCHANG_UPDATE_FEED_URL || '').trim();
   const values = override
     ? override.split(',').map(value => value.trim()).filter(Boolean)
@@ -56,11 +61,24 @@ function resolveFeedUrls({ env = process.env, defaults = DEFAULT_FEED_URLS, allo
   return urls;
 }
 
+function resolveBetaUpdateUrl({
+  env = process.env,
+  defaultUrl = DEFAULT_BETA_UPDATE_URL,
+  allowLocalhost = localhostAllowed(env)
+} = {}) {
+  const value = String(env?.[BETA_UPDATE_URL_ENV] || '').trim() || defaultUrl;
+  return normalizeFeedUrl(value, { allowLocalhost });
+}
+
 module.exports = {
+  DEFAULT_STABLE_FEED_URLS,
+  DEFAULT_BETA_UPDATE_URL,
   DEFAULT_FEED_URLS,
   LOCALHOST_OPT_IN,
+  BETA_UPDATE_URL_ENV,
   localhostAllowed,
   isAllowedUpdateUrl,
   normalizeFeedUrl,
-  resolveFeedUrls
+  resolveFeedUrls,
+  resolveBetaUpdateUrl
 };

@@ -1,6 +1,21 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const R=require('./rental-model');
+
+test('new rental platform choices are limited to WeChat and QQ while historical values remain readable',()=>{
+ assert.deepEqual(R.PLATFORMS,['微信区','QQ区']);
+ assert.equal(R.normalizePlatform('Steam'),'Steam');
+ assert.equal(R.normalizePlatform('其他平台'),'其他');
+});
+
+test('logical login region collapses duplicate Q/V suffixes and preserves historical custom values',()=>{
+ assert.equal(R.logicalRegion('QQ区','Q区'),'');
+ assert.equal(R.logicalRegion('微信区','V区'),'');
+ assert.equal(R.logicalRegion('QQ区','华东测试服'),'华东测试服');
+ assert.equal(R.areaLabel({platform:'QQ区',region:'Q区'}),'QQ区');
+ assert.equal(R.areaLabel({platform:'微信区',region:'V区'}),'微信区');
+ assert.equal(R.areaLabel({platform:'QQ区',region:'历史大区'}),'QQ区 · 历史大区');
+});
 const {encryptBackup,decryptBackup}=require('./backup-crypto');
 
 const baseState=(leases=[],orders=[])=>({version:1,accounts:[{id:'a1',account:'streamer'}],orders,rentalLeases:leases});
@@ -189,13 +204,60 @@ test('使用时间标记只补一次，不覆盖已有时间',()=>{
 
 test('旧数据迁移只补空集合，保留旧账号与订单',()=>{
  const state={version:1,accounts:[{id:'a'}],orders:[{id:'o',segments:[]}],workspaceAccountIds:['a']};
- const snapshot=JSON.stringify(state);
  assert.equal(R.migrate(state),true);
  assert.deepEqual(state.rentalLeases,[]);
  assert.equal(state.accounts[0].id,'a');
  assert.equal(state.orders[0].id,'o');
- assert.equal(JSON.stringify({...state,rentalLeases:undefined}).replace(/,"rentalLeases":\[\]/,''),snapshot);
+ assert.equal(state.workspaceAccountIds[0],'a');
+ assert.equal(state.settings.quick.defaultLeaseId,'');
+ assert.equal(state.settings.quick.recentLeaseId,'');
  assert.equal(R.migrate(state),false);
+});
+
+test('余额字段按原始整数保存，校准记录兼容空值与说明',()=>{
+ assert.equal(R.balanceValue('100000000'),100000000);
+ assert.equal(R.balanceValue('1亿'),100000000);
+ assert.equal(R.balanceValue('8000万'),80000000);
+ assert.equal(R.balanceValue('80M'),80000000);
+ assert.equal(R.balanceValue(''),null);
+ const calibration=R.normalizeCalibration({haufcoin:'9500万',totalAsset:0,note:'手动核对'},{now:'2026-12-01T08:00:00.000Z'});
+ assert.equal(calibration.haufcoin,95000000);
+ assert.equal(calibration.totalAsset,0);
+ assert.equal(calibration.note,'手动核对');
+ assert.equal(calibration.at,'2026-12-01T08:00:00.000Z');
+});
+
+test('唯一可用租号自动选中，多个可用租号使用默认号或最近使用号',()=>{
+ const one=lease('only');
+ const single=baseState([one]);
+ assert.equal(R.defaultQuickLease(single).id,'only');
+
+ const a=lease('a');
+ const b=lease('b');
+ const state=baseState([a,b]);
+ state.settings={quick:{defaultLeaseId:'b',recentLeaseId:'a'}};
+ assert.equal(R.defaultQuickLease(state).id,'b');
+ const recentOnly=structuredClone(state);
+ recentOnly.settings.quick.defaultLeaseId='';
+ assert.equal(R.defaultQuickLease(recentOnly).id,'a');
+ const selected=R.setDefaultQuickLease(state,'a');
+ assert.equal(selected.settings.quick.defaultLeaseId,'a');
+ assert.equal(selected.settings.quick.recentLeaseId,'a');
+ const cleared=R.clearDefaultQuickLease(selected,'a');
+ assert.equal(cleared.settings.quick.defaultLeaseId,'');
+ assert.equal(cleared.settings.quick.recentLeaseId,'');
+});
+
+test('归还后默认号失效，迁移自动清除旧默认引用',()=>{
+ const state=baseState([
+  lease('a'),
+  lease('b',{returnedAt:'2026-12-01T00:00:00.000Z'})
+ ]);
+ state.settings={quick:{defaultLeaseId:'b',recentLeaseId:'a'}};
+ assert.equal(R.migrate(state),true);
+ assert.equal(state.settings.quick.defaultLeaseId,'');
+ assert.equal(state.settings.quick.recentLeaseId,'a');
+ assert.equal(R.defaultQuickLease(state).id,'a');
 });
 
 test('加密备份覆盖租号资料、订单关联与金额',()=>{

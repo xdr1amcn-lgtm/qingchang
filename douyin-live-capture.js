@@ -2,6 +2,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const zlib=require('node:zlib');
 const crypto=require('node:crypto');
+const readline=require('node:readline');
 const M=require('./douyin-live-model');
 
 const USER_AGENT='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
@@ -82,6 +83,70 @@ function mapFields(fields,field){
  return result;
 }
 
+function createJsonlQueue(file,{maxRows,io=fs}){
+ const rows=[];
+ let batch=null;
+ let dropped=0;
+ return {
+  enqueue(row){
+   if(rows.length>=maxRows){dropped++;return false;}
+   rows.push(row);
+   return true;
+  },
+  get length(){return rows.length;},
+  get dropped(){return dropped;},
+  flush(onWritten=()=>{}){
+   while(rows.length){
+    if(!batch){
+     const snapshot=rows.slice();
+     batch={rows:snapshot,bytes:Buffer.from(snapshot.map(row=>JSON.stringify(row)).join('\n')+'\n'),offset:0};
+    }
+    const fd=io.openSync(file,'a');
+    try{
+     while(batch.offset<batch.bytes.length){
+      const written=io.writeSync(fd,batch.bytes,batch.offset,batch.bytes.length-batch.offset);
+      if(written<=0)throw new Error('磁盘暂时没有写入数据');
+      batch.offset+=written;
+     }
+     io.fsyncSync(fd);
+    }finally{io.closeSync(fd);}
+    const completed=batch.rows;
+    rows.splice(0,completed.length);
+    batch=null;
+    onWritten(completed);
+   }
+  }
+ };
+}
+
+async function readJsonlPage(file,{offset=0,limit=Infinity}={}){
+ let total=0;
+ const rows=[];
+ try {
+  // Open first so only a missing file is treated as an empty history.
+  const handle=await fs.promises.open(file,'r');
+  const input=handle.createReadStream({autoClose:false});
+  const lines=readline.createInterface({input,crlfDelay:Infinity});
+  try{
+   for await(const line of lines){
+    if(!line)continue;
+    let row;
+    try{row=JSON.parse(line);}catch{continue;}
+    if(!row||typeof row!=='object'||Array.isArray(row))continue;
+    if(total>=offset&&rows.length<limit)rows.push(row);
+    total++;
+   }
+  }finally{
+   lines.close();
+   input.destroy();
+   await handle.close();
+  }
+ }catch(error){
+  if(error.code!=='ENOENT')throw error;
+ }
+ return {total,rows};
+}
+
 function createDouyinLiveCapture({app,BrowserWindow,session,getDataDir,getSettings,onUpdate=()=>{},profile=process.env.QINGCHANG_DOUYIN_CAPTURE_PROFILE||'relay'}){
  let active=null;
  let lastStatus={state:'off',active:false,sessionId:'',roomId:'',recordingDir:'',messageCounts:{chat:0,viewers:0},reconnectCount:0,disconnectMs:0,updatedAt:iso()};
@@ -98,7 +163,7 @@ function createDouyinLiveCapture({app,BrowserWindow,session,getDataDir,getSettin
    messageCounts:{...active.meta.messageCounts},
    reconnectCount:active.meta.reconnectCount,
    disconnectMs:active.meta.disconnections.reduce((sum,item)=>sum+(Number(item.durationMs)||0),0),
-   lastError:active.meta.lastError||'',
+   lastError:active.writeWarning||active.meta.lastError||'',
    updatedAt:iso()
   };
  }
@@ -115,27 +180,44 @@ function createDouyinLiveCapture({app,BrowserWindow,session,getDataDir,getSettin
  }
  function flush(run=active){
   if(!run)return;
-  const write=(name,rows)=>{
-   if(!rows.length)return;
-   fs.appendFileSync(path.join(run.dir,name),rows.splice(0).map(row=>JSON.stringify(row)).join('\n')+'\n','utf8');
-  };
-  write('chat.jsonl',run.pendingChat);
-  write('viewers.jsonl',run.pendingViewers);
-  writeMeta(run);
+  let failure=null;
+  for(const [key,queue] of [['chat',run.pendingChat],['viewers',run.pendingViewers]]){
+   try{
+    queue.flush(completed=>{
+     const last=completed.at(-1);
+     run.meta.messageCounts[key]+=completed.length;
+     if(key==='chat')run.meta.lastChatAt=iso(last.t);
+     else{
+      run.meta.latestViewer=last.total;
+      run.meta.latestViewerAt=iso(last.t);
+     }
+    });
+   }catch(error){failure??=error;}
+  }
+  const dropped=run.pendingChat.dropped+run.pendingViewers.dropped;
+  run.meta.skippedAfterWriteFailure=dropped;
+  run.writeWarning=failure?'磁盘暂时写不了，正在重试保存。':dropped?'磁盘写入异常期间，部分新消息未能记录。':'';
+  if(failure)run.nextWriteRetry=Date.now()+2000;
+  try{writeMeta(run);}catch(error){
+   failure??=error;
+   run.nextWriteRetry=Date.now()+2000;
+   if(!run.writeWarning)run.writeWarning='暂时没能保存本场复盘，请检查磁盘空间。';
+  }
+  if(failure)throw failure;
  }
- function queueChat(run,row){
-  run.pendingChat.push(row);
-  run.meta.messageCounts.chat+=1;
-  run.meta.lastChatAt=iso(row.t);
-  if(run.pendingChat.length>=500)flush(run);
+ function enqueueSample(run,key,row){
+  const chat=key==='chat';
+  const queue=chat?run.pendingChat:run.pendingViewers;
+  if(!queue.enqueue(row)){
+   run.writeWarning='待保存消息已满，部分新消息未能记录。请检查磁盘空间。';
+   if(Date.now()>=run.nextWarningAt){run.nextWarningAt=Date.now()+5000;publish();}
+  }
+  if(queue.length>=(chat?500:200)&&Date.now()>=run.nextWriteRetry){
+   try{flush(run);}catch{publish();}
+  }
  }
- function queueViewer(run,row){
-  run.pendingViewers.push(row);
-  run.meta.messageCounts.viewers+=1;
-  run.meta.latestViewer=row.total;
-  run.meta.latestViewerAt=iso(row.t);
-  if(run.pendingViewers.length>=200)flush(run);
- }
+ function queueChat(run,row){enqueueSample(run,'chat',row);}
+ function queueViewer(run,row){enqueueSample(run,'viewers',row);}
  function beginDisconnect(run,reason){
   if(run.disconnectStartedAt)return;
   run.disconnectStartedAt=Date.now();
@@ -450,7 +532,9 @@ function createPrimaryWindow(run,layout){
   for(const name of ['chat.jsonl','viewers.jsonl'])if(!fs.existsSync(path.join(dir,name)))fs.writeFileSync(path.join(dir,name),'','utf8');
   const run={
    sessionId:safeId,dir,room,state:'connecting',closed:false,window:null,relayWindow:null,relayStarting:false,relayActive:false,relayFrames:0,relayWebSocketUrl:'',wsCandidates:new Map(),
-   pendingChat:[],pendingViewers:[],deduper:M.createMessageDeduper({limit:MAX_SEEN_MESSAGES}),
+   pendingChat:createJsonlQueue(path.join(dir,'chat.jsonl'),{maxRows:10000}),
+   pendingViewers:createJsonlQueue(path.join(dir,'viewers.jsonl'),{maxRows:2000}),
+   nextWriteRetry:0,nextWarningAt:0,writeWarning:'',deduper:M.createMessageDeduper({limit:MAX_SEEN_MESSAGES}),
    backoff:[5000,10000,20000,30000,60000],backoffIndex:0,reconnectTimer:null,primaryRetireTimer:null,flushTimer:null,healthTimer:null,reloadTimer:null,
    lastFrameAt:Date.now(),loadedAt:0,disconnectStartedAt:0,primaryRetired:false,
    meta:{
@@ -485,7 +569,7 @@ function createPrimaryWindow(run,layout){
    await withTimeout(run.window.webContents.debugger.sendCommand('Network.enable'),12000,'启用网络监听');
    try{await withTimeout(run.window.loadURL(room.canonicalUrl,{userAgent:USER_AGENT}),60000,'打开直播间');}
    catch(error){scheduleReconnect(run,error.message);}
-   run.flushTimer=setInterval(()=>{try{flush(run);}catch(error){run.meta.lastError=`写入弹幕数据失败：${error.message}`;}},2000);
+   run.flushTimer=setInterval(()=>{const prior=run.writeWarning;try{flush(run);}catch{}if(prior!==run.writeWarning)publish();},2000);
    run.healthTimer=setInterval(()=>{
     if(run.closed||active!==run)return;
     if(Date.now()-run.lastFrameAt>FRAME_STALE_MS)scheduleReconnect(run,'长时间没有收到直播间数据');
@@ -511,16 +595,17 @@ function createPrimaryWindow(run,layout){
  async function stop({reason='下播'}={}){
   const run=active;
   if(!run)return {...lastStatus,active:false,state:'off'};
+  // Keep the capture and retry timer alive when stopping cannot save the backlog.
+  try{flush(run);}catch{publish();throw new Error('暂时没能保存本场复盘，请检查磁盘空间后重试。');}
   run.closed=true;
   active=null;
   clearInterval(run.flushTimer);clearInterval(run.healthTimer);clearInterval(run.reloadTimer);
   clearTimeout(run.reconnectTimer);
   if(run.primaryRetireTimer)clearTimeout(run.primaryRetireTimer);
-  try{flush(run);}catch(error){run.meta.lastError=`写入弹幕数据失败：${error.message}`;}
   endDisconnect(run);
   run.meta.endedAt=iso();
   run.meta.status='ended';
-  writeMeta(run);
+  try{writeMeta(run);}catch{run.writeWarning='本场复盘已保存，结束时间暂时未能写入。';}
   try{if(run.window&&!run.window.isDestroyed())run.window.destroy();}catch{}
   destroyRelay(run);
   try{session.fromPartition(PARTITION).webRequest.onBeforeRequest(null);}catch{}
@@ -529,7 +614,7 @@ function createPrimaryWindow(run,layout){
    active:false,state:'off',sessionId:run.sessionId,roomId:run.room.roomId,recordingDir:run.dir,
    startedAt:run.meta.startedAt,endedAt:run.meta.endedAt,messageCounts:{...run.meta.messageCounts},
    reconnectCount:run.meta.reconnectCount,disconnectMs:run.meta.disconnections.reduce((sum,item)=>sum+(Number(item.durationMs)||0),0),
-   lastError:run.meta.lastError||'',updatedAt:iso(),reason
+   lastError:run.writeWarning||run.meta.lastError||'',updatedAt:iso(),reason
   };
   try{onUpdate(lastStatus);}catch{}
   await Promise.race([delay(50),delay(500)]);
@@ -550,22 +635,23 @@ function createPrimaryWindow(run,layout){
   try{if(run.window&&!run.window.isDestroyed())run.window.destroy();}catch{}
   destroyRelay(run);
  }
- function loadReview(sessionId){
+ async function loadReview(sessionId,{chatOffset=0,chatLimit=Infinity}={}){
   const safeId=M.sessionFolderName(sessionId);
   const dir=path.join(getDataDir(),'stream-reviews',safeId);
-  const readJsonl=name=>{
-   const file=path.join(dir,name);
-   if(!fs.existsSync(file))return [];
-   const stat=fs.statSync(file);
-   if(stat.size>32*1024*1024)throw new Error('这场复盘数据超过当前支持的大小');
-   return fs.readFileSync(file,'utf8').split(/\r?\n/).filter(Boolean).flatMap(line=>{
-    try{return [JSON.parse(line)];}catch{return [];}
-   });
-  };
   let meta={};
-  try{meta=JSON.parse(fs.readFileSync(path.join(dir,'meta.json'),'utf8'));}catch{}
+  try{meta=JSON.parse(await fs.promises.readFile(path.join(dir,'meta.json'),'utf8'));}catch{}
   const exists=fs.existsSync(dir);
-  return {exists,meta,chat:exists?readJsonl('chat.jsonl'):[],viewers:exists?readJsonl('viewers.jsonl'):[]};
+  const [chat,viewers]=await Promise.all([
+   readJsonlPage(path.join(dir,'chat.jsonl'),{offset:chatOffset,limit:chatLimit}),
+   readJsonlPage(path.join(dir,'viewers.jsonl'))
+  ]);
+  return {exists,meta,chat:chat.rows,viewers:viewers.rows,chatTotal:chat.total};
+ }
+ function flushPending(){
+  try{flush();}catch{
+   publish();
+   throw new Error('暂时没能保存本场复盘，请检查磁盘空间后重试。');
+  }
  }
  function diagnostics(){
   const rows=app.getAppMetrics();
@@ -577,7 +663,7 @@ function createPrimaryWindow(run,layout){
    renderer:rows.find(row=>row.pid===pid)||null
   };
  }
- return {start,stop,status,loadReview,diagnostics,shutdownSync};
+ return {start,stop,status,loadReview,diagnostics,shutdownSync,flushPending};
 }
 
-module.exports={createDouyinLiveCapture,parseFields,decodePushFrame:null};
+module.exports={createDouyinLiveCapture,createJsonlQueue,parseFields,decodePushFrame:null};

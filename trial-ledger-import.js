@@ -84,6 +84,8 @@ async function importTrialLedger({
   readSource,
   prepare = value => value,
   writeTarget,
+  withTargetLock = (file, operation) => operation(file),
+  atomicTargetWrite = false,
   fsImpl = fs,
   now = () => new Date()
 } = {}) {
@@ -125,28 +127,34 @@ async function importTrialLedger({
   }
 
   let backupPath = '';
-  if (status.targetLedgerExists) {
-    backupPath = uniqueBackupPath(status.targetLedgerPath, now, fsImpl);
-    fsImpl.copyFileSync(status.targetLedgerPath, backupPath, fs.constants.COPYFILE_EXCL);
-  }
-
+  let writeStarted = false;
+  let rolledBack = false;
   try {
-    await writeTarget(prepared);
-  } catch (error) {
-    let rolledBack = false;
-    try {
-      if (backupPath) {
-        fsImpl.copyFileSync(backupPath, status.targetLedgerPath);
-      } else {
-        fsImpl.rmSync(status.targetLedgerPath, { force: true });
+    await withTargetLock(status.targetLedgerPath, async targetFile => {
+      if (fsImpl.existsSync(targetFile)) {
+        backupPath = uniqueBackupPath(targetFile, now, fsImpl);
+        fsImpl.copyFileSync(targetFile, backupPath, fs.constants.COPYFILE_EXCL);
       }
-      rolledBack = true;
-    } catch {}
+      try {
+        writeStarted = true;
+        await writeTarget(prepared, targetFile);
+      } catch (error) {
+        if (!atomicTargetWrite) {
+          try {
+            if (backupPath) fsImpl.copyFileSync(backupPath, targetFile);
+            else fsImpl.rmSync(targetFile, { force: true });
+            rolledBack = true;
+          } catch {}
+        }
+        throw error;
+      }
+    });
+  } catch (error) {
     return {
       ok: false,
       reason: 'write-failed',
       error: error?.message || '无法写入正式账本',
-      targetPreserved: rolledBack,
+      targetPreserved: atomicTargetWrite || !writeStarted || rolledBack,
       rolledBack,
       backupPath,
       status: trialLedgerImportStatus({ targetDir, trialDir, fsImpl })

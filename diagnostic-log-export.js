@@ -206,9 +206,14 @@ function formatExportTimestamp(dateInput) {
   return `${safe.getFullYear()}${two(safe.getMonth() + 1)}${two(safe.getDate())}-${two(safe.getHours())}${two(safe.getMinutes())}${two(safe.getSeconds())}`;
 }
 
-function isTrustedSender(event, mainWindow) {
+function isTrustedSender(event, mainWindow, trustedPageUrl) {
   try {
-    return Boolean(mainWindow && !mainWindow.isDestroyed?.() && mainWindow.webContents && !mainWindow.webContents.isDestroyed?.() && event?.sender === mainWindow.webContents);
+    if (!mainWindow || mainWindow.isDestroyed() || !event?.senderFrame) return false;
+    const contents = mainWindow.webContents;
+    if (!contents || contents.isDestroyed() || event.sender !== contents || event.senderFrame !== contents.mainFrame) return false;
+    const documentUrl = new URL(event.senderFrame.url);
+    documentUrl.hash = '';
+    return documentUrl.href === trustedPageUrl;
   } catch (_) {
     return false;
   }
@@ -296,6 +301,15 @@ function createDiagnosticLogExportService({
     }
     addTextEntry(entries, path.join(logsDirectory, 'shortcut-native.log'), 'logs/shortcut-native.log');
     addTextEntry(entries, path.join(logsDirectory, 'quick-feedback.log'), 'logs/quick-feedback.log');
+    addTextEntry(entries, path.join(logsDirectory, 'recording-last-failure.log'), 'logs/recording-last-failure.log', RECORDING_TAIL_BYTES);
+    for (let index = 1; index <= 2; index += 1) {
+      addTextEntry(
+        entries,
+        path.join(logsDirectory, `recording-last-failure.log.${index}`),
+        `logs/recording-last-failure.log.${index}`,
+        RECORDING_TAIL_BYTES
+      );
+    }
     addTextEntry(entries, path.join(root, 'quick-event-chain.jsonl'), 'logs/quick-trace.jsonl');
     collectRecordingEntries(entries);
     return entries;

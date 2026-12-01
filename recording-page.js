@@ -51,6 +51,16 @@
  function qualityChoices(values,selected,disabled){
   return values.map(value=>qualityChoice(value,selected===value,disabled)).join('');
  }
+ function captureScopeChoices(selected,disabled){
+  const choices=[
+   ['window','仅录游戏窗口（推荐）','不会录到桌面'],
+   ['monitor','录整个显示器（兼容兜底）','录制鼠标所在屏幕']
+  ];
+  return choices.map(([value,title,detail])=>`<label class="recording-choice recording-scope-choice">
+   <input type="radio" name="recording-capture-scope" data-recording-setting="captureScope" value="${value}" ${selected===value?'checked':''} ${disabled}>
+   <span><b>${title}</b><small>${detail}</small></span>
+  </label>`).join('');
+ }
  function switchRow(key,title,description,checked,disabled){
   return `<div class="recording-setting-row recording-switch-row">
    <div class="recording-setting-copy"><b>${esc(title)}</b><span>${esc(description)}</span></div>
@@ -75,6 +85,8 @@
   const primaryQuality=PRIMARY_QUALITY.includes(settings.quality);
   const currentQuality=qualitySummary(settings.quality);
   const folder=String(runtime.folder||settings.folder||'跟随文件存储');
+  const monitorScope=settings.captureScope==='monitor';
+  const captureReady=monitorScope||windowInfo.found===true;
   const drawerOpen=settingsOpen===true&&!busy;
   const showMoreQuality=primaryQuality?moreQualityOpen===true:moreQualityOpen!==false;
   const autoAdjusted=settings.autoAdjustedFrom?`<div class="notice warn">上次录制电脑吃力，已自动调到 ${esc(M.preset(settings.quality).label.replace(' · ',' '))}。你仍可以手动改回更高画质。</div>`:'';
@@ -82,6 +94,9 @@
   const windowDetail=found
    ? `${windowInfo.width&&windowInfo.height?`${windowInfo.width}×${windowInfo.height}`:'窗口尺寸将在连接时读取'}${windowInfo.fullscreen?' · 全屏':''}`
    : String(windowInfo.message||'进入游戏后重新检测窗口。');
+  const captureScopeDetail=monitorScope
+   ? '整个显示器 · 开录时按鼠标所在屏幕确定范围'
+   : `${found?'游戏窗口':'等待游戏窗口'}${windowInfo.width&&windowInfo.height?` · ${windowInfo.width}×${windowInfo.height}`:''}`;
   const message=String(runtime.message||'').trim();
   const warning=runtime.warning?`<div class="recording-warning" role="status"><b>${runtime.warning.code==='frozen'?'画面可能停住了':runtime.warning.code==='black'?'画面持续发黑':'录制提醒'}</b><span>${esc(runtime.warning.message)}</span></div>`:'';
   const diskConfirm=runtime.diskConfirm?`<div class="recording-confirm-audio recording-confirm-disk"><div><b>硬盘空间不太够</b><p>${esc(runtime.message||'硬盘剩余空间不足，仍可继续录制。')}。如果继续，空间用完前轻场会自动保存已经录下的部分。</p></div><div class="recording-confirm-actions"><button class="btn" data-act="recording-cancel-disk">先不录</button><button class="btn primary" data-act="recording-confirm-disk-start">仍然录制</button></div></div>`:'';
@@ -101,6 +116,7 @@
     </div>
     <div class="recording-file-actions">
      <button class="btn sm recording-file-play" data-act="recording-play" data-id="${esc(item.id)}" ${item.missing?'disabled':''}>播放</button>
+     <button class="btn sm recording-file-highlight" data-act="recording-highlight" data-id="${esc(item.id)}" title="自动识别本段录像中的击杀与灭队，不修改原文件" ${item.missing?'disabled':''}>提取高光</button>
      ${item.audioPending?`<button class="btn sm primary" data-act="recording-recover" data-id="${esc(item.id)}" ${runtime.recovery?'disabled':''}>恢复声音</button>`:''}
      <button class="btn sm recording-file-delete" data-act="recording-remove" data-id="${esc(item.id)}" ${disabled}>${item.missing?'从列表移除':'删除'}</button>
     </div>
@@ -114,7 +130,7 @@
   if(phase==='recording'){
    stateKicker='正在录制';
    stateTitle=`<span class="recording-live-lockup"><i class="recording-live-dot" aria-hidden="true"></i><strong data-recording-clock>${esc(M.formatDuration(runtime.elapsedMs||0))}</strong></span>`;
-   stateDetail=found?`三角洲行动 · ${windowDetail}`:(message||'正在读取游戏窗口');
+   stateDetail=monitorScope?'整个显示器 · 切换窗口时会录到桌面内容':(found?`三角洲行动 · ${windowDetail}`:(message||'正在读取游戏窗口'));
    mainActions=`<button class="btn danger recording-main-button" data-act="recording-stop">结束并保存</button>`;
   }else if(phase==='saving'){
    const percent=Math.max(0,Math.min(100,Math.round(Number(runtime.saveProgress?.percent)||0)));
@@ -123,30 +139,30 @@
    stateDetail=message||'完成后会出现在最近录像中。';
    mainActions=`<div class="recording-save-progress"><progress max="100" value="${percent}" aria-label="保存进度"></progress><span>${percent}%</span></div><button class="btn recording-main-button" disabled>正在保存录像</button>`;
   }else if(phase==='starting'){
-   stateKicker='准备连接';
-   stateTitle='正在连接游戏窗口…';
-   stateDetail=message||'轻场只会录制三角洲行动窗口。';
+   stateKicker=monitorScope?'兼容兜底':'准备连接';
+   stateTitle=monitorScope?'正在连接鼠标所在显示器…':'正在连接游戏窗口…';
+   stateDetail=message||(monitorScope?'轻场会录制鼠标所在整个显示器。':'轻场只会录制三角洲行动窗口。');
    mainActions=`<button class="btn recording-main-button" disabled>正在连接…</button>`;
   }else if(phase==='saved'&&savedRecord){
    stateKicker='已保存';
    stateTitle=`录像已保存 <em>· ${esc(durationWords(savedRecord.durationMs))}</em>`;
    stateDetail='可以立即回看这一局，也可以继续录制下一局。';
-   mainActions=`<button class="btn primary recording-main-button" data-act="recording-play" data-id="${esc(savedRecord.id)}" ${savedRecord.missing?'disabled':''}>播放录像</button><button class="btn recording-secondary-button" data-act="recording-start" ${found?'':'disabled'}>再次录制</button>`;
+   mainActions=`<button class="btn primary recording-main-button" data-act="recording-play" data-id="${esc(savedRecord.id)}" ${savedRecord.missing?'disabled':''}>播放录像</button><button class="btn recording-secondary-button" data-act="recording-highlight" data-id="${esc(savedRecord.id)}" ${savedRecord.missing?'disabled':''}>提取本局高光</button><button class="btn recording-secondary-button" data-act="recording-start" ${captureReady?'':'disabled'}>再次录制</button>`;
   }else if(phase==='error'){
    const listWriteFailed=runtime.warning?.code==='record'&&savedRecord;
    const folderWriteFailed=!listWriteFailed&&/这个位置存不了文件|保存目录没有写入权限|保存目录不能写入|保存目录不存在|磁盘空间不够/.test(message);
    stateKicker=listWriteFailed?'录像已保存':'录制失败';
-   stateTitle=listWriteFailed?`录像已保存 <em>· ${esc(durationWords(savedRecord.durationMs))}</em>`:found?'这次没有保存成功':`<span class="recording-missing-title">还没找到三角洲行动</span><button class="recording-inline-action" data-act="recording-refresh-window">重新检测</button>`;
+   stateTitle=listWriteFailed?`录像已保存 <em>· ${esc(durationWords(savedRecord.durationMs))}</em>`:(captureReady?'这次没有保存成功':`<span class="recording-missing-title">还没找到三角洲行动</span><button class="recording-inline-action" data-act="recording-refresh-window">重新检测</button>`);
    stateDetail=listWriteFailed?'文件已经保存在保存目录里，但最近录像列表没记下来。请点“打开保存目录”查看文件。':folderWriteFailed?'这个文件夹存不了录像，换一个再试':message.replace(/^录像保存失败：/,'')||'请检查游戏窗口、保存目录和磁盘空间后重试。';
    mainActions=listWriteFailed
      ? `<button class="btn primary recording-main-button" data-act="recording-play" data-id="${esc(savedRecord.id)}" ${savedRecord.missing?'disabled':''}>播放录像</button><button class="btn recording-secondary-button" data-act="recording-open-folder">打开保存目录</button>`
      : folderWriteFailed
      ? `<button class="btn primary recording-main-button" data-act="recording-choose-folder">更换目录</button><button class="btn recording-secondary-button" data-act="recording-open-folder">打开保存目录</button>`
-     : `<button class="btn primary recording-main-button" data-act="recording-start" ${found?'':'disabled'}>${found?'重试录制':'开始录制'}</button>${found?'<button class="btn recording-secondary-button" data-act="recording-open-folder">打开保存目录</button>':''}`;
-  }else if(found){
-   stateKicker='准备录制';
-   stateTitle='已找到三角洲行动';
-   stateDetail=`${windowDetail} · 开打时开始，结束后保存成一段 MP4 视频`;
+     : `<button class="btn primary recording-main-button" data-act="recording-start" ${captureReady?'':'disabled'}>${captureReady?'重试录制':'开始录制'}</button>${captureReady?'<button class="btn recording-secondary-button" data-act="recording-open-folder">打开保存目录</button>':''}`;
+  }else if(captureReady){
+   stateKicker=monitorScope?'兼容兜底':'准备录制';
+   stateTitle=monitorScope?'准备录制整个显示器':'已找到三角洲行动';
+   stateDetail=monitorScope?'开录时录制鼠标所在显示器，结束并保存后得到一段 MP4 视频':`${windowDetail} · 开打时开始，结束后保存成一段 MP4 视频`;
    mainActions=`<button class="btn primary recording-main-button" data-act="recording-start">开始录制</button>`;
   }else{
    stateKicker='等待游戏';
@@ -156,6 +172,7 @@
   }
 
   return `<div class="recording-page" data-recording-phase="${phase}">
+   <div class="recording-recordings-view">
    <section class="recording-console" data-mode="${phase}" aria-label="对局录屏录制台">
     <div class="recording-console-state">
      <span class="recording-console-kicker">${esc(stateKicker)}</span>
@@ -167,11 +184,18 @@
      <span class="recording-shortcut-note">快捷键 ${shortcutBadge}</span>
     </div>
    </section>
+   <section class="recording-highlight-handoff" aria-label="高光剪辑承接">
+    <div>
+     <b>高光剪辑 · 自动挑出击杀与灭队</b>
+     <p>本机离线识别击杀横幅与枪声，自动剔除助攻和小兵；支持轻场录屏、N 卡即时回放与 OBS 录像，不会修改原文件。</p>
+    </div>
+    <button class="btn sm" data-act="recording-subpage" data-subpage="highlight">进入高光剪辑</button>
+   </section>
    ${noticeMarkup(phase,runtime,found)}
    ${warning}${diskConfirm}${audioConfirm}
    <section class="recording-settings-shell" data-recording-settings-shell>
     <button type="button" class="recording-settings-summary" data-act="recording-toggle-settings" aria-expanded="${drawerOpen}" ${busy?'disabled':''}>
-      <span class="recording-settings-summary-main"><b>${busy?'录制中已收起设置':currentQuality}</b><small>${busy?'结束录制后再调整画质、声音和保存位置':`游戏音${settings.gameSound?'开':'关'} · 麦克风${settings.microphone?'开':'关'} · 存至 ${esc(folder)}`}</small></span>
+      <span class="recording-settings-summary-main"><b>${busy?'录制中已收起设置':currentQuality}</b><small>${busy?'结束录制后再调整画质、范围、声音和保存位置':`${esc(captureScopeDetail)} · 游戏音${settings.gameSound?'开':'关'} · 麦克风${settings.microphone?'开':'关'} · 存至 ${esc(folder)}`}</small></span>
       <span class="recording-settings-summary-action">${drawerOpen?'收起':'调整设置'}<i class="qc-collapse-caret" aria-hidden="true"></i></span>
     </button>
     <div class="qc-collapse${drawerOpen?' is-open':''}" data-recording-settings-collapse aria-hidden="${!drawerOpen}">
@@ -179,7 +203,7 @@
       <section class="recording-settings-drawer" aria-label="录制设置">
        ${autoAdjusted}
        <div class="recording-setting-row recording-quality-row">
-        <div class="recording-setting-copy"><b>常用画质</b><span>选一个适合当前电脑的档位，录像分辨率以游戏窗口为准。</span></div>
+        <div class="recording-setting-copy"><b>常用画质</b><span>选一个适合当前电脑的档位，录像分辨率以${monitorScope?'鼠标所在显示器':'游戏窗口'}为准。</span></div>
         <div class="recording-quality-grid" role="radiogroup" aria-label="常用画质">${qualityChoices(PRIMARY_QUALITY,settings.quality,disabled)}</div>
        </div>
        <div class="recording-more-quality">
@@ -188,6 +212,11 @@
          <div><div class="recording-quality-grid recording-quality-grid-more" role="radiogroup" aria-label="更多画质">${qualityChoices(MORE_QUALITY,settings.quality,disabled)}</div></div>
         </div>
        </div>
+       <div class="recording-setting-row recording-scope-row">
+        <div class="recording-setting-copy"><b>录制范围</b><span>默认只录游戏窗口；窗口捕获失败或全屏不兼容时，可改为录制整个显示器。</span></div>
+        <div class="recording-choice-group recording-scope-group" role="radiogroup" aria-label="录制范围">${captureScopeChoices(settings.captureScope,disabled)}</div>
+       </div>
+       ${monitorScope?`<div class="recording-scope-warning" role="status"><b>兼容兜底模式</b><span>会录制鼠标所在整个显示器，切出游戏时会录到桌面内容；建议在游戏屏幕内按快捷键开录，仅在游戏窗口录不到或全屏不兼容时切换使用。</span></div>`:''}
        <div class="recording-settings-columns">
         <div>
          ${switchRow('gameSound','系统声音','会收录默认播放设备的全部声音，包括游戏、浏览器和系统提示音。',settings.gameSound,disabled)}
@@ -207,7 +236,7 @@
          ${shortcutStatus&&!shortcutStatus.unbound&&shortcutStatus.ok===false?`<div class="notice warn">快捷键未启用：${esc(shortcutStatus.message||'输入监听未启动')}。</div>`:''}
         </div>
        </div>
-       <details class="recording-tech-details"><summary>录制方式与来源</summary><p class="recording-footnote">画面：Windows Graphics Capture 只采集游戏窗口，不录桌面；不会再回退到 GDI 桌面捕获。声音：WASAPI 采集全部系统播放声音，麦克风单独控制。保存：FFmpeg 只负责合并音轨。</p><p class="recording-footnote">录制方式：${esc(backend)}。窗口捕获与封装参考 wcap ${esc(wcapCommit)}；录制组件随轻场交付，不需要安装 OBS。</p></details>
+       <details class="recording-tech-details"><summary>录制方式与来源</summary><p class="recording-footnote">画面：Windows Graphics Capture ${monitorScope?'采集鼠标所在整个显示器；切出游戏时可能录到桌面内容':'只采集游戏窗口，不录桌面'}；始终使用纯显卡捕获与编码，不会再回退到 GDI 或 CPU 软件编码。声音：WASAPI 采集全部系统播放声音，麦克风单独控制。保存：FFmpeg 只负责合并音轨。</p><p class="recording-footnote">录制方式：${esc(backend)}。窗口捕获与封装参考 wcap ${esc(wcapCommit)}；录制组件随轻场交付，不需要安装 OBS。</p></details>
       </section>
      </div>
     </div>
@@ -217,6 +246,7 @@
     <div class="recording-file-list">${recordRows}</div>
    </section>
    ${viewer?`<div class="recording-viewer-backdrop" data-recording-viewer-backdrop><section class="recording-viewer" role="dialog" aria-modal="true" aria-label="${esc(viewer.fileName)}" tabindex="-1"><header class="recording-viewer-head"><div><small>轻场录像查看器</small><h2 title="${esc(viewer.fileName)}">${esc(viewer.fileName)}</h2><p>${esc(durationWords(viewer.durationMs))} · ${esc(M.qualityLabel(viewer))}</p></div><div class="recording-viewer-head-actions"><button class="btn sm primary" data-act="recording-close-viewer">关闭</button></div></header><div class="recording-viewer-stage">${viewer.missing||!viewer.url?'<div class="recording-viewer-error">录像文件已被移动或删除，请重新选择保存目录或在文件管理器中查找。</div>':viewerError?`<div class="recording-viewer-error">${esc(viewerError)}</div>`:`<video class="recording-viewer-video" src="${esc(viewer.url)}" controls autoplay playsinline></video>`}</div><footer class="recording-viewer-foot"><span>按 Esc 关闭</span><span>${esc(M.qualityLabel(viewer))}</span></footer></section></div>`:''}
+   </div>
   </div>`;
  }
  function noticeMarkup(phase,runtime,found){

@@ -1,3 +1,4 @@
+const { nativeResource } = require('./test-support/native-resources');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -68,7 +69,7 @@ test('二次识别出现点号歧义时，只有候选值与整图读数一致�
 });
 
 test('内置 OCR 程序、模型和许可证随仓库存在且哈希稳定', () => {
-  const root = path.join(__dirname, 'vendor', 'ocr');
+  const root = nativeResource('ocr');
   const hashes = {
     [RAPID_FILES.executable]: '796a45c6ed56e7baf32e5525561c9ec3b9d66a9a81319716593a9d2762023eb8',
     [`models/${RAPID_FILES.det}`]: '3439588c030faea393a54515f51e983d8e155b19a2e8aba7891934c1cf0de526',

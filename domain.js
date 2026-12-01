@@ -147,32 +147,42 @@
     return Math.round(number * 10) / 10;
   }
 
-  function commissionBreakdown(income, commissionRate, rentalCost = 0, otherExpenses = 0) {
+  function normalizeSplitCount(value) {
+    return Number(value) === 2 ? 2 : 1;
+  }
+
+  function commissionBreakdown(income, commissionRate, rentalCost = 0, otherExpenses = 0, splitCount = 1) {
     const incomeValue =
       income == null || String(income).trim() === ''
         ? NaN
         : Number(income);
     const rate = normalizeCommissionRate(commissionRate) ?? 0;
+    const split = normalizeSplitCount(splitCount);
     const rental = Math.max(0, Number(rentalCost) || 0);
     const other = Math.max(0, Number(otherExpenses) || 0);
     const commissionAmount = Number.isFinite(incomeValue)
       ? round2(incomeValue * rate / 100)
       : 0;
+    const afterCommission = Number.isFinite(incomeValue)
+      ? rate === 0 && split === 1 ? incomeValue : round2(incomeValue - commissionAmount)
+      : null;
     const takeHome = Number.isFinite(incomeValue)
-      ? round2(incomeValue - commissionAmount)
+      ? split === 2 ? round2(afterCommission / 2) : afterCommission
       : null;
     // Existing ledgers had no commission field. Keep their fractional net
     // amounts byte-for-byte semantically stable instead of introducing a
     // new two-decimal rounding rule retroactively.
     const net = takeHome == null
       ? null
-      : rate === 0
+      : rate === 0 && split === 1
         ? takeHome - rental - other
         : round2(takeHome - rental - other);
     return {
       commissionRate: rate,
       commissionAmount,
+      afterCommission,
       takeHome,
+      splitCount: split,
       rentalCost: round2(rental),
       otherExpenses: round2(other),
       net
@@ -382,20 +392,92 @@
     }
     return legacySegmentCost(value);
   }
+  function orderRentalBooking(state, order, legacy = false, quickBooking = null) {
+    const segments = order.segments?.length ? order.segments : [null];
+    const parts = segments.map(segment => ({
+      leaseId: segment?.rentalLeaseId || '',
+      amount: order.billingMode === 'none' || !segment ? 0 : Number(segmentCost(segment, order).total) || 0
+    }));
+    let actual = order.billingMode === 'none' ? null : actualRentalFee(order);
+    if (legacy && order.actualRentalFee != null && actual == null) actual = 0;
+    // A quick settlement can have newer readings than the detailed segments.
+    // Keep that confirmation until a user actually corrects the detailed fees.
+    if (quickBooking || order.rentalBooking?.orderInputs) {
+      const orderInputs = JSON.stringify([order.billingMode, actual, parts]);
+      if (quickBooking) return { ...quickBooking, orderInputs };
+      if (order.rentalBooking.orderInputs === orderInputs) return order.rentalBooking;
+    }
+    return rentalBooking(state, order, parts, actual, legacy ? 'order' : '');
+  }
   function orderRentalCost(order) {
     if (!order || order.billingMode === 'none') return { cost: 0, estimate: 0, overridden: false };
     const estimate = (order.segments || []).reduce((total, segment) => total + segmentCost(segment, order).total, 0);
     const actual = actualRentalFee(order);
-    return { cost: actual == null ? estimate : actual, estimate, overridden: actual != null };
+    const cost = order.rentalBooking ? orderRentalBooking(null, order).bookedCost : actual ?? estimate;
+    return { cost, estimate, overridden: actual != null };
   }
   function netIncome(order) {
     return commissionBreakdown(
       order.income,
       order.commissionRate,
       orderRentalCost(order).cost,
-      order.expenses
+      order.expenses,
+      order.splitCount
     ).net;
   }
+  // Round cumulative shares, then take their differences. The final share absorbs
+  // the last cent and the parts always add up to the original amount.
+  function allocateMoney(amount, weights) {
+    if (weights.length === 1) return [amount];
+    const total = weights.reduce((sum, weight) => sum + weight, 0);
+    let cumulative = 0, assignedCents = 0;
+    const cents = Math.round(round2(amount) * 100);
+    return weights.map((weight, index) => {
+      cumulative += weight;
+      const through = total > 0 ? cumulative / total : (index + 1) / weights.length;
+      const next = Math.round(cents * through);
+      const share = (next - assignedCents) / 100;
+      assignedCents = next;
+      return share;
+    });
+  }
+
+  function rentalBooking(state, record, inputs, actual, legacy = '') {
+    const previous = record.rentalBooking?.parts || [];
+    const parts = inputs.map(({ leaseId, amount }) => {
+      const saved = previous.find(part => part.leaseId === leaseId);
+      const lease = (state?.rentalLeases || []).find(item => item.id === leaseId);
+      const settledMode = (saved?.settledMode || lease?.settlementMode) === 'whole' ? 'whole' : 'per-order';
+      return { leaseId, settledMode, amount };
+    });
+    if (actual != null) {
+      // An undivided payment follows estimates when all are available, otherwise
+      // split by number of segments. Deferred portions stay out of this bill.
+      const weights = parts.every(part => part.amount != null) ? parts.map(part => part.amount) : parts.map(() => 1);
+      const shares = allocateMoney(actual, weights);
+      parts.forEach((part, index) => { part.amount = shares[index]; });
+    }
+    if (!legacy && record.rentalBooking && parts.length === previous.length &&
+      parts.every((part, index) => previous[index].leaseId === part.leaseId &&
+        previous[index].settledMode === part.settledMode && previous[index].amount === part.amount)) {
+      return record.rentalBooking;
+    }
+    const legacyDeferred = legacy === 'quick' && parts.some(part => part.settledMode === 'whole');
+    for (const part of parts) {
+      const deferred = part.settledMode === 'whole' && !(legacy === 'order' && actual != null);
+      part.bookedCost = deferred || legacyDeferred ? 0 : part.amount;
+    }
+    if (legacy && actual != null && parts.every(part => part.bookedCost != null) &&
+      (!legacyDeferred && (legacy === 'order' || parts.every(part => part.settledMode !== 'whole')))) {
+      // Legacy manual overrides accepted sub-cent values. Keep the old total.
+      const last = parts.at(-1);
+      last.bookedCost = actual - parts.slice(0, -1).reduce((sum, part) => sum + part.bookedCost, 0);
+    }
+    const bookedCost = parts.some(part => part.bookedCost == null)
+      ? null : parts.reduce((sum, part) => sum + part.bookedCost, 0);
+    return { parts, bookedCost };
+  }
+
   function ratioFromWan(value) { const raw=String(value??'').trim(), n=Number(raw); if(!raw||!Number.isFinite(n)||n<=0||!Number.isFinite(n*10000))throw Error('请输入有效比例，例如 45 表示 1 元兑换 45 万哈夫币'); return Math.round(n*10000*1000000)/1000000; }
   function ratioToWan(value) { return Number(value)>0?Number((Number(value)/10000).toFixed(8)):''; }
   function ratioStandardText(value) {
@@ -414,7 +496,7 @@
   const api = {
     AMOUNT_UNIT_FACTORS,
     parseAmount, formatAmount, amountPreview, amountHelpText,
-    round2, normalizeCommissionRate, commissionBreakdown, formatCoinInput, coinConversionHint,
+    allocateMoney, rentalBooking, orderRentalBooking, round2, normalizeCommissionRate, normalizeSplitCount, commissionBreakdown, formatCoinInput, coinConversionHint,
     parseCoins, coinsValue, legacyCoinsValue, coinsDisplayValue, parseOcrCoins, segmentCost, orderRentalCost,
     actualRentalFee, itemPriceCny, itemCashTreatment, orderBasis, netIncome,
     ratioFromWan, ratioToWan, ratioStandardText, coinsStandardText,
