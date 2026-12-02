@@ -838,3 +838,77 @@ test('#02 a linked quick correction supersedes stale order estimates when the de
   result.orders[0].actualRentalFee = 60;
   assert.equal(require('./domain').netIncome(result.orders[0]), 70);
 });
+
+test('workday summaries include cross-midnight receipts and expose their exact timestamps', () => {
+  const receipt = {
+    id: 'workday-receipt',
+    source: 'quick',
+    status: 'confirmed',
+    createdAt: '2026-12-03T01:10:00.000+08:00',
+    updatedAt: '2026-12-03T02:05:00.000+08:00',
+    confirmedAt: '2026-12-03T02:05:00.000+08:00',
+    accountingDate: '2026-12-02',
+    workdayId: 'workday-cross-midnight',
+    income: 300,
+    commissionRate: 10,
+    splitCount: 1,
+    rentalMode: 'none',
+    billingOption: 'none',
+    fillMethod: 'manual',
+    rentalLeaseId: '',
+    actualRentalFee: null,
+    otherExpenses: 0,
+    note: '',
+    segments: [],
+    net: 270,
+    orderId: ''
+  };
+  const data = state({
+    workdays: [{
+      id: 'workday-cross-midnight',
+      businessDate: '2026-12-02',
+      openedAt: '2026-12-02T14:00:00.000Z',
+      closedAt: '',
+      status: 'active'
+    }],
+    quickEntries: [receipt]
+  });
+  const record = A.unifiedRecords(data)[0];
+  assert.equal(record.workdayId, 'workday-cross-midnight');
+  assert.equal(record.createdAt, receipt.createdAt);
+  assert.equal(record.confirmedAt, receipt.confirmedAt);
+  assert.equal(A.summaryForWorkday(data, receipt.workdayId).net, 270);
+  assert.equal(A.currentWorkdaySummary(data, new Date('2026-12-03T03:00:00.000+08:00')).net, 270);
+  assert.equal(A.summaryForDate(data, '2026-12-03').net, 0);
+});
+
+test('legacy records without workday ids count once and current summary falls back to today', () => {
+  const legacy = Q.emptyEntry('2026-12-02T08:00:00.000Z', () => 'legacy-date-only');
+  Object.assign(legacy, {
+    status: 'confirmed',
+    confirmedAt: '2026-12-02T09:00:00.000Z',
+    updatedAt: '2026-12-02T09:00:00.000Z',
+    accountingDate: '2026-12-02',
+    income: 100,
+    commissionRate: 0,
+    splitCount: 1,
+    rentalMode: 'none',
+    billingOption: 'none',
+    fillMethod: 'manual',
+    actualRentalFee: null,
+    otherExpenses: 0,
+    segments: [],
+    net: 100
+  });
+  const data = state({
+    workdays: [
+      { id: 'first', businessDate: '2026-12-02', openedAt: '2026-12-02T01:00:00.000Z', closedAt: '2026-12-02T08:00:00.000Z', status: 'closed' },
+      { id: 'second', businessDate: '2026-12-02', openedAt: '2026-12-02T10:00:00.000Z', closedAt: '2026-12-02T12:00:00.000Z', status: 'closed' }
+    ],
+    quickEntries: [legacy]
+  });
+  assert.equal(A.summaryForWorkday(data, 'first').net, 100);
+  assert.equal(A.summaryForWorkday(data, 'second').net, 0);
+  assert.equal(A.currentWorkdaySummary(data, new Date('2026-12-02T13:00:00.000Z')).net, 100);
+  assert.equal(A.currentWorkdaySummary(data, new Date('2026-12-03T13:00:00.000Z')).net, 0);
+});

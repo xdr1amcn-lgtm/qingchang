@@ -42,7 +42,6 @@ Thumbs.db
 /vendor/recording/ffmpeg/libopenh264.dll
 
 # 本地运行数据与打包素材
-/media/support\-coffee\-wechat.jpg
 /.build/
 /$null
 /process.exit(0)

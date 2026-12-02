@@ -202,8 +202,10 @@ test('rental editor keeps one login-region field, preserves historical legacy va
   assert.match(app, /QingchangRentalModel\.logicalRegion\(platform,value\('region'\)\)/);
   assert.match(app, /function syncRentalDefaultPriceRows\(\)\{[\s\S]*data-rental-default-price/);
   assert.match(app, /target\.id==='m-rental-suit-mode'[\s\S]*accountModal\?\.kind==='rental-edit'[\s\S]*syncRentalDefaultPriceRows\(\)/);
+  assert.match(app, /<option value=""[^>]*>选单位<\/option>/);
+  assert.match(css, /\.rental-default-price-row:not\(\.is-open\)\{display:none\}/);
   assert.match(css, /\.rental-price-control\{display:flex;flex-wrap:nowrap/);
-  assert.match(css, /\.settings-price-control\.rental-price-control select\{box-sizing:border-box;flex:0 0 88px;width:88px;min-width:88px;max-width:88px;white-space:nowrap\}/);
+  assert.match(css, /\.settings-price-control\.rental-price-control select\{box-sizing:border-box;flex:0 0 108px;width:108px;min-width:108px;max-width:108px;padding-right:28px;white-space:nowrap\}/);
   assert.match(css, /\.rental-price-control input\{flex:1 1 auto;min-width:0\}/);
 });
 

@@ -5,6 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
+const { setTimeout: delay } = require('node:timers/promises');
 const { isAllowedUpdateUrl, normalizeFeedUrl } = require('./update-config');
 
 const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
@@ -20,8 +21,10 @@ const INSTALLER_ARGS = Object.freeze([
 const MAX_MANIFEST_BYTES = 256 * 1024;
 const MAX_INSTALLER_BYTES = 2 * 1024 * 1024 * 1024;
 const DEFAULT_CHECK_TIMEOUT_MS = 6000;
-const DEFAULT_DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000;
-const DEFAULT_IDLE_TIMEOUT_MS = 30 * 1000;
+const DEFAULT_DOWNLOAD_TIMEOUT_MS = 0;
+const DEFAULT_IDLE_TIMEOUT_MS = 45 * 1000;
+const DEFAULT_MAX_RETRIES = 5;
+const DEFAULT_RETRY_DELAYS_MS = [1000, 2000, 4000, 6000, 8000];
 const DOWNLOAD_FILENAME_RE = /^[0-9A-Za-z.+-]+$/;
 
 function parseVersion(value) {
@@ -187,6 +190,41 @@ function createHttpError(message, code = 'UPDATER_HTTP_ERROR') {
   return error;
 }
 
+function waitForDownloadIo(promise, signal) {
+  let onAbort;
+  const aborted = new Promise((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  });
+  return Promise.race([promise, aborted])
+    .finally(() => signal.removeEventListener('abort', onAbort));
+}
+
+function responseWriteOffset(response, offset, size) {
+  const header = name => response?.headers?.get?.(name);
+  const rejectRange = () => createHttpError('下载进度无法接上，正在重新下载', 'UPDATER_RESET_PART');
+  if (response?.status === 416 && offset > 0) throw rejectRange();
+  if (response?.status === 206) {
+    const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(header('content-range') || '');
+    const length = header('content-length');
+    if (!offset || !range || Number(range[1]) !== offset || Number(range[2]) !== size - 1 ||
+        Number(range[3]) !== size || (length != null && (!/^\d+$/.test(length) || Number(length) !== size - offset)) ||
+        !/^(?:identity)?$/i.test(header('content-encoding') || '')) {
+      throw offset ? rejectRange() : createHttpError('下载源提供的文件不完整');
+    }
+    return offset;
+  }
+  if (response?.status !== 200) {
+    throw createHttpError('暂时无法从这个下载源获取更新包',
+      response?.status >= 500 && response.status <= 599 ? 'UPDATER_RETRY' : 'UPDATER_HTTP_ERROR');
+  }
+  if (Number(header('content-length')) > size) {
+    throw createHttpError('更新包大小不正确', 'UPDATER_BAD_PART');
+  }
+  return 0;
+}
+
 async function responseTextLimited(response, limit = MAX_MANIFEST_BYTES) {
   const declared = Number(response.headers?.get?.('content-length'));
   if (Number.isFinite(declared) && declared > limit) throw createHttpError('更新清单过大');
@@ -242,8 +280,18 @@ function createAppUpdater(options = {}) {
     ? options.getAnonId
     : () => options.anonId || '';
   const checkTimeoutMs = Math.max(100, Number(options.checkTimeoutMs) || DEFAULT_CHECK_TIMEOUT_MS);
-  const downloadTimeoutMs = Math.max(100, Number(options.downloadTimeoutMs) || DEFAULT_DOWNLOAD_TIMEOUT_MS);
-  const idleTimeoutMs = Math.max(100, Number(options.idleTimeoutMs) || DEFAULT_IDLE_TIMEOUT_MS);
+  const positiveTimeoutOr = (value, fallback) => Number.isFinite(Number(value)) && Number(value) > 0
+    ? Number(value) : fallback;
+  const downloadTimeoutMs = positiveTimeoutOr(options.downloadTimeoutMs, DEFAULT_DOWNLOAD_TIMEOUT_MS);
+  const idleTimeoutMs = positiveTimeoutOr(options.idleTimeoutMs, DEFAULT_IDLE_TIMEOUT_MS);
+  const maxRetries = Number.isSafeInteger(options.maxRetries) && options.maxRetries >= 0
+    ? options.maxRetries : DEFAULT_MAX_RETRIES;
+  const retryDelays = Array.isArray(options.retryDelayMs) ? options.retryDelayMs : [options.retryDelayMs];
+  const retryDelay = index => {
+    const value = retryDelays[Math.min(index, retryDelays.length - 1)];
+    return Number.isFinite(value) && value >= 0
+      ? value : DEFAULT_RETRY_DELAYS_MS[Math.min(index, DEFAULT_RETRY_DELAYS_MS.length - 1)];
+  };
   let manifest = null;
   let manifestChannel = '';
   let activeDownload = null;
@@ -573,155 +621,286 @@ function createAppUpdater(options = {}) {
     return null;
   }
 
-  async function writeResponseToPart(response, partPath, nextManifest, controller) {
-    if (!response?.body) throw createHttpError('安装包响应为空');
-    const declared = Number(response.headers?.get?.('content-length'));
-    if (Number.isFinite(declared) && declared > nextManifest.installer.size) {
-      throw createHttpError('安装包响应超过清单大小');
+  function downloadProgress(size, bytes) {
+    return { downloadedBytes: bytes, totalBytes: size, percent: bytes / size * 100, bytesPerSecond: 0 };
+  }
+
+  async function clearPartial(task) {
+    await fsPromises.rm(task.partPath, { force: true });
+    await fsPromises.rm(task.metaPath, { force: true });
+  }
+
+  async function partSize(task) {
+    try {
+      const stat = await fsPromises.lstat(task.partPath);
+      return stat.isFile() ? stat.size : -1;
+    } catch (error) {
+      if (error.code === 'ENOENT') return 0;
+      throw error;
     }
-    let idleTimer;
-    let byteCount = 0;
+  }
+
+  async function readPartial(task) {
+    let stored;
+    try {
+      stored = JSON.parse(await fsPromises.readFile(task.metaPath, 'utf8'));
+    } catch (error) {
+      if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+    }
+    const { version, size, sha256 } = task.meta;
+    if (stored?.version === version && stored.size === size && stored.sha256 === sha256) {
+      const bytes = await partSize(task);
+      if (bytes > 0 && bytes <= size) return bytes;
+    }
+    await clearPartial(task);
+    return 0;
+  }
+
+  async function clearOldPartials(task) {
+    const pending = /^qingchang-([0-9A-Za-z.+-]+)-setup\.exe\.part(?:\.meta\.json)?$/;
+    for (const name of await fsPromises.readdir(updatesDir)) {
+      const match = pending.exec(name);
+      if (match && SEMVER_RE.test(match[1]) && match[1] !== task.meta.version) {
+        await fsPromises.rm(pathApi.join(updatesDir, name), { force: true });
+      }
+    }
+  }
+
+  async function writeResponseToPart(response, task, offset, signal, bumpIdle) {
+    const { size } = task.meta;
+    const handle = await fsPromises.open(task.partPath, offset > 0 ? 'r+' : 'w');
+    let reader;
+    let written = offset;
     let lastPublishAt = 0;
     const startedAt = Date.now();
-    const bumpIdle = () => {
-      clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => controller.abort(createHttpError('下载长时间没有数据', 'UPDATER_IDLE_TIMEOUT')), idleTimeoutMs);
-    };
-    const totalTimer = setTimeout(() => controller.abort(createHttpError('下载更新超时', 'UPDATER_TIMEOUT')), downloadTimeoutMs);
-    const handle = await fsPromises.open(partPath, 'w');
     try {
-      bumpIdle();
-      for await (const chunk of response.body) {
-        if (disposed || activeDownload?.cancelled) throw createHttpError('下载已取消', 'UPDATER_CANCELLED');
-        if (controller.signal.aborted) throw controller.signal.reason || createHttpError('下载已中止', 'UPDATER_ABORTED');
+      if (!offset) {
+        await fsPromises.writeFile(task.metaPath, JSON.stringify(task.meta), 'utf8');
+        publish({ ...downloadProgress(size, 0), message: '正在下载更新' });
+      } else if ((await handle.stat()).size !== offset) {
+        throw createHttpError('本地下载进度已变化，正在重新下载', 'UPDATER_RESET_PART');
+      }
+      reader = response.body.getReader();
+      for (;;) {
+        signal.throwIfAborted();
+        let result;
+        try {
+          result = await waitForDownloadIo(reader.read(), signal);
+        } catch (error) {
+          if (signal.aborted) throw signal.reason;
+          throw createHttpError('网络中断，更新包没有下完', 'UPDATER_RETRY');
+        }
+        if (result.done) break;
+        const bytes = Buffer.from(result.value);
+        if (!bytes.length) continue;
         bumpIdle();
-        const bytes = Buffer.from(chunk);
-        byteCount += bytes.length;
-        if (byteCount > nextManifest.installer.size) throw createHttpError('安装包实际大小超过清单');
-        await handle.write(bytes);
+        if (written + bytes.length > size) throw createHttpError('更新包大小不正确', 'UPDATER_BAD_PART');
+        for (let cursor = 0; cursor < bytes.length;) {
+          const { bytesWritten } = await handle.write(bytes, cursor, bytes.length - cursor, written);
+          if (!bytesWritten) throw new Error('更新文件无法写入');
+          cursor += bytesWritten;
+          written += bytesWritten;
+        }
         const now = Date.now();
-        if (now - lastPublishAt >= 80 || byteCount === nextManifest.installer.size) {
+        if (now - lastPublishAt >= 80 || written === size) {
           lastPublishAt = now;
           const elapsedSeconds = Math.max(.001, (now - startedAt) / 1000);
           publish({
-            phase: 'downloading',
-            downloadedBytes: byteCount,
-            totalBytes: nextManifest.installer.size,
-            percent: Math.min(100, byteCount / nextManifest.installer.size * 100),
-            bytesPerSecond: Math.round(byteCount / elapsedSeconds),
+            ...downloadProgress(size, written),
+            bytesPerSecond: Math.round((written - offset) / elapsedSeconds),
             message: '正在下载更新'
           });
         }
       }
-      if (byteCount !== nextManifest.installer.size) throw createHttpError('安装包实际大小与清单不一致');
-      return byteCount;
-    } catch (error) {
-      if (controller.signal.aborted && controller.signal.reason) throw controller.signal.reason;
-      throw error;
+      if (written !== size) throw createHttpError('更新包没有下完', 'UPDATER_RETRY');
     } finally {
-      clearTimeout(idleTimer);
-      clearTimeout(totalTimer);
-      await handle.close().catch(() => {});
+      reader?.releaseLock();
+      await handle.close();
     }
   }
 
-  async function performDownload() {
-    if (!manifest) throw new Error('还没有发现可下载的新版本');
-    if (manifestChannel !== currentChannel()) {
-      throw new Error('更新通道已经切换，请重新检查后再下载');
-    }
-    const nextManifest = manifest;
-    const finalPath = installerPathFor(nextManifest);
-    const partPath = `${finalPath}.part`;
-    await fsPromises.mkdir(updatesDir, { recursive: true });
-    await removeFile(partPath);
-    const cached = await cachedInstaller(nextManifest);
-    if (cached) {
-      return publish({
-        phase: 'ready',
-        downloadedBytes: nextManifest.installer.size,
-        totalBytes: nextManifest.installer.size,
-        percent: 100,
-        bytesPerSecond: 0,
-        message: '更新包已校验，可以重启更新'
-      });
-    }
-    publish({
-      phase: 'downloading',
-      downloadedBytes: 0,
-      totalBytes: nextManifest.installer.size,
-      percent: 0,
-      bytesPerSecond: 0,
-      message: '正在连接更新源'
-    });
-    const sources = [nextManifest.installer.url, ...nextManifest.installer.mirrors];
-    const failures = [];
-    for (const source of sources) {
-      if (disposed) throw new Error('更新服务已关闭');
-      const controller = new AbortController();
-      activeDownload = { cancelled: false, partPath, source, controller };
+  async function downloadFrom(source, task, offset) {
+    const connection = new AbortController();
+    const signal = AbortSignal.any([connection.signal, task.controller.signal]);
+    let idleTimer;
+    const bumpIdle = () => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => connection.abort(
+        createHttpError('一段时间没有收到新数据', 'UPDATER_RETRY')), idleTimeoutMs);
+    };
+    const headers = { Accept: 'application/octet-stream', 'Accept-Encoding': 'identity' };
+    if (offset > 0) headers.Range = `bytes=${offset}-`;
+    let response;
+    try {
+      signal.throwIfAborted();
+      bumpIdle();
       try {
-        const response = await fetchImpl(source, {
-          signal: controller.signal,
-          redirect: 'follow',
-          headers: { Accept: 'application/octet-stream' }
-        });
-        if (!response?.ok) throw createHttpError(`下载源返回 HTTP ${response?.status || '未知'}`);
-        await writeResponseToPart(response, partPath, nextManifest, controller);
-        const verified = await verifyInstallerFile(partPath, nextManifest.installer, { fsPromises });
-        if (!verified.ok) throw new Error(verified.error || '安装包校验失败');
-        await removeFile(finalPath);
-        await fsPromises.rename(partPath, finalPath);
-        return publish({
-          phase: 'ready',
-          downloadedBytes: verified.bytes,
-          totalBytes: nextManifest.installer.size,
-          percent: 100,
-          bytesPerSecond: status.bytesPerSecond,
-          message: '更新包已校验，可以重启更新'
-        });
+        response = await waitForDownloadIo(fetchImpl(source, { signal, redirect: 'follow', headers }), signal);
       } catch (error) {
-        await removeFile(partPath);
-        if (activeDownload?.cancelled || error?.code === 'UPDATER_CANCELLED') {
-          return publish({
-            phase: 'cancelled',
-            downloadedBytes: 0,
-            percent: 0,
-            bytesPerSecond: 0,
-            message: '下载已取消'
-          });
-        }
-        failures.push(error?.message || String(error));
-      } finally {
-        activeDownload = null;
+        if (signal.aborted) throw signal.reason;
+        throw createHttpError('暂时连不上更新下载源', 'UPDATER_RETRY');
       }
+      const writeOffset = responseWriteOffset(response, offset, task.meta.size);
+      if (!response.body) throw createHttpError('更新包没有下完', 'UPDATER_RETRY');
+      await writeResponseToPart(response, task, writeOffset, signal, bumpIdle);
+    } finally {
+      clearTimeout(idleTimer);
+      connection.abort();
+      if (response?.body && !response.body.locked) void response.body.cancel().catch(() => {});
     }
-    const message = failures[0] || '更新包下载失败';
-    publish({
-      phase: 'error',
-      downloadedBytes: 0,
-      percent: 0,
-      bytesPerSecond: 0,
-      message: failures.length > 1 ? `所有下载源都失败：${message}` : message
+  }
+
+  async function promotePartial(task) {
+    task.controller.signal.throwIfAborted();
+    const verified = await verifyInstallerFile(task.partPath, task.manifest.installer, { fsPromises });
+    task.controller.signal.throwIfAborted();
+    if (!verified.ok) return false;
+    ensureDownloadChannel(task);
+    await removeFile(task.finalPath);
+    task.controller.signal.throwIfAborted();
+    await fsPromises.rename(task.partPath, task.finalPath);
+    await removeFile(task.metaPath);
+    return true;
+  }
+
+  function ensureDownloadChannel(task) {
+    if (task.channel !== currentChannel()) {
+      throw createHttpError('更新通道已经切换，请重新检查后再下载', 'UPDATER_CHANNEL_CHANGED');
+    }
+  }
+
+  function publishReady(size) {
+    return publish({
+      phase: 'ready',
+      ...downloadProgress(size, size),
+      message: '更新包已校验，可以重启更新'
     });
+  }
+
+  async function performDownload(task) {
+    const { manifest: nextManifest, meta: { size } } = task;
+    const signal = task.controller.signal;
+    const timeout = downloadTimeoutMs > 0
+      ? setTimeout(() => task.controller.abort(createHttpError('下载更新超时', 'UPDATER_TIMEOUT')), downloadTimeoutMs)
+      : null;
+    let offset = 0;
+    let failure = '暂时无法下载更新包，请检查网络后重试';
+    try {
+      signal.throwIfAborted();
+      await fsPromises.mkdir(updatesDir, { recursive: true });
+      await clearOldPartials(task);
+      offset = await readPartial(task);
+      const cached = await cachedInstaller(nextManifest);
+      signal.throwIfAborted();
+      ensureDownloadChannel(task);
+      if (cached) return publishReady(size);
+      publish({ phase: 'downloading', ...downloadProgress(size, offset), message: '正在连接更新源' });
+
+      if (offset === size) {
+        if (await promotePartial(task)) {
+          signal.throwIfAborted();
+          return publishReady(size);
+        }
+        await clearPartial(task);
+        offset = 0;
+      }
+      const sources = [nextManifest.installer.url, ...nextManifest.installer.mirrors];
+      for (const [sourceIndex, source] of sources.entries()) {
+        if (sourceIndex > 0) {
+          publish({ ...downloadProgress(size, offset), message: '正在切换下载线路' });
+        }
+        let retries = 0;
+        for (;;) {
+          signal.throwIfAborted();
+          ensureDownloadChannel(task);
+          try {
+            await downloadFrom(source, task, offset);
+            if (await promotePartial(task)) {
+              signal.throwIfAborted();
+              return publishReady(size);
+            }
+            throw createHttpError('更新包校验失败，请重新下载',
+              offset > 0 ? 'UPDATER_RESET_PART' : 'UPDATER_BAD_PART');
+          } catch (error) {
+            signal.throwIfAborted();
+            if (error.code === 'UPDATER_CHANNEL_CHANGED') throw error;
+            failure = error.code?.startsWith('UPDATER_') ? error.message : '更新包无法保存，请检查磁盘空间后重试';
+            if (error.code === 'UPDATER_RESET_PART' || error.code === 'UPDATER_BAD_PART') {
+              await clearPartial(task);
+              offset = 0;
+              publish({ ...downloadProgress(size, offset), message: failure });
+              if (error.code === 'UPDATER_RESET_PART') continue;
+            } else {
+              offset = Math.max(0, await partSize(task));
+              // The connection can fail after the last byte but before the response ends.
+              if (error.code === 'UPDATER_RETRY' && offset === size) {
+                if (await promotePartial(task)) {
+                  signal.throwIfAborted();
+                  return publishReady(size);
+                }
+                await clearPartial(task);
+                offset = 0;
+              }
+            }
+            if (error.code !== 'UPDATER_RETRY' || retries >= maxRetries) break;
+            publish({
+              ...downloadProgress(size, offset),
+              message: `网络波动，正在自动续传（第 ${retries + 1}/${maxRetries} 次）…`
+            });
+            await delay(retryDelay(retries), undefined, { signal });
+            retries += 1;
+          }
+        }
+      }
+      signal.throwIfAborted();
+    } catch (error) {
+      if (signal.reason?.code === 'UPDATER_CANCELLED') {
+        await clearPartial(task);
+        return publish({ phase: 'cancelled', ...downloadProgress(size, 0), message: '下载已取消' });
+      }
+      failure = signal.reason?.message || (error.code === 'UPDATER_CHANNEL_CHANGED'
+        ? error.message : '更新包无法保存，请检查磁盘空间后重试');
+      offset = await readPartial(task).catch(() => 0);
+    } finally {
+      clearTimeout(timeout);
+    }
+    const message = offset > 0 ? `${failure}。已保留已下载进度，点继续下载会接着下。` : failure;
+    publish({ phase: 'error', ...downloadProgress(size, offset), message });
     throw new Error(message);
   }
 
   function downloadUpdate() {
     if (downloadPromise) return downloadPromise;
-    downloadPromise = performDownload()
-      .finally(() => { downloadPromise = null; });
+    if (disposed) return Promise.reject(new Error('更新服务已关闭'));
+    if (status.phase === 'checking') return Promise.reject(new Error('正在检查更新，请稍候'));
+    if (!manifest) return Promise.reject(new Error('还没有发现可下载的新版本'));
+    if (manifestChannel !== currentChannel()) {
+      return Promise.reject(new Error('更新通道已经切换，请重新检查后再下载'));
+    }
+    const finalPath = installerPathFor(manifest);
+    const partPath = `${finalPath}.part`;
+    const task = {
+      manifest,
+      channel: manifestChannel,
+      meta: { version: manifest.version, size: manifest.installer.size, sha256: manifest.installer.sha256 },
+      finalPath,
+      partPath,
+      metaPath: `${partPath}.meta.json`,
+      controller: new AbortController()
+    };
+    activeDownload = task;
+    downloadPromise = Promise.resolve().then(() => performDownload(task))
+      .finally(() => {
+        activeDownload = null;
+        downloadPromise = null;
+      });
     return downloadPromise;
   }
 
   async function cancelDownload() {
     if (!activeDownload) return getStatus();
-    const active = activeDownload;
-    active.cancelled = true;
-    try { active.controller?.abort(createHttpError('下载已取消', 'UPDATER_CANCELLED')); } catch (_) {}
-    publish({ phase: 'cancelled', message: '正在取消下载' });
-    if (downloadPromise) await downloadPromise.catch(() => {});
-    await removeFile(active.partPath);
+    activeDownload.controller.abort(createHttpError('下载已取消', 'UPDATER_CANCELLED'));
+    await downloadPromise;
     return getStatus();
   }
 
@@ -733,12 +912,14 @@ function createAppUpdater(options = {}) {
       throw new Error(block);
     }
     if (!manifest) throw new Error('更新清单已失效，请重新检查');
+    if (manifestChannel !== currentChannel()) throw new Error('更新通道已经切换，请重新检查后再更新');
     const file = installerPathFor(manifest);
     const verified = await verifyInstallerFile(file, manifest.installer, { fsPromises });
     if (!verified.ok) {
       await removeFile(file);
-      publish({ phase: 'error', message: verified.error || '更新包校验失败' });
-      throw new Error(verified.error || '更新包校验失败');
+      const message = '更新包校验失败，请重新下载';
+      publish({ phase: 'error', ...downloadProgress(manifest.installer.size, 0), message });
+      throw new Error(message);
     }
     try {
       await prepareInstall();
@@ -777,7 +958,7 @@ function createAppUpdater(options = {}) {
 
   function dispose() {
     disposed = true;
-    if (activeDownload) activeDownload.cancelled = true;
+    activeDownload?.controller.abort(createHttpError('更新服务已关闭', 'UPDATER_DISPOSED'));
   }
 
   publish();

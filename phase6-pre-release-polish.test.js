@@ -297,7 +297,19 @@ test('role navigation, tools and empty data no longer expose demonstration conte
 
 test('hardware acceleration is enabled by default and stops only after an explicit GPU fallback signal', () => {
   const main = read('main.js');
-  assert.match(main, /if \(process\.env\.QINGCHANG_DISABLE_GPU === '1' \|\| gpuFallbackMarkerFound\) \{[\s\S]*app\.disableHardwareAcceleration\(\);/);
+  assert.match(main, /if \(\s*process\.env\.QINGCHANG_DISABLE_GPU === '1' \|\|[\s\S]*?displayCompatHardwareDisabled\s*\)\s*\{[\s\S]*app\.disableHardwareAcceleration\(\);/);
+  assert.match(main, /app\.commandLine\.appendSwitch\('force-color-profile', 'srgb'\)/);
+  assert.match(main, /saved\?\.disableHardwareAcceleration === true/);
+  assert.match(main, /displayCompatHardwareDisabled = false;[\s\S]*displayCompatRuntimeHardwareDisabled = displayCompatHardwareDisabled/);
+  assert.match(main, /ipcMain\.handle\('qingchang:display-compat-get',event=>\{[\s\S]{0,160}senderOk\(event\)/);
+  assert.match(main, /ipcMain\.handle\('qingchang:display-compat-set',\(event,value\)=>\{[\s\S]{0,160}senderOk\(event\)/);
+  const preload = read('preload.js');
+  assert.match(preload, /displayCompatGet:\(\)=>ipcRenderer\.invoke\('qingchang:display-compat-get'\)/);
+  assert.match(preload, /displayCompatSet:enabled=>ipcRenderer\.invoke\('qingchang:display-compat-set',enabled===true\)/);
+  const app = read('app.js');
+  assert.match(app, /displayCompatStatus=await api\.displayCompatGet\?\.\(\)/);
+  assert.match(app, /displayCompatStatus=await api\.displayCompatSet\(enabled\)/);
+  assert.match(app, /设置已保存，重新打开轻场后生效/);
   assert.match(main, /type === 'gpu' && \['abnormal-exit', 'crashed', 'oom', 'launch-failed', 'integrity-failure'\]\.includes\(reason\)/);
   assert.match(main, /gpu-hardware-fallback\.json/);
   const disableCalls = main.match(/\bapp\.disableHardwareAcceleration\(\);/g) || [];

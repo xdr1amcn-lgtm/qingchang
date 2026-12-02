@@ -12,6 +12,13 @@
  const TYPE_PRIORITY={knock:1,kill:2,squad_wipe:3};
  const TYPE_LABELS={knock:'击倒',kill:'击败',squad_wipe:'灭队'};
  const EXCLUSION_LABELS={assist:'助攻',ai:'AI 小兵',settlement:'结算误报'};
+ const ENHANCE_FRAME_MODES={
+  original:{id:'original',name:'原片快出',description:'素材原来啥样就啥样，几秒导出',targetFps:0},
+  platform60:{id:'platform60',name:'平台顶配',description:'补到 60 帧，吃满抖音 / B 站高清高帧规格，清晰又丝滑',targetFps:60},
+  high120:{id:'high120',name:'高帧直出',description:'补到 120 帧直接输出，本地高刷屏看或进剪映二剪最爽',targetFps:120}
+ };
+ const ENDING_STYLES=['clean-dark','black-glow'];
+ const ENDING_SFX_IDS=['bass-drop','time-stop','heartbeat','none','custom'];
  const ACTION_SOURCE=/(灭队|击败|击倒)/g;
  const ASSIST_RE=/(?:[协办力]|助)助?击败|协助击败|助攻/;
  const SETTLEMENT_RE=/击败干员|战损比|撤离率|行动总结|带出价值/;
@@ -372,12 +379,42 @@
   const speed=RATE_PRESETS.includes(Number(rate))?Number(rate):1;
   return selectedSegments(segments).reduce((total,segment)=>total+(segment.outSec-segment.inSec)/speed,0);
  }
+ function normalizeEnhance(value){
+  const input=value&&typeof value==='object'?value:{};
+  const frameMode=Object.prototype.hasOwnProperty.call(ENHANCE_FRAME_MODES,String(input.frameMode||''))?String(input.frameMode):'original';
+  const endingInput=input.ending&&typeof input.ending==='object'?input.ending:{};
+  const bgmInput=input.bgm&&typeof input.bgm==='object'?input.bgm:{};
+  const anchor=endingInput.anchorSec;
+  const anchorSec=anchor===null||anchor===undefined||String(anchor).trim()===''?null:finite(anchor,NaN);
+  return {
+   frameMode,
+   ending:{
+    enabled:endingInput.enabled===true,
+    anchorSec:Number.isFinite(anchorSec)?round(clamp(anchorSec,0,Number.MAX_SAFE_INTEGER)):null,
+    style:ENDING_STYLES.includes(endingInput.style)?endingInput.style:'clean-dark',
+    sfxId:ENDING_SFX_IDS.includes(endingInput.sfxId)?endingInput.sfxId:'bass-drop',
+    customSfxPath:String(endingInput.customSfxPath||'')
+   },
+   bgm:{
+    path:String(bgmInput.path||''),
+    startSec:round(clamp(bgmInput.startSec,0,Number.MAX_SAFE_INTEGER)),
+    bgmVolume:round(clamp(bgmInput.bgmVolume??0.35,0,1)),
+    gameVolume:round(clamp(bgmInput.gameVolume??0.85,0,1)),
+    gunDucking:bgmInput.gunDucking!==false,
+    bassBoost:bgmInput.bassBoost===true
+   }
+  };
+ }
+ function isDefaultEnhance(value){
+  const enhance=normalizeEnhance(value);
+  return enhance.frameMode==='original'&&!enhance.ending.enabled&&!enhance.bgm.path;
+ }
  return {
   PRE_ROLL_SEC,POST_ROLL_SEC,ASSIST_WINDOW_SEC,MERGE_GAP_SEC,MIN_SEGMENT_SEC,RATE_PRESETS,
-  TYPE_PRIORITY,TYPE_LABELS,EXCLUSION_LABELS,
+  TYPE_PRIORITY,TYPE_LABELS,EXCLUSION_LABELS,ENHANCE_FRAME_MODES,ENDING_STYLES,ENDING_SFX_IDS,
   normalizeText,typeLabel,exclusionLabel,hasPlayerName,classifyBanner,eventFromFrames,eventsFromSamples,
   makeSegment,normalizeSegment,mergeSegments,validateSegment,updateSegment,removeSegment,toggleSegment,selectedSegments,
   addManualClip,splitClipAt,reorderClips,
-  timecode,srtTimestamp,generateSrt,safeFilePart,sliceFileName,totalSelectedDuration
+  timecode,srtTimestamp,generateSrt,safeFilePart,sliceFileName,totalSelectedDuration,normalizeEnhance,isDefaultEnhance
  };
 });

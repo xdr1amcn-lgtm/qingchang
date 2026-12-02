@@ -163,6 +163,20 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+## 0.17.5 按需补帧组件
+
+### RIFE ncnn Vulkan
+
+- 项目：<https://github.com/TNTwise/rife-ncnn-vulkan>
+- 固定发行版：`20250112`
+- 模型：`rife-v4.26`
+- 许可：MIT；下载安装时同时保存发行包内的许可文本
+- 交付方式：不随安装包分发，用户首次选择补帧能力时按需下载
+- 核心文件 SHA-256：
+  - `rife-ncnn-vulkan.exe`：`DDEE627A5342E6AC4456625921B8D5FF52C2B459102C1C220106623AE358725A`
+  - `rife-v4.26/flownet.bin`：`94D58E30B75D7C7609CFA6F3BDAD524DEDDD14F5F75E85C36D2F827EF5C64731`
+  - `rife-v4.26/flownet.param`：`A08A2BBE1CFF44BAAD19A3BA9CEF2A7B5DB47B02300386DE2422E5FC9F8459F2`
+
 ## 仍待处理
 
 - `assets/直播伴侣背景-确定版.png` 的办公室背景来源于三角洲官方游戏场景；`media/safe-scene.png` 包含同一背景。开发者于 2026-11-15 表示已就背景图的使用问题询问并确认没有问题。具体授权条款、范围及书面文件未提供，游戏素材不因项目源代码的 GPL 许可证而改变权利归属。

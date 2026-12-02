@@ -50,7 +50,8 @@ const {
   resolveDataDir,
   legacyDataDir,
   isQuickTrialVersion,
-  migrateTrialDataIfNeeded
+  migrateTrialDataIfNeeded,
+  availableBackupPath
 } = require('./data-dir');
 const { trialLedgerImportStatus, importTrialLedger } = require('./trial-ledger-import');
 const { signatureOf, fileSignature, assertFileUnchanged, withLedgerLock, replaceLedgerFile } = require('./data-store');
@@ -60,6 +61,8 @@ const consentStore = require('./consent-store');
 const { createQuickTrace } = require('./quick-event-trace');
 const { createRecordingService } = require('./recording-service');
 const { createHighlightCutService } = require('./highlight-cut-service');
+const { createRifeEngineService } = require('./rife-engine-service');
+const { probeAudioDuration } = require('./highlight-enhance-engine');
 const shortcutModel = require('./shortcut-model');
 const { createWindowsInput } = require('./windows-input');
 const { createQuickFeedbackService } = require('./quick-feedback-service');
@@ -81,6 +84,7 @@ const {
 app.setName('轻场');
 app.setAppUserModelId('com.qingchang.desktop');
 app.commandLine.appendSwitch('enable-usermedia-screen-capturing');
+app.commandLine.appendSwitch('force-color-profile', 'srgb');
 if (process.platform === 'win32' && app.isPackaged) {
   // 轻场正式打包版需以 requireAdministrator 运行以捕获管理员游戏快捷键；
   // Windows 下 Chromium 沙箱用降权 Token 拉起 requireAdministrator 子进程会触发 error_code=18 (ERROR_ELEVATION_REQUIRED)。
@@ -144,12 +148,40 @@ const dataDir = resolveDataDir({
   envDir: configuredDataDir,
   appData: appDataRoot
 });
+fs.mkdirSync(dataDir, { recursive: true });
+app.setPath('userData', dataDir);
+let displayCompatHardwareDisabled = false;
+let displayCompatRuntimeHardwareDisabled = false;
+const displayCompatPath = path.join(dataDir, 'display-compat.json');
+try {
+  const saved = JSON.parse(fs.readFileSync(displayCompatPath, 'utf8'));
+  displayCompatHardwareDisabled = saved?.disableHardwareAcceleration === true;
+} catch (_) {
+  displayCompatHardwareDisabled = false;
+}
+displayCompatRuntimeHardwareDisabled = displayCompatHardwareDisabled;
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) {
+  app.exit(0);
+} else {
+app.on('second-instance', () => {
+  appLogger.info('electron', 'second-instance');
+  if (!workspaceStarted) {
+    if (agreementWindow && !agreementWindow.isDestroyed()) {
+      if (agreementWindow.isMinimized()) agreementWindow.restore();
+      agreementWindow.show();
+      agreementWindow.focus();
+    }
+    return;
+  }
+  showMainWindow();
+});
 const gpuFallbackMarkerPath = path.join(dataDir, 'gpu-hardware-fallback.json');
 let gpuFallbackMarkerFound = false;
 try {
   gpuFallbackMarkerFound = fs.existsSync(gpuFallbackMarkerPath);
 } catch (_) {}
-if (process.env.QINGCHANG_DISABLE_GPU === '1' || gpuFallbackMarkerFound) {
+if (process.env.QINGCHANG_DISABLE_GPU === '1' || gpuFallbackMarkerFound || displayCompatHardwareDisabled) {
   // 只有用户显式排障或上一轮 GPU 主进程异常退出时，才回退到软件渲染。
   app.disableHardwareAcceleration();
 }
@@ -164,8 +196,6 @@ if (app.isPackaged) {
     console.error('快速记账试用数据自动迁移失败，已保留原目录：', error.message);
   }
 }
-fs.mkdirSync(dataDir, { recursive: true });
-app.setPath('userData', dataDir);
 const quickTrace = createQuickTrace(() => app.getPath('userData'));
 const quickFeedbackService = createQuickFeedbackService({
   logPath: path.join(app.getPath('userData'), 'logs', 'quick-feedback.log'),
@@ -293,6 +323,7 @@ let performanceCapture=null;
 let frameRepair=null;
 let recordingService=null;
 let highlightCutService=null;
+let rifeEngineService=null;
 let fileStorageService=null;
 let douyinLiveCapture=null;
 let titleFontService=null;
@@ -341,6 +372,16 @@ function recordOptimization(label, result) { try { toolkit?.record(label, result
 function getTitleFontService() {
   if (!titleFontService) titleFontService=createTitleFontService({root:path.join(app.getPath('userData'),'fonts')});
   return titleFontService;
+}
+function bundledFfmpegPath(){
+  return app.isPackaged?path.join(process.resourcesPath,'recording','ffmpeg','ffmpeg.exe'):path.join(__dirname,'vendor','recording','ffmpeg','ffmpeg.exe');
+}
+function bundledSfxDirectory(){
+  return app.isPackaged?path.join(process.resourcesPath,'sfx'):path.join(__dirname,'media','sfx');
+}
+function requireRifeEngineService(){
+  if(!rifeEngineService)throw new Error('补帧工具服务还没有准备好，请重新打开轻场');
+  return rifeEngineService;
 }
 
 function databasePath() { return path.join(app.getPath('userData'), DB_NAME); }
@@ -684,10 +725,16 @@ function requestUpdaterFlush(timeoutMs = 12000) {
 }
 
 function decryptLocalDataFile(file) {
-  if (!fs.existsSync(file)) return null;
-  if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows 本机加密不可用，无法读取本地数据');
+  let raw;
   try {
-    const raw = fs.readFileSync(file);
+    raw = fs.readFileSync(file);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    appLogger.error('ledger', 'read-failed', { message: error.message });
+    throw new Error('暂时打不开本地账本，已暂停自动写入以保护旧数据。');
+  }
+  if (!safeStorage.isEncryptionAvailable()) throw new Error('本机暂时无法读取加密账本，已暂停自动写入以保护旧数据。');
+  try {
     const sealed = JSON.parse(raw.toString('utf8'));
     if (sealed.format !== 'qingchang-local-v1') throw new Error('本地数据库版本不受支持');
     const key = Buffer.from(safeStorage.decryptString(Buffer.from(sealed.key, 'base64')), 'base64');
@@ -698,7 +745,8 @@ function decryptLocalDataFile(file) {
     return { data, key, raw };
   }
   catch (error) {
-    throw new Error(`无法解密本地数据：${error.message}`);
+    appLogger.error('ledger', 'decrypt-failed', { message: error.message });
+    throw new Error('本机加密钥匙与这份账本不匹配，已暂停自动写入以保护旧数据。');
   }
 }
 
@@ -932,7 +980,7 @@ function startWorkspace() {
   });
   telemetryService=createTelemetryService({
     userDataDir:app.getPath('userData'),
-    version:app.isPackaged?app.getVersion():'0.17.1-dev',
+    version:app.isPackaged?app.getVersion():'0.18.0-dev',
     enabled:()=>appData?.settings?.privacy?.anonymousTelemetry!==false,
     channel:()=>appData?.settings?.updates?.channel==='beta'?'beta':'stable',
     role:()=>appData?.role||'unknown',
@@ -1021,16 +1069,22 @@ function startWorkspace() {
     chooseStorageRoot:()=>fileStorageService.chooseRoot(),
     changeStorageRoot:root=>fileStorageService.changeRoot(root)
   });
+  rifeEngineService=createRifeEngineService({
+    userDataDir:app.getPath('userData'),
+    logger:appLogger
+  });
   highlightCutService=createHighlightCutService({
     app,
     dialog,
     shell,
     getMainWindow:()=>mainWindow,
     userDataDir:app.getPath('userData'),
-    ffmpegPath:app.isPackaged?path.join(process.resourcesPath,'recording','ffmpeg','ffmpeg.exe'):path.join(__dirname,'vendor','recording','ffmpeg','ffmpeg.exe'),
+    ffmpegPath:bundledFfmpegPath(),
     ocrDirectory:app.isPackaged?path.join(process.resourcesPath,'ocr'):path.join(__dirname,'vendor','ocr'),
     tempRoot:path.join(app.getPath('userData'),'highlight-cut','tmp'),
     logger:appLogger,
+    rifeEngineService,
+    sfxDirectory:bundledSfxDirectory(),
     onUpdate:value=>{if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('highlight-cut:update',value);}
   });
   performanceCapture=createPerformanceCapture({
@@ -1408,6 +1462,33 @@ ipcMain.handle('qingchang:shortcut-unbind',(event,action)=>{
 });
 const mainPageUrl = pathToFileURL(path.join(__dirname, 'index.html')).href;
 function senderOk(event){return isTrustedSender(event, mainWindow, mainPageUrl);}
+function writeDisplayCompatFile(value) {
+  fs.mkdirSync(path.dirname(displayCompatPath), { recursive: true });
+  const temporary = `${displayCompatPath}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(temporary, JSON.stringify({ disableHardwareAcceleration: value === true }, null, 2), 'utf8');
+    fs.renameSync(temporary, displayCompatPath);
+  } finally {
+    try { if (fs.existsSync(temporary)) fs.unlinkSync(temporary); } catch (_) {}
+  }
+}
+ipcMain.handle('qingchang:display-compat-get',event=>{
+  if(!senderOk(event))throw new Error('无效的显示兼容状态请求');
+  return {
+    disableHardwareAcceleration:displayCompatHardwareDisabled,
+    restartRequired:displayCompatHardwareDisabled!==displayCompatRuntimeHardwareDisabled
+  };
+});
+ipcMain.handle('qingchang:display-compat-set',(event,value)=>{
+  if(!senderOk(event))throw new Error('无效的显示兼容设置请求');
+  const enabled=value===true;
+  writeDisplayCompatFile(enabled);
+  displayCompatHardwareDisabled=enabled;
+  return {
+    disableHardwareAcceleration:enabled,
+    restartRequired:enabled!==displayCompatRuntimeHardwareDisabled
+  };
+});
 ipcMain.handle('qingchang:telemetry-track',(event,name)=>{
  if(!senderOk(event))throw new Error('无效的匿名统计请求');
  const value=String(name||'').trim();
@@ -1416,6 +1497,38 @@ ipcMain.handle('qingchang:telemetry-track',(event,name)=>{
  return {ok:true};
 });
 function requireHighlightCutService(){if(!highlightCutService)throw new Error('高光剪辑还没有准备好，请重新打开轻场');return highlightCutService;}
+ipcMain.handle('qingchang:highlight-rife-status',async event=>{
+ if(!senderOk(event))throw new Error('无效的补帧工具状态请求');
+ return requireRifeEngineService().getStatus();
+});
+ipcMain.handle('qingchang:highlight-rife-install',async event=>{
+ if(!senderOk(event))throw new Error('无效的补帧工具安装请求');
+ return requireRifeEngineService().install({
+  onProgress:value=>{
+   if(mainWindow&&!mainWindow.isDestroyed()&&!mainWindow.webContents.isDestroyed())mainWindow.webContents.send('highlight-rife:update',value);
+  }
+ });
+});
+ipcMain.handle('qingchang:highlight-rife-cancel',async event=>{
+ if(!senderOk(event))throw new Error('无效的补帧工具取消请求');
+ return requireRifeEngineService().cancelInstall();
+});
+ipcMain.handle('qingchang:highlight-sfx-list',event=>{
+ if(!senderOk(event))throw new Error('无效的内置音效列表请求');
+ return requireHighlightCutService().listBuiltinSfx();
+});
+ipcMain.handle('qingchang:highlight-choose-audio',async(event,kind)=>{
+ if(!senderOk(event))throw new Error('无效的音频选择请求');
+ const purpose=kind==='bgm'?'bgm':'sfx';
+ const result=await dialog.showOpenDialog(mainWindow,{
+  title:purpose==='bgm'?'选择背景音乐':'选择自定义音效',
+  properties:['openFile'],
+  filters:[{name:'音频文件',extensions:['mp3','wav','m4a','flac','ogg']}]
+ });
+ if(result.canceled||!result.filePaths[0])return {canceled:true,path:'',fileName:'',durationSec:0};
+  const probed=await probeAudioDuration(result.filePaths[0],{ffmpegPath:bundledFfmpegPath()});
+  return {canceled:false,path:probed.path,fileName:probed.fileName,durationSec:probed.durationSec,previewUrl:pathToFileURL(probed.path).href};
+});
 ipcMain.handle('qingchang:highlight-cut-status',event=>{
  if(!senderOk(event))throw new Error('无效的高光状态请求');
  return requireHighlightCutService().status();
@@ -1513,7 +1626,7 @@ ipcMain.handle('qingchang:quick-trace',(event,record={})=>{
   quickTrace.append({event:'renderer-stage',stage,requestId,payload:record});
   return {ok:true};
 });
-ipcMain.handle('qingchang:app-info',()=>({version:app.isPackaged?app.getVersion():'0.17.1-dev',runtimeId:workflowRuntimeId,dataPath:app.getPath('userData'),legacyDataPath:legacyDataDir(appDataRoot),trialDataPath:trialDataDirectory(),dataIsolated:app.isPackaged&&isQuickTrialVersion(app.getVersion()),trial:isQuickTrialVersion(app.isPackaged?app.getVersion():'0.17.1-dev'),trialLedgerImport:trialLedgerImportInfo(),closeBehavior:effectiveCloseBehavior(),trayAvailable:!!tray,quickTracePath:quickTrace.tracePath(),platform:process.platform,windows:require('node:os').release()}));
+ipcMain.handle('qingchang:app-info',()=>({version:app.isPackaged?app.getVersion():'0.18.0-dev',runtimeId:workflowRuntimeId,dataPath:app.getPath('userData'),legacyDataPath:legacyDataDir(appDataRoot),trialDataPath:trialDataDirectory(),dataIsolated:app.isPackaged&&isQuickTrialVersion(app.getVersion()),trial:isQuickTrialVersion(app.isPackaged?app.getVersion():'0.18.0-dev'),trialLedgerImport:trialLedgerImportInfo(),closeBehavior:effectiveCloseBehavior(),trayAvailable:!!tray,quickTracePath:quickTrace.tracePath(),platform:process.platform,windows:require('node:os').release()}));
 ipcMain.handle('qingchang:updater-status',event=>{
   if(!senderOk(event))throw new Error('无效的更新状态请求');
   return appUpdater?.getStatus?.()||{phase:'unconfigured',currentVersion:app.getVersion(),feedsConfigured:false,message:'更新服务尚未初始化'};
@@ -2059,7 +2172,7 @@ ipcMain.handle('qingchang:quick-shot-prepare', async (event, input = {}) => {
 });
 ipcMain.handle('qingchang:save', async (event, data) => {
   if (!senderOk(event)) throw new Error('请在轻场主窗口保存账本');
-  if (loadError) throw new Error(`本地数据库读取失败，已暂停自动写入以免覆盖旧数据。可在“设置 → 数据与备份”中恢复加密备份。${loadError}`);
+  if (loadError) throw new Error(loadError + ' 请打开「设置 → 数据与备份」。');
   if (!data || data.version !== 1 || !Array.isArray(data.accounts) || !Array.isArray(data.orders) || (data.rentalLeases != null && !Array.isArray(data.rentalLeases))) throw new Error('数据格式不正确');
   data.performanceReports=appData?.performanceReports||[];
   data.recordings=Array.isArray(appData?.recordings)?appData.recordings:(Array.isArray(data.recordings)?data.recordings:[]);
@@ -2150,6 +2263,45 @@ ipcMain.handle('qingchang:highlights-export',async(_event,sessionId,format)=>{
  const session=appData.streamSessions.find(x=>x.id===sessionId),name=String(session.title||'直播场次').replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').slice(0,80);
  const result=await dialog.showSaveDialog(mainWindow,{title:'导出精彩时刻',defaultPath:`${name}-精彩时刻.${format}`,filters:[{name:format==='csv'?'表格 CSV':format==='txt'?'文本清单':'完整 JSON',extensions:[format]}]});
  if(result.canceled||!result.filePath)return {canceled:true};fs.writeFileSync(result.filePath,content,'utf8');return {ok:true,count:highlights.clipsFor(appData,sessionId).length,filePath:result.filePath};
+});
+ipcMain.handle('qingchang:archive-unreadable-ledger', event => {
+  if (!senderOk(event)) throw new Error('请在轻场主窗口处理账本');
+  if (!loadError) throw new Error('当前账本可以正常读取，无需封存。');
+  if (!safeStorage.isEncryptionAvailable()) throw new Error('本机暂时无法加密新账本，请稍后重试。');
+  return withLedgerLock(databasePath(), file => {
+    if (!loadError || !fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) {
+      throw new Error('旧账本已变化，请重新打开轻场后再试。');
+    }
+    let readable = false;
+    try { readable = Boolean(decryptLocalDataFile(file)); } catch (_) {}
+    if (readable) throw new Error('旧账本现在可以读取，请重新打开轻场。');
+
+    const fresh = prepareRestoredData({ version: 1, accounts: [], orders: [], settings: {}, demo: false });
+    ensureStorageShape(fresh);
+    const archivedPath = availableBackupPath(path.dirname(file), 'qingchang-local.unreadable-', '.enc.bak', new Date());
+    const previous = { localKey, loadedSignature, loadError };
+    let archived = false;
+    try {
+      fs.renameSync(file, archivedPath);
+      archived = true;
+      localKey = null;
+      loadedSignature = null;
+      loadError = '';
+      saveLocal(fresh, { lockedFile: file });
+    } catch (error) {
+      ({ localKey, loadedSignature, loadError } = previous);
+      appLogger.error('ledger', 'archive-failed', { message: error.message });
+      if (archived && !fs.lstatSync(file, { throwIfNoEntry: false })) {
+        try { fs.renameSync(archivedPath, file); }
+        catch (restoreError) {
+          appLogger.error('ledger', 'archive-rollback-failed', { message: restoreError.message });
+          throw new Error('新账本未能创建，旧账本仍在封存文件中。请检查磁盘空间后重新打开轻场。');
+        }
+      }
+      throw new Error('未能开始新账本，旧账本已保留。请检查磁盘空间后重试。');
+    }
+    return { ok: true, data: appData, archivedPath };
+  });
 });
 ipcMain.handle('qingchang:backup', async (event, password) => {
   if (!senderOk(event)) throw new Error('无效的备份请求');
@@ -2553,7 +2705,7 @@ app.on('before-quit', event => {
   if(optimizationQuitPending)return;
   optimizationQuitPending=true;
   shortcutManager.shutdown();
-  Promise.all([toolkit?.shutdown(),screenMonitor?.shutdown(),performanceCapture?.shutdown(),recordingService?.shutdown(),highlightCutService?.shutdown(),gameSessionService?.shutdown()]).then(results=>{
+  Promise.all([toolkit?.shutdown(),screenMonitor?.shutdown(),performanceCapture?.shutdown(),recordingService?.shutdown(),highlightCutService?.shutdown(),gameSessionService?.shutdown(),rifeEngineService?.cancelInstall()]).then(results=>{
     const recordingResult=results[3];
     if(recordingResult===null){
       optimizationQuitPending=false;
@@ -2585,10 +2737,11 @@ app.on('before-quit', event => {
     });
   });
 });
-app.on('will-quit', () => { douyinLiveCapture?.shutdownSync();clearTimeout(updaterStartupTimer);appUpdater?.dispose();telemetryService?.dispose();rapidOcr?.cleanup();if(tray){tray.destroy();tray=null;}toolkit?.stop();gameSessionService?.dispose();nvidiaVibrance?.dispose();shortcutManager.shutdown();clearTimeout(copyTimer);if(copiedSecret&&clipboard.readText()===copiedSecret)clipboard.clear(); });
+app.on('will-quit', () => { douyinLiveCapture?.shutdownSync();rifeEngineService?.cancelInstall?.().catch(()=>{});clearTimeout(updaterStartupTimer);appUpdater?.dispose();telemetryService?.dispose();rapidOcr?.cleanup();if(tray){tray.destroy();tray=null;}toolkit?.stop();gameSessionService?.dispose();nvidiaVibrance?.dispose();shortcutManager.shutdown();clearTimeout(copyTimer);if(copiedSecret&&clipboard.readText()===copiedSecret)clipboard.clear(); });
 app.on('window-all-closed', () => {
   if (process.platform === 'darwin') return;
   if (workspaceStarted && mainWindow && !mainWindow.isDestroyed()) return;
   app.quit();
 });
+}
 }

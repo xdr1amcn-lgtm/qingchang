@@ -6,6 +6,7 @@ const crypto=require('node:crypto');
 const {spawn}=require('node:child_process');
 const {pathToFileURL}=require('node:url');
 const M=require('./highlight-cut-model');
+const {createHighlightEnhanceEngine}=require('./highlight-enhance-engine');
 const {RAPID_FILES,createRapidOcr,parseRapidOutput}=require('./ocr-engine');
 const {inspectRecording}=require('./recording-mp4');
 
@@ -288,6 +289,10 @@ function createHighlightCutService({
  probeMedia=inspectRecording,
  createRecognizer=createRapidOcr,
  spawnProcess=spawn,
+ rifeEngineService=null,
+  enhanceEngine:initialEnhanceEngine=null,
+ sfxDirectory=path.join(__dirname,'media','sfx'),
+  initialState=null,
  now=()=>new Date()
 }={}){
  if(!userDataDir)throw new Error('缺少高光剪辑数据目录');
@@ -314,6 +319,8 @@ function createHighlightCutService({
  let exportPromise=null;
  let cancelPromise=null;
  let currentEvidenceDirectory='';
+  let enhanceEngine=initialEnhanceEngine;
+  if(initialState&&typeof initialState==='object')state={...state,...initialState};
 
  function snapshot(){return structuredClone(state);}
  function emit(){try{onUpdate?.(snapshot());}catch(error){logger?.warn?.('highlight-cut','emit-failed',{message:error?.message||String(error)});}}
@@ -330,22 +337,28 @@ function createHighlightCutService({
   };
  }
  function runTaskProcess(task,{
-  executable,args,cwd='',timeoutMs=10*60*1000,collectStdout=true,binary=false,onStdout=null,onStderr=null,maxStderr=16000,maxStdout=16*1024*1024
+  executable,args,cwd='',timeoutMs=10*60*1000,collectStdout=true,binary=false,onStdout=null,onStderr=null,maxStderr=16000,maxStdout=16*1024*1024,
+  stdinMode='ignore',onStarted=null
  }={}){
   assertTask();
   return new Promise((resolve,reject)=>{
-   const child=spawnProcess(executable,args,{cwd:cwd||undefined,windowsHide:true,stdio:['ignore','pipe','pipe']});
+   const child=spawnProcess(executable,args,{cwd:cwd||undefined,windowsHide:true,stdio:[stdinMode==='pipe'?'pipe':'ignore','pipe','pipe']});
    const record={child,pid:Number(child.pid)||0,startedAt:Date.now(),executable};
    if(record.pid)task.children.set(record.pid,record);
    const stdout=[];
    let stdoutBytes=0,stderr='',settled=false;
+   let timer=null;
    const cleanupPid=()=>{if(record.pid)task.children.delete(record.pid);};
    const finish=(error,value)=>{
     if(settled)return;
-    settled=true;clearTimeout(timer);cleanupPid();
+    settled=true;if(timer)clearTimeout(timer);cleanupPid();
     if(error)reject(error);else resolve(value);
    };
-   const timer=setTimeout(()=>{
+   if(onStarted){
+    try{onStarted(child);}
+    catch(error){try{child.kill();}catch{}finish(error);return;}
+   }
+   timer=setTimeout(()=>{
     try{child.kill();}catch{}
     finish(Object.assign(new Error('高光处理超时'),{code:'TIMEOUT'}));
    },Math.max(1000,timeoutMs));
@@ -370,6 +383,18 @@ function createHighlightCutService({
     else finish(Object.assign(new Error(stderr.trim()||`处理程序退出码 ${code}`),{exitCode:code}));
    });
   });
+ }
+ function requireEnhanceEngine(){
+  if(!enhanceEngine){
+   enhanceEngine=createHighlightEnhanceEngine({
+    ffmpegPath,
+    rifeService:rifeEngineService,
+    sfxDirectory,
+    runProcess:runTaskProcess,
+    logger
+   });
+  }
+  return enhanceEngine;
  }
  function killTask(task){
   if(!task)return;
@@ -728,6 +753,8 @@ function createHighlightCutService({
   const mode=options.mode==='slices'?'slices':'merged';
   const rate=options.rate===1.1?1.1:1;
   const includeSrt=options.includeSrt===true;
+  const enhance=M.normalizeEnhance(options.enhance);
+  const useEnhance=!M.isDefaultEnhance(enhance);
   if(!state.outputDirectory||!fs.existsSync(state.outputDirectory))throw new Error('请先选择输出目录');
   const all=validateSegments(options.segments||state.segments);
   const selected=all.filter(segment=>segment.selected!==false);
@@ -745,6 +772,25 @@ function createHighlightCutService({
     let outputs=[];
     if(mode==='merged'){
      const first=selected[0],output=uniqueFile(outputDirectory,`轻场高光剪辑_${stamp(now())}_${rate.toFixed(1)}x.mp4`);
+     if(useEnhance){
+      const engine=requireEnhanceEngine();
+      const enhanced=await engine.exportMerged({
+       task,segments:selected,output,width:first.width,height:first.height,rate,enhance,
+       runTaskProcess,progress,assertTask,probeMedia
+      });
+      encoderResults.push({encoder:enhanced.encoder,hardwareError:''});
+      outputs=[output];
+      if(includeSrt)outputs.push(appendSrt(outputDirectory,selected,{rate}));
+      state.lastExport={
+       mode,speed:rate,outputDirectory,outputs,encoder:enhanced.encoder,hardwareFallback:enhanced.encoder!=='h264_mf',
+       width:enhanced.media.width,height:enhanced.media.height,fps:round(enhanced.media.fps,3),
+       durationSec:round(enhanced.totalDurationSec,3),targetFps:enhanced.targetFps,
+       videoDurationSec:round(enhanced.media.videoDurationMs/1000),audioDurationSec:round(enhanced.media.audioDurationMs/1000),
+       slowStartSec:round(enhanced.slowStartSec,3),slowFrameCount:enhanced.slowFrameCount,frameCount:enhanced.frameCount,
+       enhancement:{...enhance,rifeVersion:enhanced.rifeVersion,encoder:enhanced.encoder},
+       segmentCount:selected.length,createdAt:now().toISOString()
+      };
+     }else{
      const totalDuration=M.totalSelectedDuration(selected,{rate});
      let lastPercent=72;
      const attempt=await encodeWithFallback({
@@ -775,6 +821,7 @@ function createHighlightCutService({
       videoDurationSec:round(media.videoDurationMs/1000),audioDurationSec:round(media.audioDurationMs/1000),
       segmentCount:selected.length,createdAt:now().toISOString()
      };
+     }
     }else{
      const directory=path.join(outputDirectory,`轻场高光切片_${stamp(now())}`);
      fs.mkdirSync(directory,{recursive:true});
@@ -782,6 +829,18 @@ function createHighlightCutService({
       assertTask();
       const segment=selected[index];
       const output=uniqueFile(directory,M.sliceFileName(segment,index));
+      if(useEnhance){
+       const enhanceForSlice=index===selected.length-1
+        ?enhance
+        :{...enhance,ending:{...enhance.ending,enabled:false}};
+       const enhanced=await requireEnhanceEngine().exportMerged({
+        task,segments:[segment],output,width:segment.width,height:segment.height,rate:1,enhance:enhanceForSlice,
+        runTaskProcess,progress,assertTask,probeMedia
+       });
+       encoderResults.push({encoder:enhanced.encoder,segment:index+1,hardwareError:''});
+       outputs.push(output);
+       continue;
+      }
       const attempt=await encodeWithFallback({
        output,
        onAttempt:(encoder,error)=>progress('export',72+index/selected.length*20,error?`第 ${index+1} 段切换兼容编码`:`正在导出第 ${index+1}/${selected.length} 段`,{fileIndex:index,totalFiles:selected.length,files:state.files}),
@@ -809,7 +868,7 @@ function createHighlightCutService({
      state.lastExport={
       mode,speed:1,outputDirectory:directory,outputs,
       encoder:[...new Set(encoderResults.map(item=>item.encoder))].join(','),
-      hardwareFallback:encoderResults.some(item=>!!item.hardwareError),
+      hardwareFallback:encoderResults.some(item=>!!item.hardwareError||(useEnhance&&item.encoder!=='h264_mf')),
       slices:verified.map((item,index)=>({
        index:index+1,file:item.file,
        width:item.media?.width||0,height:item.media?.height||0,fps:round(item.media?.fps||0,3),
@@ -843,9 +902,16 @@ function createHighlightCutService({
   return exportPromise;
  }
  function status(){return snapshot();}
- async function shutdown(){return cancel();}
+ async function shutdown(){
+  const results=await Promise.allSettled([
+   cancel(),
+   rifeEngineService?.cancelInstall?.()
+  ]);
+  return {task:results[0],rifeInstall:results[1]};
+ }
  return {
   status,chooseFiles,chooseOutputDirectory,scan,cancel,restoreExcluded,updateSegments,exportHighlights,openOutput,shutdown,
+  listBuiltinSfx:()=>requireEnhanceEngine().listBuiltinSfx(),
   isActive:()=>!!activeTask||!!scanPromise||!!exportPromise,
   _test:{
    highlightOcrArguments,audioArguments,mosaicArguments,bannerCropArguments,encoderOptions,buildMergeArguments,buildSliceArguments,

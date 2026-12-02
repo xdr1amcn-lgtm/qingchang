@@ -12,6 +12,7 @@ function loadPage() {
       QingchangQuickLedger,
       QingchangAccountingLedger,
       QingchangRentalModel,
+      QingchangWorkdayStats: require('./workday-stats-model'),
       qingchangDomain: require('./domain')
     },
     structuredClone,
@@ -233,8 +234,8 @@ test('screenshot workspace uses two shortcut groups, in-app image actions, and k
   assert.match(home, /Ctrl\+Shift\+F9/);
   assert.match(home, /截图记账：开打前和收工后/);
   assert.match(home, /开打前截一次总资产和哈夫币余额/);
-  assert.match(home, /data-act="quick-view-shot"/);
-  assert.match(home, /点击放大/);
+  assert.match(home, /data-act="quick-toggle-guide" aria-expanded="false"/);
+  assert.match(home, /data-quick-guide-collapse aria-hidden="true"/);
   assert.doesNotMatch(home, /target="_blank"/);
 
   const modal = page.entryModal(state, entry);
@@ -393,10 +394,13 @@ test('workbench target uses confirmed unified income and costs without duplicati
     rentalSettlements: [],
     accountingExpenses: []
   };
-  const html = page.home(state, { todayKey: '2026-11-28' });
-  assert.match(html, /今日净收入[\s\S]*¥290\.00/);
+  const html = page.home(state, {
+    now: new Date('2026-11-28T12:00:00'),
+    todayKey: '2026-11-28'
+  });
+  assert.match(html, /当前接单日净赚[\s\S]*¥290\.00/);
   assert.match(html, /还差 ¥210\.00/);
-  assert.match(html, /号钱 <b>¥10\.00<\/b>/);
+  assert.match(html, /号费 <b>¥10\.00<\/b>/);
   assert.doesNotMatch(html, /1 个租期还有号钱待结/);
   assert.doesNotMatch(html, /本周汇总|本月汇总/);
   assert.doesNotMatch(html, /草稿、待核对、演示数据和未结算取消单都不计收入/);
@@ -419,7 +423,7 @@ test('workbench omits an empty tracking card and keeps the four-shot guide colla
   assert.match(html, /data-quick-guide-collapse aria-hidden="true"/);
 });
 
-test('the four-shot guide opens automatically when a saved screenshot exists', () => {
+test('the four-shot guide stays quietly collapsed even when a saved screenshot exists', () => {
   const page = loadPage();
   const segment = {
     id: 'guide-shot-seg',
@@ -442,7 +446,8 @@ test('the four-shot guide opens automatically when a saved screenshot exists', (
     rentalSettlements: [],
     accountingExpenses: []
   });
-  assert.match(html, /data-quick-guide-collapse aria-hidden="false"|data-quick-guide-collapse[^>]*class="qc-collapse is-open"|class="qc-collapse is-open"[^>]*data-quick-guide-collapse/);
+  assert.match(html, /data-quick-guide-collapse aria-hidden="true"/);
+  assert.match(html, /data-act="quick-toggle-guide" aria-expanded="false"/);
 });
 
 test('new quick entries default to the three-second view with optional sections collapsed', () => {
@@ -839,7 +844,7 @@ test('workbench shows a compact in-progress card only when a start balance is wa
   assert.match(html, /开始哈夫币/);
   assert.match(html, /<span class="quick-progress-mode">按纯币算 · 手填<\/span>/);
   assert.match(html, /8,000 万/);
-  assert.match(html, /收工结账/);
+  assert.match(html, /打完收工/);
   assert.match(html, /放弃/);
   assert.equal((html.match(/data-quick-progress-card="running-entry"/g) || []).length, 1);
   assert.doesNotMatch(html, /data-quick-current/);
@@ -907,4 +912,323 @@ test('manual total-asset mode computes asset fee and wording instead of pure-coi
   assert.equal(incompleteCalc.complete, false);
   assert.equal(incompleteCalc.statusText, '还差结束总资产');
   assert.match(incompleteCalc.text, /开始、结束总资产/);
+});
+
+test('workbench keeps one primary start path, a quiet supplement entry, and the six-hour workday prompt', () => {
+  const page = loadPage();
+  const entry = {
+    id: 'confirmed-workday-entry',
+    status: 'confirmed',
+    workdayId: 'wd-active',
+    accountingDate: '2026-11-30',
+    confirmedAt: '2026-11-30T05:00:00.000Z',
+    income: 300,
+    commissionRate: 10,
+    splitCount: 1,
+    otherExpenses: 0,
+    rentalMode: 'none',
+    rentalBooking: { bookedCost: 0, parts: [] },
+    segments: []
+  };
+  const state = {
+    workdays: [{
+      id: 'wd-active',
+      businessDate: '2026-11-30',
+      openedAt: '2026-11-30T04:00:00.000Z',
+      status: 'active'
+    }],
+    quickEntries: [entry],
+    rentalLeases: [],
+    rentalSettlements: [],
+    accountingExpenses: [],
+    orders: [],
+    settings: { goal: 500, quick: {}, shortcuts: {} }
+  };
+  const html = page.home(state, {
+    now: new Date('2026-11-30T13:00:00.000Z'),
+    todayKey: '2026-11-30'
+  });
+  assert.equal((html.match(/data-act="quick-start-linear"/g) || []).length, 1);
+  assert.match(html, /class="btn primary" data-act="quick-start-linear">开始接单<\/button>/);
+  assert.match(html, /data-act="quick-new"[^>]*>直接补记一笔<\/button>/);
+  assert.match(html, /data-quick-workday-prompt/);
+  assert.match(html, /距上一单已过 8 小时/);
+  assert.match(html, /data-act="quick-workday-continue"[^>]*>继续当前接单日<\/button>/);
+  assert.match(html, /data-act="quick-workday-new"[^>]*>开启新接单日<\/button>/);
+  assert.match(html, /当前接单日净赚/);
+  assert.match(html, /class="quick-text-action" data-act="stats-open"[^>]*><svg[\s\S]*?<span>查看统计<\/span><\/button>/);
+  assert.match(html, /class="quick-end-workday" data-act="quick-workday-end">结束今日接单<\/button>/);
+  assert.match(html, /quick-target-track/);
+});
+
+test('tracking orders never introduce a second saturated primary action', () => {
+  const page = loadPage();
+  const trackingOrder = {
+    id: 'tracking-order',
+    name: '当前跟踪单',
+    status: '进行中',
+    segments: [],
+    quickEntryId: ''
+  };
+  const html = page.home({
+    quickEntries: [],
+    orders: [trackingOrder],
+    rentalLeases: [],
+    rentalSettlements: [],
+    accountingExpenses: [],
+    settings: { goal: 500, quick: {}, shortcuts: {} }
+  }, {
+    now: new Date('2026-12-02T10:00:00.000Z'),
+    todayKey: '2026-12-02'
+  });
+  assert.match(html, /class="btn primary" data-act="quick-start-linear">开始接单<\/button>/);
+  assert.match(html, /class="btn" data-act="edit-order" data-id="tracking-order">去结算<\/button>/);
+  assert.doesNotMatch(html, /class="btn primary" data-act="edit-order"/);
+});
+
+test('cold start explains the rental setup path and lets own-account work continue', () => {
+  const page = loadPage();
+  const html = page.startLinearModal({
+    rentalLeases: [],
+    quickEntries: [],
+    orders: [],
+    rentalSettlements: [],
+    accountingExpenses: [],
+    settings: { quick: {} }
+  });
+  assert.match(html, /data-quick-linear-empty-guide/);
+  assert.match(html, /<h3>先添加一个租号<\/h3>/);
+  assert.match(html, /登记起租余额和兑换比例后，接单自动算号费、扣余额，并统计这个号的累计收益。/);
+  assert.match(html, /class="quick-linear-guide-mark"[\s\S]*?<svg viewBox="0 0 24 24"[\s\S]*?<rect x="3" y="5" width="18" height="14" rx="3"><\/rect>/);
+  assert.match(html, /class="btn primary quick-linear-guide-primary" data-act="quick-add-rental-start">去添加租号<\/button>/);
+  assert.match(html, /class="btn quick-linear-guide-secondary" data-act="quick-use-own-start">用自有号直接接单（不计号费）<\/button>/);
+  assert.doesNotMatch(html, /quick-linear-guide-card|quick-linear-guide-copy|quick-linear-own-link/);
+  const own = page.startLinearModal({
+    rentalLeases: [],
+    quickEntries: [],
+    orders: [],
+    rentalSettlements: [],
+    accountingExpenses: [],
+    settings: { quick: {} }
+  }, { ownAccount: true });
+  assert.doesNotMatch(own, /data-quick-linear-empty-guide/);
+  assert.match(own, /自有号 \/ 不计/);
+  assert.match(own, /data-coin-help/);
+});
+
+test('closing the active workday clears the dashboard even when today already has confirmed records', () => {
+  const page = loadPage();
+  const state = {
+    workdays: [{
+      id: 'wd-closed',
+      businessDate: '2026-12-02',
+      openedAt: '2026-12-02T01:00:00.000Z',
+      closedAt: '2026-12-02T09:00:00.000Z',
+      status: 'closed'
+    }],
+    quickEntries: [{
+      id: 'confirmed-before-close',
+      status: 'confirmed',
+      workdayId: 'wd-closed',
+      accountingDate: '2026-12-02',
+      confirmedAt: '2026-12-02T08:00:00.000Z',
+      income: 300,
+      commissionRate: 10,
+      splitCount: 1,
+      otherExpenses: 0,
+      rentalMode: 'none',
+      rentalBooking: { bookedCost: 0, parts: [] },
+      segments: []
+    }],
+    rentalLeases: [],
+    rentalSettlements: [],
+    accountingExpenses: [],
+    orders: [],
+    settings: { goal: 500, quick: {}, shortcuts: {} }
+  };
+  const html = page.home(state, {
+    now: new Date('2026-12-02T10:00:00.000Z'),
+    todayKey: '2026-12-02',
+    accounting: { net: 270, income: 270, rentalCost: 0, otherExpense: 0, confirmedCount: 1 }
+  });
+  const overview = html.match(/<section class="quick-panel quick-overview[\s\S]*?<\/section>/)?.[0] || '';
+  assert.match(overview, /class="quick-total [^"]*">¥0\.00<\/strong>/);
+  assert.match(overview, /接单 <b>0 笔<\/b>/);
+  assert.doesNotMatch(overview, /¥270\.00/);
+  assert.doesNotMatch(html, /data-act="quick-workday-end"/);
+});
+
+test('legacy ledgers without workdays keep the same dashboard totals', () => {
+  const page = loadPage();
+  const state = {
+    quickEntries: [{
+      id: 'legacy-confirmed',
+      status: 'confirmed',
+      accountingDate: '2026-12-02',
+      confirmedAt: '2026-12-02T03:00:00.000Z',
+      income: 300,
+      commissionRate: 10,
+      splitCount: 1,
+      otherExpenses: 0,
+      rentalMode: 'none',
+      rentalBooking: { bookedCost: 0, parts: [] },
+      segments: []
+    }],
+    rentalLeases: [],
+    rentalSettlements: [],
+    accountingExpenses: [],
+    orders: [],
+    settings: { goal: 500, quick: {}, shortcuts: {} }
+  };
+  const html = page.home(state, {
+    now: new Date('2026-12-02T10:00:00.000Z'),
+    todayKey: '2026-12-02'
+  });
+  assert.match(html, /当前接单日净赚[\s\S]*¥270\.00/);
+  assert.match(html, /本人到手 <b>¥270\.00<\/b>/);
+  assert.match(html, /接单 <b>1 笔<\/b>/);
+  assert.ok(Object.prototype.hasOwnProperty.call(state, 'quickEntries'));
+  assert.equal(state.workdays, undefined);
+});
+
+test('confirmed records without a cached net use the calculated amount in date subtotals', () => {
+  const page = loadPage();
+  const entry = {
+    id: 'legacy-no-cached-net',
+    status: 'confirmed',
+    accountingDate: '2026-12-02',
+    confirmedAt: '2026-12-02T03:00:00.000Z',
+    income: 300,
+    commissionRate: 10,
+    splitCount: 1,
+    otherExpenses: 0,
+    rentalMode: 'none',
+    rentalBooking: { bookedCost: 0, parts: [] },
+    segments: []
+  };
+  assert.equal(Object.hasOwn(entry, 'net'), false);
+  const html = page.home({
+    quickEntries: [entry],
+    rentalLeases: [],
+    rentalSettlements: [],
+    accountingExpenses: [],
+    orders: [],
+    settings: { goal: 500, quick: {}, shortcuts: {} }
+  }, {
+    now: new Date('2026-12-02T10:00:00.000Z'),
+    todayKey: '2026-12-02'
+  });
+  const group = html.match(/<div class="quick-date-group"[\s\S]*?<div class="quick-date-group-head">([\s\S]*?)<\/div>/)?.[1] || '';
+  assert.match(group, /1 笔 · 净收入 ¥270\.00/);
+});
+
+test('linear start, swap, and finish dialogs expose only the focused fields for each step', () => {
+  const page = loadPage();
+  const leaseA = {
+    id: 'lease-linear-a',
+    remark: '验收 A 号',
+    loginAccount: 'linear-a',
+    platform: 'QQ区',
+    billingMode: 'balance-manual',
+    defaultCoinPerYuan: 200000,
+    initialHaufcoin: 100000000
+  };
+  const leaseB = {
+    id: 'lease-linear-b',
+    remark: '验收 B 号',
+    loginAccount: 'linear-b',
+    platform: '微信区',
+    billingMode: 'balance-manual',
+    defaultCoinPerYuan: 200000,
+    initialHaufcoin: 80000000
+  };
+  const running = {
+    id: 'linear-running',
+    status: 'draft',
+    income: null,
+    commissionRate: 10,
+    splitCount: 1,
+    rentalMode: 'balance-manual',
+    billingOption: 'coin',
+    rentalLeaseId: leaseA.id,
+    otherExpenses: 0,
+    linearFlow: true,
+    segments: [{
+      id: 'linear-running-segment',
+      rentalLeaseId: leaseA.id,
+      billingMode: 'balance-manual',
+      startedAt: '2026-12-02T01:00:00.000Z',
+      startCashBalance: 100000000
+    }]
+  };
+  const state = {
+    rentalLeases: [leaseA, leaseB],
+    quickEntries: [running],
+    orders: [],
+    rentalSettlements: [],
+    accountingExpenses: [],
+    settings: { quick: {} }
+  };
+  const start = page.startLinearModal(state);
+  assert.match(start, />开局余额</);
+  assert.match(start, /自有号 \/ 不计/);
+  assert.match(start, />本单收入 <em>选填<\/em></);
+  assert.doesNotMatch(start, /结束余额|还差结束|满屏报错/);
+
+  const swap = page.swapLinearModal(state, running);
+  assert.match(swap, />已打空（填 0）<\/button>/);
+  assert.match(swap, />旧号收尾</);
+  assert.match(swap, />换上新号</);
+  assert.match(swap, />新号开局余额</);
+
+  const finish = page.finishLinearModal(state, running);
+  assert.match(finish, /quick-finish-context/);
+  assert.match(finish, /id="quick-linear-finish-income"/);
+  assert.match(finish, /id="quick-linear-finish-commission"/);
+  assert.match(finish, /name="quick-linear-split" value="1"/);
+  assert.match(finish, /id="quick-linear-finish-end"/);
+  assert.match(finish, /data-rate="0"[^>]*>0%<\/button>/);
+  assert.match(finish, /data-rate="10"[^>]*>10%<\/button>/);
+  assert.match(finish, /data-rate="15"[^>]*>15%<\/button>/);
+  assert.match(finish, /data-rate="20"[^>]*>20%<\/button>/);
+  assert.match(finish, /id="quick-linear-net-preview"/);
+
+  const combined = `${start}\n${swap}\n${finish}`;
+  assert.doesNotMatch(combined, /这一班|开班|下班|营业日|safeStorage|ciphertext|API|IPC|JSON|SQL|HTTP/);
+});
+
+test('linear workday pages use Apple motion tokens, scaleX progress, and no masking blur', () => {
+  const quickCss = fs.readFileSync(require.resolve('./quick-page.css'), 'utf8');
+  const statsCss = fs.readFileSync(require.resolve('./stats-page.css'), 'utf8');
+  const app = fs.readFileSync(require.resolve('./app.js'), 'utf8');
+  assert.match(quickCss, /--ease-apple/);
+  assert.match(quickCss, /prefers-reduced-motion:reduce/);
+  assert.match(quickCss, /--goal-progress/);
+  assert.match(quickCss, /\.quick-end-workday\{[\s\S]*align-self:flex-start/);
+  assert.match(statsCss, /prefers-reduced-motion:reduce/);
+  assert.doesNotMatch(`${quickCss}\n${statsCss}`, /backdrop-filter/);
+  assert.match(app, /quick-start-linear/);
+  assert.match(app, /quick-swap-linear/);
+  assert.match(app, /quick-finish-linear/);
+  assert.match(app, /saveEntry\(state,entry\.id,input,\{confirm:true/);
+  assert.match(app, /page='stats'/);
+  assert.doesNotMatch(app, /收工结账/);
+});
+
+test('cold-start rental guide is one narrow Apple-style surface and expands into the standard start form', () => {
+  const css = fs.readFileSync(require.resolve('./quick-page.css'), 'utf8');
+  const app = fs.readFileSync(require.resolve('./app.js'), 'utf8');
+  assert.match(css, /\.modal\.quick-linear-guide-dialog\{[\s\S]*?position:relative;[\s\S]*?width:min\(440px,calc\(100vw - 32px\)\)[\s\S]*?border-radius:16px/);
+  assert.match(css, /\.quick-linear-guide-dialog>\.modal-head\{[\s\S]*?border:0/);
+  assert.match(css, /\.quick-linear-guide-dialog>\.modal-body\{[\s\S]*?padding:28px 28px 24px/);
+  assert.match(css, /\.quick-linear-guide-mark\{[\s\S]*?width:48px;[\s\S]*?height:48px;[\s\S]*?border-radius:14px;[\s\S]*?background:#eef4ff/);
+  assert.match(css, /\.quick-linear-guide-mark svg\{[\s\S]*?width:22px;[\s\S]*?height:22px/);
+  assert.match(css, /\.quick-linear-guide-actions\{[\s\S]*?gap:10px;[\s\S]*?margin-top:22px/);
+  assert.match(css, /\.modal \.quick-linear-guide-primary\{[\s\S]*?height:40px;[\s\S]*?border-radius:10px/);
+  assert.match(css, /\.modal \.quick-linear-guide-secondary\{[\s\S]*?height:38px;[\s\S]*?border-radius:10px;[\s\S]*?background:#f3f6fa/);
+  assert.match(css, /@keyframes quick-linear-own-expand/);
+  assert.doesNotMatch(app, /modal\('开打登记'/);
+  assert.match(app, /modal\('开始接单',QingchangQuickPage\.startLinearModal\(state,\{ownAccount:true\}\),'开始接单'\)/);
+  assert.match(app, /quick-linear-guide-dialog/);
+  assert.match(app, /quick-linear-own-expand/);
 });

@@ -144,3 +144,40 @@ test('reorderClips changes only clip order so export ordering follows the cut tr
   assert.deepEqual(moved.segments.map(item=>item.id),['a','d','b','c']);
   assert.equal(M.reorderClips(rows,'missing',0).ok,false);
 });
+
+test('enhance settings normalize the three frame modes, ending and BGM defaults',()=>{
+  assert.deepEqual(M.ENHANCE_FRAME_MODES.platform60,{
+    id:'platform60',name:'平台顶配',
+    description:'补到 60 帧，吃满抖音 / B 站高清高帧规格，清晰又丝滑',
+    targetFps:60
+  });
+  const normalized=M.normalizeEnhance({
+    frameMode:'high120',
+    ending:{enabled:true,style:'black-glow',sfxId:'time-stop',anchorSec:12.3456},
+    bgm:{path:'D:\\music\\run.wav',startSec:2,bgmVolume:.4,gameVolume:.9}
+  });
+  assert.equal(normalized.frameMode,'high120');
+  assert.equal(normalized.ending.style,'black-glow');
+  assert.equal(normalized.ending.sfxId,'time-stop');
+  assert.equal(normalized.ending.anchorSec,12.346);
+  assert.equal(normalized.bgm.path,'D:\\music\\run.wav');
+  assert.equal(normalized.bgm.gunDucking,true);
+  assert.equal(normalized.bgm.bassBoost,false);
+  assert.equal(M.isDefaultEnhance(undefined),true);
+  assert.equal(M.isDefaultEnhance({frameMode:'original'}),true);
+  assert.equal(M.isDefaultEnhance({frameMode:'platform60'}),false);
+});
+
+test('enhance settings use safe defaults and reject unknown styles and sound IDs',()=>{
+  const normalized=M.normalizeEnhance({
+    frameMode:'unknown',
+    ending:{enabled:true,style:'unknown',sfxId:'unknown'},
+    bgm:{}
+  });
+  assert.equal(normalized.frameMode,'original');
+  assert.equal(normalized.ending.style,'clean-dark');
+  assert.equal(normalized.ending.sfxId,'bass-drop');
+  assert.equal(normalized.bgm.bgmVolume,.35);
+  assert.equal(normalized.bgm.gameVolume,.85);
+  assert.equal(normalized.ending.anchorSec,null);
+});

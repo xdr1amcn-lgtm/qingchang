@@ -56,6 +56,22 @@ test('the ready dialog shows why installer launch failed and keeps the retry act
   assert.match(foot(status), /data-act="update-install"\s*>重启并更新/);
 });
 
+test('the update dialog shows retained bytes and a continue action after a download error', () => {
+  const source = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const render = source.slice(source.indexOf('function updateProgressMarkup('), source.indexOf('function isUpdateInstalling('));
+  const { body, foot } = vm.runInNewContext(render + '\n({body:updateModalBody,foot:updateModalFoot})', {
+    updateReleaseMarkup: () => '', window: { QingchangUpdateUi: U },
+    esc: value => String(value).replaceAll('<', '&lt;')
+  });
+  const failed = { phase: 'error', downloadedBytes: 1024, totalBytes: 2048, percent: 50 };
+  assert.match(body(failed), /data-update-modal-percent>50%/);
+  assert.match(body(failed), /已保留已下载进度/);
+  assert.match(foot(failed), /data-act="update-download">继续下载<\/button>/);
+  const empty = { ...failed, downloadedBytes: 0, percent: 0 };
+  assert.doesNotMatch(body(empty), /data-update-modal-progress-fill/);
+  assert.match(foot(empty), /data-act="update-download">重试下载<\/button>/);
+});
+
 test('home pages and automatic update prompts follow the safety gates', () => {
   assert.equal(U.isHomePage('welcome'), true);
   assert.equal(U.isHomePage('streamer-home'), true);

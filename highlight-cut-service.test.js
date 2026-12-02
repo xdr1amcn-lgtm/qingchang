@@ -1,4 +1,3 @@
-const { nativeResource } = require('./test-support/native-resources');
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
@@ -19,7 +18,7 @@ function segment(extra={}){
  });
 }
 
-const FFMPEG_PATH=nativeResource('recording','ffmpeg','ffmpeg.exe');
+const FFMPEG_PATH=path.join(__dirname,'vendor','recording','ffmpeg','ffmpeg.exe');
 
 function runFfmpeg(args,{maxBuffer=32*1024*1024,timeout=120000}={}){
  const result=spawnSync(FFMPEG_PATH,args,{encoding:'buffer',maxBuffer,timeout,windowsHide:true});
@@ -236,6 +235,156 @@ test('large PCM merges, event frame bounds and waveform drawing avoid argument-s
  assert.equal(rounded.length,1);
 });
 
+function createServiceFixture({ directory, source, segment: inputSegment, enhanceEngine, rifeEngineService, files: extraFiles=[] }){
+ const file={
+  id:'source-1',path:source,url:`file:///${source.replace(/\\/g,'/')}`,fileName:path.basename(source),
+  durationSec:8,width:640,height:360,fps:30,hasAudio:true,videoDurationSec:8,audioDurationSec:8,bytes:fs.statSync(source).size
+ };
+ const row=M.normalizeSegment({
+  id:'clip-1',sourcePath:source,sourceFileName:path.basename(source),sourceDurationSec:8,
+  width:640,height:360,fps:30,inSec:1,outSec:3,kind:'kill',selected:true,hasAudio:true,...inputSegment
+ });
+ return S.createHighlightCutService({
+  app:null,
+  dialog:{showOpenDialog:async()=>({canceled:true,filePaths:[]})},
+  shell:{openPath:async()=>''},
+  getMainWindow:()=>null,
+  userDataDir:path.join(directory,'user-data'),
+  ffmpegPath:FFMPEG_PATH,
+  ocrDirectory:path.join(__dirname,'vendor','ocr'),
+  tempRoot:path.join(directory,'work'),
+  logger:{info(){},warn(){},error(){}},
+  spawnProcess:require('node:child_process').spawn,
+  enhanceEngine,
+  rifeEngineService,
+  sfxDirectory:path.join(__dirname,'media','sfx'),
+  initialState:{files:[file,...extraFiles],segments:[row],outputDirectory:path.join(directory,'out')}
+ });
+}
+
+test('default enhance settings keep the original export path and never start the RIFE engine',{timeout:120000},async()=>{
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'qingchang-highlight-default-export-'));
+ const source=createAvSyncFixture(directory);
+ let enhancedCalls=0;
+ try{
+  fs.mkdirSync(path.join(directory,'out'),{recursive:true});
+  const service=createServiceFixture({
+   directory,source,enhanceEngine:{exportMerged:async()=>{enhancedCalls+=1;},listBuiltinSfx:()=>[]}
+  });
+  const result=await service.exportHighlights({
+   mode:'merged',rate:1,
+   enhance:{frameMode:'original',ending:{enabled:false},bgm:{path:''}},
+   segments:[M.normalizeSegment({
+    id:'clip-1',sourcePath:source,sourceFileName:path.basename(source),sourceDurationSec:8,
+    width:640,height:360,fps:30,inSec:1,outSec:3,kind:'kill',selected:true,hasAudio:true
+   })]
+  });
+  assert.equal(enhancedCalls,0);
+  assert.equal(result.lastExport.encoder===S.ENCODER_PRIMARY||result.lastExport.encoder===S.ENCODER_FALLBACK,true);
+  assert.equal(fs.existsSync(result.lastExport.outputs[0]),true);
+ }finally{
+  fs.rmSync(directory,{recursive:true,force:true});
+ }
+});
+
+test('non-default enhance settings pass the normalized full configuration to the enhancement export',async()=>{
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'qingchang-highlight-enhanced-branch-'));
+ const source=path.join(directory,'source.mp4');
+ fs.writeFileSync(source,Buffer.alloc(2048,1));
+ fs.mkdirSync(path.join(directory,'out'),{recursive:true});
+ const calls=[];
+ try{
+  const engine={
+   exportMerged:async options=>{
+    calls.push(options);
+    fs.writeFileSync(options.output,Buffer.alloc(4096,2));
+    return {
+     encoder:'h264_mf',
+     media:{hasVideo:true,bytes:4096,width:640,height:360,fps:60,durationMs:5020,videoDurationMs:5020,audioDurationMs:5020},
+     totalDurationSec:5.02,targetFps:60,slowStartSec:2,slowFrameCount:181,frameCount:301,rifeVersion:'20250112'
+    };
+   },
+   listBuiltinSfx:()=>[{id:'bass-drop'}]
+  };
+  const service=createServiceFixture({directory,source,enhanceEngine:engine});
+  const segment=M.normalizeSegment({
+   id:'clip-1',sourcePath:source,sourceFileName:'source.mp4',sourceDurationSec:8,
+   width:640,height:360,fps:30,inSec:1,outSec:3,kind:'kill',selected:true,hasAudio:true
+  });
+  const result=await service.exportHighlights({
+   mode:'merged',rate:1,segments:[segment],
+   enhance:{
+    frameMode:'platform60',
+    ending:{enabled:true,anchorSec:2.65,style:'clean-dark',sfxId:'bass-drop'},
+    bgm:{path:'D:\\music\\run.wav',startSec:3,bgmVolume:.4,gameVolume:.9,gunDucking:true,bassBoost:true}
+   }
+  });
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].enhance.frameMode,'platform60');
+  assert.equal(calls[0].enhance.ending.anchorSec,2.65);
+  assert.equal(calls[0].enhance.bgm.bgmVolume,.4);
+  assert.equal(calls[0].enhance.bgm.gameVolume,.9);
+  assert.equal(result.lastExport.enhancement.rifeVersion,'20250112');
+  assert.equal(result.lastExport.targetFps,60);
+  assert.equal(result.lastExport.hardwareFallback,false);
+  assert.equal(service.listBuiltinSfx()[0].id,'bass-drop');
+ }finally{
+  fs.rmSync(directory,{recursive:true,force:true});
+ }
+});
+
+test('enhanced slice export remains isolated per selected clip and cancels an in-flight RIFE install on shutdown',async()=>{
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'qingchang-highlight-enhanced-slices-'));
+ const sourceA=path.join(directory,'a.mp4');
+ const sourceB=path.join(directory,'b.mp4');
+ fs.writeFileSync(sourceA,Buffer.alloc(2048,1));
+ fs.writeFileSync(sourceB,Buffer.alloc(2048,1));
+ fs.mkdirSync(path.join(directory,'out'),{recursive:true});
+ const calls=[];
+ let canceled=0;
+ try{
+  const engine={
+   exportMerged:async options=>{
+    calls.push(options);
+    fs.writeFileSync(options.output,Buffer.alloc(4096,2));
+    return {
+     encoder:'libopenh264',
+     media:{hasVideo:true,bytes:4096,width:640,height:360,fps:60,durationMs:2000,videoDurationMs:2000,audioDurationMs:2000},
+     totalDurationSec:2,targetFps:60,slowStartSec:1.5,slowFrameCount:0,frameCount:120,rifeVersion:'20250112'
+    };
+   },
+   listBuiltinSfx:()=>[]
+  };
+  const service=createServiceFixture({
+   directory,source:sourceA,enhanceEngine:engine,
+   rifeEngineService:{cancelInstall:async()=>{canceled+=1;},verifyInstalled:async()=>({installed:true}),resolvePaths:()=>({})},
+   files:[{
+    id:'source-2',path:sourceB,url:`file:///${sourceB.replace(/\\/g,'/')}`,fileName:'b.mp4',
+    durationSec:8,width:640,height:360,fps:30,hasAudio:true,videoDurationSec:8,audioDurationSec:8,bytes:fs.statSync(sourceB).size
+   }]
+  });
+  const base={
+   sourceDurationSec:8,width:640,height:360,fps:30,inSec:1,outSec:3,kind:'kill',selected:true,hasAudio:true
+  };
+  const results=await service.exportHighlights({
+   mode:'slices',segments:[
+    M.normalizeSegment({...base,id:'a',sourcePath:sourceA,sourceFileName:'a.mp4'}),
+    M.normalizeSegment({...base,id:'b',sourcePath:sourceB,sourceFileName:'b.mp4'})
+   ],
+   enhance:{frameMode:'platform60',ending:{enabled:true,style:'clean-dark',sfxId:'bass-drop'}}
+  });
+  assert.equal(calls.length,2);
+  assert.equal(calls[0].enhance.ending.enabled,false);
+  assert.equal(calls[1].enhance.ending.enabled,true);
+  assert.equal(results.lastExport.segmentCount,2);
+  assert.equal(results.lastExport.hardwareFallback,true);
+  await service.shutdown();
+  assert.equal(canceled,1);
+ }finally{
+  fs.rmSync(directory,{recursive:true,force:true});
+ }
+});
+
 test('scan extracts each source banner mosaic exactly once before OCR',async()=>{
  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'qingchang-highlight-scan-'));
  const first=path.join(directory,'first.mp4');
@@ -373,9 +522,18 @@ test('IPC handlers are present and each verifies the trusted sender',()=>{
   'qingchang:highlight-cut-sync',
   'qingchang:highlight-cut-choose-output',
   'qingchang:highlight-cut-export',
-  'qingchang:highlight-cut-open-output'
+  'qingchang:highlight-cut-open-output',
+  'qingchang:highlight-rife-status',
+  'qingchang:highlight-rife-install',
+  'qingchang:highlight-rife-cancel',
+  'qingchang:highlight-sfx-list',
+  'qingchang:highlight-choose-audio'
  ]){
   const escaped=channel.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
   assert.match(main,new RegExp(`ipcMain\\.handle\\('${escaped}'[\\s\\S]{0,220}?senderOk\\(event\\)`),channel);
+ }
+ const preload=fs.readFileSync(path.join(__dirname,'preload.js'),'utf8');
+ for(const method of ['highlightRifeStatus','installHighlightRife','cancelHighlightRife','listHighlightSfx','chooseHighlightAudio','onHighlightRifeUpdate']){
+  assert.match(preload,new RegExp(method),method);
  }
 });

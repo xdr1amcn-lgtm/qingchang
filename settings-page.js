@@ -282,6 +282,7 @@
     const mode = tray ? draft.closeBehavior : 'ask';
     const room = douyinLive ? douyinLive.normalizeRoom(draft.roomUrl) : { ok: false, roomId: '' };
     const captureStatus = douyinLive ? douyinLive.statusLabel(ctx.douyinCaptureStatus, { captureEnabled: draft.captureEnabled, roomId: room.roomId }) : '';
+    const displayCompat = ctx.displayCompatStatus?.disableHardwareAcceleration === true;
     return `<section class="settings-section" aria-labelledby="settings-general-title">
       <div class="settings-section-head"><h2 id="settings-general-title">窗口与提示</h2><p>关闭方式和快捷键反馈，保存后立即生效。</p></div>
       <div class="settings-row">
@@ -296,6 +297,11 @@
         <div class="settings-row-copy"><b>快捷键提示音</b><span>截图和标记后响一声，不会把游戏切到后台。</span></div>
         <div class="settings-row-control"><label class="settings-switch"><input id="quick-shortcut-sound" type="checkbox" ${draft.shortcutSound !== false ? 'checked' : ''}><span class="settings-switch-track" aria-hidden="true"></span><span class="settings-switch-text">${draft.shortcutSound !== false ? '开启' : '关闭'}</span></label></div>
       </div>
+      <div class="settings-row">
+        <div class="settings-row-copy"><b>兼容显示模式（修复显卡滤镜导致的画面爆色或偏色）</b><span>仅在开启显卡游戏滤镜后轻场界面发蓝、发绿或爆色时开启，重启轻场生效；不影响录屏和导出速度。</span></div>
+        <div class="settings-row-control"><label class="settings-switch"><input id="display-compat" type="checkbox" data-display-compat ${displayCompat ? 'checked' : ''}><span class="settings-switch-track" aria-hidden="true"></span><span class="settings-switch-text">${displayCompat ? '开启' : '关闭'}</span></label></div>
+      </div>
+      ${ctx.displayCompatStatus?.restartRequired ? '<p class="settings-inline-note" data-display-compat-restart>设置已保存，重新打开轻场后生效。</p>' : ''}
       <details class="settings-details"><summary>后台运行会发生什么</summary><p>选“每次询问”时，点右上角 × 会先问你要后台运行还是退出。选“后台运行”后，× 会直接隐藏窗口；快捷键、计时和录制仍会工作，但已经关闭的功能不会自己打开。</p><p>快捷键提示音只在这台电脑播放。请进游戏按一下试试；没反应就换个键。</p></details>
     </section>
     <section class="settings-section settings-section-last" aria-labelledby="settings-stream-review-title">
@@ -397,7 +403,7 @@
         <div class="settings-row-control settings-price-control">
           <input id="quick-default-suit-price" type="number" min="0" step="any" value="${esc(draft.suitPrice)}" placeholder="留空表示未设置" aria-label="六套单价">
           <select id="quick-default-suit-unit" aria-label="六套单价单位">
-            <option value="" ${draft.suitUnit === '' ? 'selected' : ''}>请选择单位</option>
+            <option value="" ${draft.suitUnit === '' ? 'selected' : ''}>选单位</option>
             <option value="cny" ${draft.suitUnit === 'cny' ? 'selected' : ''}>元</option>
             <option value="game" ${draft.suitUnit === 'game' ? 'selected' : ''}>哈夫币</option>
           </select>
@@ -408,7 +414,7 @@
         <div class="settings-row-control settings-price-control">
           <input id="quick-default-helmet-price" type="number" min="0" step="any" value="${esc(draft.helmetPrice)}" placeholder="留空表示未设置" aria-label="六头单价">
           <select id="quick-default-helmet-unit" aria-label="六头单价单位">
-            <option value="" ${draft.helmetUnit === '' ? 'selected' : ''}>请选择单位</option>
+            <option value="" ${draft.helmetUnit === '' ? 'selected' : ''}>选单位</option>
             <option value="cny" ${draft.helmetUnit === 'cny' ? 'selected' : ''}>元</option>
             <option value="game" ${draft.helmetUnit === 'game' ? 'selected' : ''}>哈夫币</option>
           </select>
@@ -419,7 +425,7 @@
         <div class="settings-row-control settings-price-control">
           <input id="quick-default-armor-price" type="number" min="0" step="any" value="${esc(draft.armorPrice)}" placeholder="留空表示未设置" aria-label="六甲单价">
           <select id="quick-default-armor-unit" aria-label="六甲单价单位">
-            <option value="" ${draft.armorUnit === '' ? 'selected' : ''}>请选择单位</option>
+            <option value="" ${draft.armorUnit === '' ? 'selected' : ''}>选单位</option>
             <option value="cny" ${draft.armorUnit === 'cny' ? 'selected' : ''}>元</option>
             <option value="game" ${draft.armorUnit === 'game' ? 'selected' : ''}>哈夫币</option>
           </select>
@@ -430,7 +436,7 @@
         <div class="settings-row-control settings-price-control">
           <input id="quick-default-ammo-price" type="number" min="0" step="any" value="${esc(draft.ammoPrice)}" placeholder="留空表示未设置" aria-label="AW子弹单价">
           <select id="quick-default-ammo-unit" aria-label="AW子弹单价单位">
-            <option value="" ${draft.ammoUnit === '' ? 'selected' : ''}>请选择单位</option>
+            <option value="" ${draft.ammoUnit === '' ? 'selected' : ''}>选单位</option>
             <option value="cny" ${draft.ammoUnit === 'cny' ? 'selected' : ''}>元</option>
             <option value="game" ${draft.ammoUnit === 'game' ? 'selected' : ''}>哈夫币</option>
           </select>
@@ -512,7 +518,12 @@
     const blockerMarkup = auto.overLimit && blockers.length
       ? `<div class="settings-storage-limit-note"><b>还有文件占着空间</b>${blockers.map(item => `<span>${esc(item.label)} · ${fileSize(item.bytes)}</span>`).join('')}</div>`
       : '';
-    return `<section class="settings-section settings-storage-home" aria-labelledby="settings-file-storage-title">
+    const recovery = ctx.ledgerLoadError ? `<section class="settings-section" data-ledger-recovery aria-labelledby="settings-ledger-recovery-title">
+      <div class="settings-section-head"><h2 id="settings-ledger-recovery-title">旧账本暂时打不开</h2><p>${esc(ctx.ledgerLoadError)}</p></div>
+      <div class="settings-row"><div class="settings-row-copy"><b>有加密备份</b><span>优先恢复你导出的 .qcbak 备份。</span></div><button type="button" class="btn sm" data-act="restore">恢复加密备份</button></div>
+      <div class="settings-row"><div class="settings-row-copy"><b>没有备份</b><span>把旧账本封存留底，再开始使用新的空白账本。</span></div><button type="button" class="btn sm" data-act="archive-unreadable-ledger">封存旧账本并重新开始</button></div>
+    </section>` : '';
+    return `${recovery}<section class="settings-section settings-storage-home" aria-labelledby="settings-file-storage-title">
       <div class="settings-section-head"><h2 id="settings-file-storage-title">文件存储</h2><p>录像、试音和记账截图分别放在三个文件夹里。账本仍保存在原来的数据目录。</p></div>
       <div class="settings-storage-path${rootState === 'unavailable' ? ' is-unavailable' : ''}">
         <div><span>保存位置${rootState === 'missing' ? ' · 第一次保存时创建' : rootState === 'unavailable' ? ' · 当前打不开' : ''}</span><div class="settings-path-input" id="settings-storage-path" role="textbox" aria-readonly="true" tabindex="0" aria-label="轻场文件保存位置" title="${esc(root)}">${esc(root)}</div></div>
@@ -592,6 +603,8 @@
     const checking = phase === 'checking';
     const downloading = phase === 'downloading';
     const available = phase === 'available';
+    const retryable = phase === 'error' && Boolean(status.availableVersion);
+    const hasRetainedProgress = retryable && Number(status.downloadedBytes) > 0;
     const ready = phase === 'ready';
     const installing = phase === 'installing';
     const pillTone = ['available','ready'].includes(phase) ? 'is-ok' : ['error','cancelled'].includes(phase) ? 'is-warn' : '';
@@ -601,15 +614,15 @@
       ? `<button class="btn" type="button" data-act="update-cancel">取消下载</button>`
       : ready
         ? `<button class="btn primary" type="button" data-act="update-install" ${installBlockReason ? 'disabled' : ''}>重启并更新</button>`
-        : available
-          ? `<button class="btn primary" type="button" data-act="update-download">立即下载更新</button><button class="btn" type="button" data-act="update-check" ${checking ? 'disabled' : ''}>重新检查</button>`
+        : available || retryable
+          ? `<button class="btn primary" type="button" data-act="update-download">${available ? '立即下载更新' : hasRetainedProgress ? '继续下载更新' : '重新下载更新'}</button><button class="btn" type="button" data-act="update-check">重新检查</button>`
           : channel === 'beta'
             ? ''
             : `<button class="btn" type="button" data-act="update-check" ${checking ? 'disabled' : ''}>${checking ? '正在检查…' : '检查更新'}</button>`;
-    const detail = available || downloading || ready
+    const detail = available || downloading || ready || retryable
       ? `<div class="settings-update-release"><div><strong>v${esc(status.availableVersion || '')}</strong>${status.mandatory ? '<span class="settings-pill is-warn">重要更新</span>' : ''}<span>发布于 ${esc(status.releasedAt || '未知日期')}</span></div>${notes.length ? `<ul>${notes.map(note => `<li>${esc(note)}</li>`).join('')}</ul>` : ''}</div>`
       : '';
-    const progressMarkup = downloading || ready
+    const progressMarkup = downloading || ready || hasRetainedProgress
       ? `<div class="settings-update-progress ${ready ? 'is-ready' : ''}" aria-label="更新下载进度">
           <div class="settings-update-progress-track"><i data-updater-progress-fill style="transform:scaleX(${percent / 100})"></i></div>
           <div class="settings-update-progress-meta"><b data-updater-percent>${percent.toFixed(0)}%</b><span data-updater-bytes>${esc(progress)} / ${esc(total)}</span><span data-updater-rate>${esc(rate)}</span></div>
@@ -670,7 +683,7 @@
     const acceptedVersion = agreement.acceptedVersion || agreement.currentVersion || '2026-11-16';
     const anonymousTelemetry = state.settings?.privacy?.anonymousTelemetry !== false;
     return `<section class="settings-section" aria-labelledby="settings-telemetry-title">
-      <div class="settings-section-head"><h2 id="settings-telemetry-title">隐私控制</h2><p>匿名使用统计在配置接收地址后可用，随时可以关闭。</p></div>
+      <div class="settings-section-head"><h2 id="settings-telemetry-title">隐私控制</h2><p>你可以随时关闭匿名使用统计；关闭后不会发起统计请求。</p></div>
       <div class="settings-row">
         <div class="settings-row-copy"><b>匿名使用统计</b><span>仅发送本机随机匿名 ID、版本号与功能使用计数，用于改进轻场；绝不上传账本、金额、账号密码、截图或电脑路径，随时可关闭。</span></div>
         <div class="settings-row-control"><label class="settings-switch"><input id="anonymous-telemetry" type="checkbox" ${anonymousTelemetry ? 'checked' : ''}><span class="settings-switch-track" aria-hidden="true"></span><span class="settings-switch-text">${anonymousTelemetry ? '开启' : '关闭'}</span></label></div>
@@ -746,6 +759,10 @@
       paintStatus(group);
       if (event.target.id === 'quick-default-ratio') updateRatioPreview(event.target.value);
       if (event.target.id === 'quick-shortcut-sound') {
+        const label = event.target.closest('.settings-switch')?.querySelector('.settings-switch-text');
+        if (label) label.textContent = event.target.checked ? '开启' : '关闭';
+      }
+      if (event.target.id === 'display-compat') {
         const label = event.target.closest('.settings-switch')?.querySelector('.settings-switch-text');
         if (label) label.textContent = event.target.checked ? '开启' : '关闭';
       }

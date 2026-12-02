@@ -141,12 +141,15 @@ test('workbench shows the active tracking entry and keeps period rollups in the 
     accountingExpenses: [],
     settings: { goal: 1000, shortcuts: {}, quick: {} }
   };
-  const html = page.home(state, { todayKey: '2026-11-28' });
+  const html = page.home(state, {
+    now: new Date('2026-11-28T12:00:00'),
+    todayKey: '2026-11-28'
+  });
   assert.match(html, /data-quick-tracking-entry/);
   assert.match(html, /接单跟踪/);
   assert.match(html, /继续记账/);
   assert.match(html, /去结算/);
-  assert.match(html, /今日净收入[\s\S]*已确认收入[\s\S]*号钱[\s\S]*其他支出/);
+  assert.match(html, /当前接单日净赚[\s\S]*本人到手[\s\S]*号费[\s\S]*其他支出/);
   assert.doesNotMatch(html, /本周[\s\S]*收入[\s\S]*号钱[\s\S]*净收入/);
   assert.doesNotMatch(html, /本月[\s\S]*收入[\s\S]*号钱[\s\S]*净收入/);
 });

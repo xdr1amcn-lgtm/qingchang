@@ -82,6 +82,8 @@ extraResources:
     to: licenses/fonts
     filter:
       - "SmileySans-LICENSE.txt"
+  - from: media/sfx
+    to: sfx
   - from: vendor/presentmon
     to: presentmon
   - from: vendor/hardware-monitor

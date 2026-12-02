@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const S = require('./settings-page.js');
 
 const shortcuts = {
@@ -36,6 +37,42 @@ test('settings keeps the same five tabs for both roles', () => {
   assert.equal(S.effectiveTab('accounting', '主播'), 'accounting');
   assert.equal(S.effectiveTab('accounting', '打手'), 'accounting');
   assert.equal(S.effectiveTab('data', '主播'), 'data');
+});
+
+test('default billing units use complete labels and a stable select width', () => {
+  S.setTab('accounting', '打手');
+  const html = S.render(fixture('打手'), context);
+  assert.equal((html.match(/<option value=""[^>]*>选单位<\/option>/g) || []).length, 4);
+  assert.doesNotMatch(html, /请选择单/);
+  const css = fs.readFileSync(require.resolve('./settings-page.css'), 'utf8');
+  assert.match(css, /\.settings-price-control select\{min-width:108px;padding-right:28px\}/);
+  S.setTab('general', '打手');
+});
+
+test('data settings show recovery only while the ledger is unreadable', () => {
+  S.setTab('data', '打手');
+  assert.doesNotMatch(S.render(fixture(), context), /data-ledger-recovery/);
+  const html = S.render(fixture(), { ...context, ledgerLoadError: '已暂停自动写入以保护旧数据。' });
+  assert.match(html, /data-ledger-recovery[\s\S]+恢复加密备份[\s\S]+class="btn sm" data-act="archive-unreadable-ledger">封存旧账本并重新开始/);
+  S.setTab('general', '打手');
+  assert.doesNotMatch(S.render(fixture(), { ...context, ledgerLoadError: '打不开账本' }), /data-ledger-recovery/);
+});
+
+test('general settings exposes the opt-in display compatibility switch with a restart notice', () => {
+  S.setTab('general', '打手');
+  const off = S.render(fixture(), context);
+  assert.match(off, /兼容显示模式（修复显卡滤镜导致的画面爆色或偏色）/);
+  assert.match(off, /仅在开启显卡游戏滤镜后轻场界面发蓝、发绿或爆色时开启/);
+  assert.match(off, /data-display-compat/);
+  assert.doesNotMatch(off, /data-display-compat checked/);
+  assert.doesNotMatch(off, /data-display-compat-restart/);
+
+  const on = S.render(fixture(), {
+    ...context,
+    displayCompatStatus: { disableHardwareAcceleration: true, restartRequired: true }
+  });
+  assert.match(on, /data-display-compat checked/);
+  assert.match(on, /设置已保存，重新打开轻场后生效/);
 });
 
 test('privacy settings includes update discovery, progress and safe restart states', () => {
@@ -105,6 +142,23 @@ test('privacy settings exposes diagnostic export actions and a busy state', () =
   const busy = S.render(fixture('打手'), { ...context, diagnosticExportBusy: true });
   assert.match(busy, /data-act="export-diagnostic-logs" disabled>正在导出…/);
   assert.match(busy, /data-act="open-logs-folder" disabled/);
+});
+
+test('privacy settings retains download progress and distinguishes continue from restart', () => {
+  S.setTab('privacy', '打手');
+  const status = { phase: 'error', availableVersion: '0.17.2', totalBytes: 2048 };
+  const renderError = extra => S.render(fixture(), { ...context, updaterStatus: { ...status, ...extra } });
+  const retained = renderError({
+    downloadedBytes: 1024, percent: 50, message: '已保留已下载进度，点继续下载会接着下。'
+  });
+  assert.match(retained, /data-act="update-download">继续下载更新<\/button>/);
+  assert.match(retained, /data-act="update-check">重新检查/);
+  assert.match(retained, /data-updater-progress-fill style="transform:scaleX\(0\.5\)"/);
+  assert.match(retained, /data-updater-percent>50%/);
+  assert.match(retained, /已保留已下载进度/);
+  const empty = renderError({ downloadedBytes: 0 });
+  assert.match(empty, /data-act="update-download">重新下载更新<\/button>/);
+  assert.doesNotMatch(empty, /data-updater-progress-fill/);
 });
 
 test('privacy settings exposes telemetry consent and stable/beta update channels', () => {

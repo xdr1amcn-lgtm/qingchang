@@ -234,6 +234,104 @@ test('export completion wording never exposes internal encoder code names',()=>{
  assert.match(source,/成片已导出/);
 });
 
+test('right bin exposes the clip and enhance views, all three quality modes and on-demand download',()=>{
+ const row=segment();
+ const base={
+  phase:'ready',
+  files:[{path:row.sourcePath,url:'file:///D:/a.mp4',fileName:'a.mp4',durationSec:30,waveform:[0,.8,.2]}],
+  segments:[row],currentSegmentId:row.id,timelineView:'source',playheadSec:4,
+  rightTab:'enhance',
+  rifeStatus:{installed:false,recommendedMode:'platform60',progress:0},
+  enhance:{frameMode:'platform60',ending:{enabled:false,anchorSec:null,style:'clean-dark',sfxId:'bass-drop'},bgm:{path:''}}
+ };
+ const html=P.render({},base);
+ assert.match(html,/role="tab"[^>]*data-act="highlight-right-tab" data-tab="clips">片段/);
+ assert.match(html,/data-act="highlight-right-tab" data-tab="enhance">成片优化/);
+ for(const text of ['原片快出','平台顶配','高帧直出'])assert.match(html,new RegExp(text));
+ assert.match(html,/补到 60 帧，吃满抖音 \/ B 站高清高帧规格，清晰又丝滑/);
+ assert.match(html,/data-mode="platform60"[\s\S]{0,220}<i class="highlight-quality-recommended">推荐<\/i>/);
+ assert.match(html,/class="highlight-quality-options" role="radiogroup"/);
+ assert.equal((html.match(/class="highlight-quality-option(?:\s|")/g)||[]).length,3);
+ assert.equal((html.match(/class="highlight-quality-description"/g)||[]).length,1);
+ const original=P.render({},{...base,enhance:{...base.enhance,frameMode:'original'}});
+ assert.match(original,/素材原来啥样就啥样，几秒导出/);
+ const high120=P.render({},{...base,enhance:{...base.enhance,frameMode:'high120'}});
+ assert.match(high120,/补到 120 帧直接输出，本地高刷屏看或进剪映二剪最爽/);
+ assert.match(html,/首次使用流畅补帧/);
+ assert.match(html,/一键下载/);
+ assert.match(html,/data-highlight-ending-body hidden/);
+ assert.match(html,/重低音冲击/);
+ assert.match(html,/时间停止/);
+ assert.match(html,/心跳低鸣/);
+ assert.match(html,/无音效/);
+ assert.match(html,/＋ 导入本地音效/);
+ assert.match(html,/＋ 添加背景音乐（MP3 \/ WAV）/);
+ const installed=P.render({},{
+  ...base,
+  rifeStatus:{installed:true,recommendedMode:'platform60',progress:100},
+  enhance:{...base.enhance,ending:{enabled:true,anchorSec:7.65,style:'black-glow',sfxId:'custom',customSfxPath:'D:\\sfx\\hit.wav',customSfxName:'hit.wav',customSfxPreviewUrl:'file:///D:/sfx/hit.wav'}},
+  sfxList:[{id:'bass-drop',name:'重低音冲击',previewUrl:'file:///sfx/bass.wav'}]
+ });
+ assert.doesNotMatch(installed,/首次使用流畅补帧/);
+ assert.match(installed,/data-highlight-ending-body >/);
+ assert.match(installed,/class="is-active" data-act="highlight-ending-style" data-style="black-glow"/);
+ assert.match(installed,/hit\.wav/);
+});
+
+test('selected background music expands controls while the slow anchor marker only appears for the last selected clip',()=>{
+ const first=segment();
+ const second=segment({id:'clip-2',eventId:'event-2',inSec:18,outSec:23,kind:'squad_wipe',label:'灭队',eventSec:19});
+ const base={
+  phase:'ready',
+  files:[{path:first.sourcePath,url:'file:///D:/a.mp4',fileName:'a.mp4',durationSec:30,waveform:[0,.8,.2]}],
+  segments:[first,second],currentSegmentId:second.id,timelineView:'source',playheadSec:21.7,rightTab:'enhance',
+  rifeStatus:{installed:true,recommendedMode:'platform60'},
+  enhance:{
+   frameMode:'platform60',
+   ending:{enabled:true,anchorSec:21.7,style:'clean-dark',sfxId:'bass-drop'},
+   bgm:{path:'D:\\music\\bgm.mp3',fileName:'bgm.mp3',durationSec:120,previewUrl:'file:///D:/music/bgm.mp3',startSec:22.5,bgmVolume:.35,gameVolume:.85,gunDucking:true,bassBoost:false}
+  }
+ };
+ const html=P.render({},base);
+ assert.match(html,/bgm\.mp3/);
+ assert.match(html,/开始位置（挑副歌段）/);
+ assert.match(html,/data-highlight-bgm-start/);
+ assert.match(html,/data-highlight-game-volume/);
+ assert.match(html,/data-highlight-bgm-volume/);
+ assert.match(html,/枪声穿透/);
+ assert.match(html,/大口径低音增强/);
+ assert.match(html,/data-act="highlight-bgm-clear"/);
+ assert.equal((html.match(/data-highlight-slow-anchor(?=\s)/g)||[]).length,1);
+ assert.match(html,/data-highlight-slow-anchor data-id="clip-2"/);
+ const css=fs.readFileSync(path.join(__dirname,'highlight-cut-page.css'),'utf8');
+ assert.match(css,/\.highlight-quality-options\{display:grid;grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/);
+ assert.match(css,/\.highlight-slow-anchor\{[^}]*top:-18px/);
+ const off=P.render({},{
+  ...base,
+  enhance:{...base.enhance,ending:{...base.enhance.ending,enabled:false}}
+ });
+ assert.doesNotMatch(off,/data-highlight-slow-anchor(?=\s)/);
+ const output=P.render({},{
+  ...base,timelineView:'output'
+ });
+ assert.doesNotMatch(output,/data-highlight-slow-anchor(?=\s)/);
+});
+
+test('enhance UI copy is jargon-free and removes translucent backdrop effects',()=>{
+ const row=segment();
+ const html=P.render({},{
+  phase:'ready',
+  files:[{path:row.sourcePath,url:'file:///D:/a.mp4',durationSec:30}],
+  segments:[row],currentSegmentId:row.id,rightTab:'enhance',timelineView:'source',
+  rifeStatus:{installed:false,recommendedMode:'high120'},sfxList:[],
+  enhance:{frameMode:'high120',ending:{enabled:true,anchorSec:7.6,style:'black-glow',sfxId:'bass-drop'},bgm:{path:'D:\\music.mp3',fileName:'music.mp3',durationSec:90}}
+ });
+ const visible=html.replace(/<[^>]*>/g,' ').replace(/\s+/g,' ');
+ assert.doesNotMatch(visible,/RIFE|Vulkan|nv12|SHA-256|h264_mf|rgbashift|atempo|sidechain|srgb|GPU 硬件加速/i);
+ const css=fs.readFileSync(path.join(__dirname,'highlight-cut-page.css'),'utf8');
+ assert.doesNotMatch(css,/backdrop-filter/);
+});
+
 test('NLE action wiring keeps trim, split and reorder local and only queues after edit commit',()=>{
  const app=fs.readFileSync(path.join(__dirname,'app.js'),'utf8');
  assert.match(app,/onTrim:\(id,field,time\)=>applyHighlightTimelineTrim/);
@@ -241,6 +339,21 @@ test('NLE action wiring keeps trim, split and reorder local and only queues afte
  assert.match(app,/onReorder:reorderHighlightClip/);
  assert.match(app,/QingchangHighlightCutModel\.splitClipAt/);
  assert.match(app,/QingchangHighlightCutModel\.reorderClips/);
+  assert.match(app,/onSlowAnchor:\(time,\{id=''\}=\{\}\)=>/);
+  assert.match(app,/if\(act==='highlight-right-tab'\)/);
+  assert.match(app,/if\(act==='highlight-frame-mode'\)/);
+  assert.match(app,/if\(act==='highlight-rife-install'\)/);
+  assert.match(app,/if\(act==='highlight-choose-sfx'\)/);
+  assert.match(app,/if\(act==='highlight-choose-bgm'\)/);
+  assert.match(app,/data-highlight-ending-enabled/);
+  assert.match(app,/data-highlight-bgm-start/);
+  assert.match(app,/api\.onHighlightRifeUpdate\?\.\(applyHighlightRifeProgress\)/);
+  const exportStart=app.indexOf("if(act==='highlight-export')");
+  const exportEnd=app.indexOf("if(act==='highlight-open-output')",exportStart);
+  const exportBlock=app.slice(exportStart,exportEnd);
+  assert.match(exportBlock,/const enhance=normalizedHighlightEnhance\(\)/);
+  assert.match(exportBlock,/enhance,\s*mode:highlightCutUi\.exportMode/);
+  assert.match(exportBlock,/请先完成补帧组件下载，或切回「原片快出」/);
  const nudgeStart=app.indexOf("if(act==='highlight-nudge')");
  const nudgeEnd=app.indexOf("if(act==='highlight-toggle-play')",nudgeStart);
  const nudge=app.slice(nudgeStart,nudgeEnd);

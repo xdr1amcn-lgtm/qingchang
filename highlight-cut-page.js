@@ -63,20 +63,124 @@
    </div>
   </article>`;
  }
+ function normalizedEnhance(view={}){
+  const raw=view.enhance&&typeof view.enhance==='object'?view.enhance:{};
+  const enhance=M.normalizeEnhance(raw);
+  return {
+   ...enhance,
+   ending:{
+    ...enhance.ending,
+    customSfxName:String(raw.ending?.customSfxName||''),
+    customSfxPreviewUrl:String(raw.ending?.customSfxPreviewUrl||'')
+   },
+   bgm:{
+    ...enhance.bgm,
+    fileName:String(raw.bgm?.fileName||''),
+    durationSec:Math.max(0,finite(raw.bgm?.durationSec)),
+    previewUrl:String(raw.bgm?.previewUrl||'')
+   }
+  };
+ }
+ function needsEnhanceRife(enhance){
+  return !!enhance&&(enhance.frameMode!=='original'||enhance.ending?.enabled===true);
+ }
+ function selectedLast(segments){
+  return M.selectedSegments(Array.isArray(segments)?segments:[]).at(-1)||null;
+ }
+ function defaultEndingAnchor(segment){
+  if(!segment)return 0;
+  return clamp(finite(segment.outSec)-.35,finite(segment.inSec),finite(segment.outSec));
+ }
+ function endingAnchorFor(enhance,segments){
+  const last=selectedLast(segments);
+  if(!last)return 0;
+  return enhance.ending.anchorSec==null
+   ?defaultEndingAnchor(last)
+   :clamp(enhance.ending.anchorSec,last.inSec,Math.max(last.inSec,last.outSec-4/Math.max(1,finite(last.fps,30))));
+ }
+ function speakerButton({act,id='',previewKey='',url='',label='试听',playing=false,extra=''}){
+  const key=previewKey||(id?`sfx:${id}`:'');
+  return `<button type="button" class="highlight-speaker${playing?' is-playing':''}" data-act="${act}" ${id?`data-id="${esc(id)}"`:''} data-audio-preview="${esc(key)}" ${url?`data-preview-url="${esc(url)}"`:'disabled'} title="${esc(playing?'停止试听':label)}" aria-label="${esc(playing?'停止试听':label)}" ${extra}><span aria-hidden="true">${playing?'❚❚':'♪'}</span></button>`;
+ }
+ function enhancePanelMarkup(segments,view={}){
+  const enhance=normalizedEnhance(view);
+  const mode=M.ENHANCE_FRAME_MODES[enhance.frameMode]||M.ENHANCE_FRAME_MODES.original;
+  const status=view.rifeStatus&&typeof view.rifeStatus==='object'?view.rifeStatus:{};
+  const installed=status.installed===true;
+  const installing=status.installing===true;
+  const recommended=String(status.recommendedMode||'');
+  const rifeProgress=clamp(status.progress,0,100);
+  const showDownload=needsEnhanceRife(enhance)&&!installed;
+  const activeKey=String(view.audioPreviewKey||'');
+  const sfxCatalog=Array.isArray(view.sfxList)?view.sfxList:[];
+  const customSelected=enhance.ending.sfxId==='custom';
+  const last=selectedLast(segments);
+  const anchor=endingAnchorFor(enhance,segments);
+  const bgmSelected=Boolean(enhance.bgm.path);
+  const sfxOptions=[
+   {id:'bass-drop',name:'重低音冲击'},
+   {id:'time-stop',name:'时间停止'},
+   {id:'heartbeat',name:'心跳低鸣'},
+   {id:'none',name:'无音效'}
+  ];
+  return `<div class="highlight-enhance-panel">
+   <section class="highlight-enhance-section" aria-labelledby="highlight-quality-title">
+    <div class="highlight-enhance-heading"><div><b id="highlight-quality-title">画质与流畅度</b><span>所有导出方式通用</span></div>${mode.targetFps?`<small>${mode.targetFps} fps</small>`:''}</div>
+    <div class="highlight-quality-options" role="radiogroup" aria-label="画质与流畅度">
+     ${Object.values(M.ENHANCE_FRAME_MODES).map(item=>`<button type="button" role="radio" aria-checked="${enhance.frameMode===item.id}" class="highlight-quality-option${enhance.frameMode===item.id?' is-active':''}" data-act="highlight-frame-mode" data-mode="${esc(item.id)}"><span><b>${esc(item.name)}</b></span>${recommended===item.id?'<i class="highlight-quality-recommended">推荐</i>':''}</button>`).join('')}
+    </div>
+    <p class="highlight-quality-description" data-highlight-quality-description>${esc(mode.description)}</p>
+    ${showDownload?`<article class="highlight-rife-card${installing?' is-installing':''}" data-highlight-rife-download>
+      <div class="highlight-rife-copy"><b>${installing?'正在准备流畅补帧':status.error?'补帧组件没有准备好':'首次使用流畅补帧'}</b><span data-highlight-rife-message>${esc(installing?(status.message||'正在下载补帧组件…'):status.error||'需下载约 15 MB 免费组件（仅需一次）')}</span>${installing?`<div class="highlight-rife-progress"><progress data-highlight-rife-progress max="100" value="${rifeProgress}"></progress><small data-highlight-rife-percent>${Math.round(rifeProgress)}%</small></div>`:''}</div>
+      <div class="highlight-rife-actions">${installing?`<button type="button" class="btn sm" data-act="highlight-rife-cancel">取消</button>`:`<button type="button" class="btn sm primary" data-act="highlight-rife-install" data-highlight-rife-download-button>${status.error?'重试下载':'一键下载'}</button>`}</div>
+     </article>`:''}
+   </section>
+   <section class="highlight-enhance-section" aria-labelledby="highlight-ending-title">
+    <div class="highlight-enhance-toggle-row"><div><b id="highlight-ending-title">结尾切刀慢放</b><span>最后一个击杀后，用丝滑慢放收住镜头</span></div><label class="highlight-switch"><input type="checkbox" data-highlight-ending-enabled ${enhance.ending.enabled?'checked':''}><span class="highlight-switch-track" aria-hidden="true"></span><span class="highlight-switch-text">${enhance.ending.enabled?'开启':'关闭'}</span></label></div>
+    <div class="highlight-collapse${enhance.ending.enabled?' is-open':''}" data-highlight-ending-body ${enhance.ending.enabled?'':'hidden'}>
+     <div class="highlight-enhance-row"><div class="highlight-enhance-field-copy"><b>慢放起点</b><span data-highlight-slow-anchor-time>${timecode(anchor)}</span></div><button type="button" class="highlight-inline-action" data-act="highlight-use-current-anchor">用当前画面作起点</button></div>
+     <div class="highlight-enhance-field"><b>结尾风格</b><div class="highlight-choice-switch" role="radiogroup" aria-label="结尾风格"><button type="button" class="${enhance.ending.style==='clean-dark'?'is-active':''}" data-act="highlight-ending-style" data-style="clean-dark">纯净暗收</button><button type="button" class="${enhance.ending.style==='black-glow'?'is-active':''}" data-act="highlight-ending-style" data-style="black-glow">微黑柔光</button></div></div>
+     <div class="highlight-enhance-field"><b>切入音效</b><div class="highlight-sfx-grid" role="radiogroup" aria-label="切入音效">${sfxOptions.map(item=>{
+      const sfx=sfxCatalog.find(entry=>entry.id===item.id)||null;
+      return `<div class="highlight-sfx-option${enhance.ending.sfxId===item.id?' is-active':''}"><button type="button" role="radio" aria-checked="${enhance.ending.sfxId===item.id}" data-act="highlight-ending-sfx" data-id="${item.id}">${item.name}</button>${item.id==='none'?'':speakerButton({act:'highlight-sfx-preview',id:item.id,url:sfx?.previewUrl||'',label:`试听${item.name}`,playing:activeKey===`sfx:${item.id}`})}</div>`;
+     }).join('')}</div>
+      ${customSelected?`<div class="highlight-custom-audio"><span title="${esc(enhance.ending.customSfxName||'自定义音效')}">${esc(enhance.ending.customSfxName||'自定义音效')}</span>${speakerButton({act:'highlight-custom-sfx-preview',previewKey:'custom-sfx',url:enhance.ending.customSfxPreviewUrl,label:'试听自定义音效',playing:activeKey==='custom-sfx'})}<button type="button" data-act="highlight-custom-sfx-clear" aria-label="清除自定义音效">×</button></div>`:''}
+      <button type="button" class="highlight-add-audio" data-act="highlight-choose-sfx">＋ 导入本地音效</button>
+     </div>
+    </div>
+   </section>
+   <section class="highlight-enhance-section" aria-labelledby="highlight-bgm-title">
+    <div class="highlight-enhance-heading"><div><b id="highlight-bgm-title">背景音乐</b><span>按需添加，不添加也能导出</span></div></div>
+    ${bgmSelected?`<div class="highlight-bgm-card">
+      <div class="highlight-bgm-file"><span title="${esc(enhance.bgm.fileName||enhance.bgm.path)}">${esc(enhance.bgm.fileName||'已选背景音乐')}</span><div>${speakerButton({act:'highlight-bgm-preview',previewKey:'bgm',url:enhance.bgm.previewUrl,label:'试听背景音乐',playing:activeKey==='bgm'})}<button type="button" data-act="highlight-bgm-clear" aria-label="清除背景音乐">×</button></div></div>
+      <label class="highlight-enhance-slider"><span><b>开始位置（挑副歌段）</b><time data-highlight-bgm-start-time>${timecode(enhance.bgm.startSec)}</time></span><input type="range" min="0" max="${Math.max(.1,finite(enhance.bgm.durationSec,.1))}" step="0.1" value="${clamp(enhance.bgm.startSec,0,Math.max(0,enhance.bgm.durationSec))}" data-highlight-bgm-start aria-label="背景音乐开始位置"></label>
+      <label class="highlight-enhance-slider"><span><b>游戏原声</b><output data-highlight-game-volume>${Math.round(enhance.bgm.gameVolume*100)}%</output></span><input type="range" min="0" max="100" step="1" value="${Math.round(enhance.bgm.gameVolume*100)}" data-highlight-game-volume aria-label="游戏原声音量"></label>
+      <label class="highlight-enhance-slider"><span><b>背景音乐</b><output data-highlight-bgm-volume>${Math.round(enhance.bgm.bgmVolume*100)}%</output></span><input type="range" min="0" max="100" step="1" value="${Math.round(enhance.bgm.bgmVolume*100)}" data-highlight-bgm-volume aria-label="背景音乐音量"></label>
+      <label class="highlight-check-row"><input type="checkbox" data-highlight-gun-ducking ${enhance.bgm.gunDucking?'checked':''}><span><b>枪声穿透</b><small>开枪时自动轻压背景音乐</small></span></label>
+      <label class="highlight-check-row"><input type="checkbox" data-highlight-bass-boost ${enhance.bgm.bassBoost?'checked':''}><span><b>大口径低音增强</b><small>让重枪声更有冲击力</small></span></label>
+     </div>`:`<button type="button" class="highlight-add-audio is-bgm" data-act="highlight-choose-bgm">＋ 添加背景音乐（MP3 / WAV）</button>`}
+   </section>
+  </div>`;
+ }
   function mediaBinMarkup(segments,currentId,files=[],view={}){
    const selected=M.selectedSegments(segments);
    const total=M.totalSelectedDuration(segments,{rate:1});
    const excluded=Array.isArray(view.excluded)?view.excluded:[];
    const exportMode=view.exportMode==='slices'?'slices':view.exportMode==='srt'?'srt':'merged';
-   return `<aside class="highlight-media-bin" aria-label="片段素材箱">
+   const rightTab=view.rightTab==='enhance'?'enhance':'clips';
+   const enhance=normalizedEnhance(view);
+   const mode=M.ENHANCE_FRAME_MODES[enhance.frameMode]||M.ENHANCE_FRAME_MODES.original;
+   const exportLabel=view.exportBusy?'正在导出…':`${exportMode==='slices'?'导出切片':'导出成片'} · ${mode.name}`;
+   return `<aside class="highlight-media-bin" data-highlight-right-tab="${rightTab}" aria-label="片段素材箱">
     <header>
-     <div class="highlight-bin-summary-row"><div class="highlight-toolbar-summary"><b>${selected.length} 段高光</b><span>·</span><time>${duration(total)}</time></div><button type="button" class="highlight-excluded-trigger" data-act="highlight-excluded-toggle" ${excluded.length?'':'disabled'} aria-expanded="${view.excludedOpen?'true':'false'}">已排除 (${excluded.length})</button></div>
-     <div class="highlight-bin-import-row"><button type="button" class="highlight-import-small" data-act="highlight-choose-files">＋ 导入素材</button>${fileCapsule(files)}</div>
+     <div class="highlight-bin-tabs" role="tablist" aria-label="右侧工作区"><button type="button" role="tab" aria-selected="${rightTab==='clips'}" class="${rightTab==='clips'?'is-active':''}" data-act="highlight-right-tab" data-tab="clips">片段</button><button type="button" role="tab" aria-selected="${rightTab==='enhance'}" class="${rightTab==='enhance'?'is-active':''}" data-act="highlight-right-tab" data-tab="enhance">成片优化</button></div>
+     ${rightTab==='clips'?`<div class="highlight-bin-summary-row"><div class="highlight-toolbar-summary"><b>${selected.length} 段高光</b><span>·</span><time>${duration(total)}</time></div><button type="button" class="highlight-excluded-trigger" data-act="highlight-excluded-toggle" ${excluded.length?'':'disabled'} aria-expanded="${view.excludedOpen?'true':'false'}">已排除 (${excluded.length})</button></div>
+     <div class="highlight-bin-import-row"><button type="button" class="highlight-import-small" data-act="highlight-choose-files">＋ 导入素材</button>${fileCapsule(files)}</div>`:''}
     </header>
-    <div class="highlight-card-list">${segments.map((segment,index)=>cardMarkup(segment,segment.id===currentId,index,segments.length)).join('')}</div>
+    ${rightTab==='clips'?`<div class="highlight-card-list">${segments.map((segment,index)=>cardMarkup(segment,segment.id===currentId,index,segments.length)).join('')}</div>`:enhancePanelMarkup(segments,view)}
     <footer class="highlight-export-dock">
      <div class="highlight-export-options"><div class="highlight-rate-switch" role="group" aria-label="导出倍速"><button type="button" class="${Number(view.exportRate)===1.1?'':'is-active'}" data-act="highlight-rate" data-rate="1">1.0x</button><button type="button" class="${Number(view.exportRate)===1.1?'is-active':''}" data-act="highlight-rate" data-rate="1.1">1.1x</button></div><select data-highlight-mode aria-label="导出方式"><option value="merged" ${exportMode==='merged'?'selected':''}>合并成片</option><option value="slices" ${exportMode==='slices'?'selected':''}>独立切片包</option><option value="srt" ${exportMode==='srt'?'selected':''}>成片 + SRT</option></select><button type="button" class="highlight-output-folder${view.outputDirectory?' has-value':''}" data-act="highlight-choose-output" title="${esc(view.outputDirectory||'选择输出目录')}" aria-label="${esc(view.outputDirectory?'更换输出目录':'选择输出目录')}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5h6l2-2h9v13h-17z"/></svg></button></div>
-     <button type="button" class="highlight-export-primary" data-act="highlight-export" ${view.exportBusy?'disabled':''}>${view.exportBusy?'正在导出…':'导出成片'}</button>
+     <button type="button" class="highlight-export-primary" data-act="highlight-export" ${view.exportBusy?'disabled':''}>${exportLabel}</button>
     </footer>
    </aside>`;
   }
@@ -93,6 +197,43 @@
   }
   function isPreviewPending(video){
    return previewRequests.has(video);
+  }
+  function createAudioPreviewController({AudioCtor=globalThis.Audio,onChange=()=>{}}={}){
+   let audio=null,timer=null,currentKey='';
+   const notify=()=>{try{onChange(currentKey);}catch{}};
+   const stop=()=>{
+    clearTimeout(timer);timer=null;
+    if(audio)try{audio.pause();}catch{}
+    if(!currentKey)return false;
+    currentKey='';notify();return true;
+   };
+   const play=(url,{startSec=0,maxSeconds=6,key=''}={})=>{
+    if(!AudioCtor||!url)return false;
+    if(currentKey===key&&audio&&audio.paused!==true){stop();return false;}
+    stop();
+    try{
+     if(!audio)audio=new AudioCtor();
+     audio.pause?.();
+     audio.currentTime=Math.max(0,finite(startSec));
+     audio.src=String(url);
+     audio.volume=1;
+     currentKey=String(key||'audio');
+     notify();
+     const started=audio.play?.();
+     Promise.resolve(started).catch(()=>stop());
+     timer=setTimeout(stop,Math.max(250,finite(maxSeconds,6)*1000));
+     timer.unref?.();
+     return true;
+    }catch{
+     stop();return false;
+    }
+   };
+   return {
+    play,
+    stop,
+    get currentKey(){return currentKey;},
+    get instance(){return audio;}
+   };
   }
   function waitForVideoReady(video,{timeoutMs=350,seekTo=null,request=null}={}){
    if(!video)return Promise.resolve(false);
@@ -158,12 +299,20 @@
   if(!current||!source)return '<div class="highlight-timeline-empty">当前片段缺少源视频，无法显示时间轴。</div>';
   const durationSec=Math.max(.5,finite(source.durationSec,current.sourceDurationSec));
   const sourceSegments=segments.filter(segment=>segment.sourcePath===current.sourcePath);
+  const enhance=normalizedEnhance(view);
+  const lastSelected=selectedLast(segments);
+  const anchor=endingAnchorFor(enhance,segments);
   return `<div class="highlight-timeline-canvas" data-highlight-timeline-canvas style="--timeline-zoom:${clamp(view.timelineZoom||1,1,8)}">
    ${rulerMarkup(durationSec)}
    <div class="highlight-video-lane" data-highlight-video-lane>
     <span class="highlight-lane-label">原片</span>
     <div class="highlight-video-substrate"></div>
-    ${sourceSegments.map(segment=>`<div class="highlight-timeline-clip ${typeClass(segment.kind)}${segment.id===current.id?' is-active':''}${segment.selected===false?' is-unselected':''}" data-timeline-clip="${esc(segment.id)}" data-highlight-card="${esc(segment.id)}" data-act="highlight-select" data-start="${segment.inSec}" data-end="${segment.outSec}" style="left:${segment.inSec/durationSec*100}%;width:${(segment.outSec-segment.inSec)/durationSec*100}%"><button type="button" class="highlight-trim-handle is-in" data-trim="inSec" data-id="${esc(segment.id)}" aria-label="${esc(segment.label)}入点"></button><div class="highlight-timeline-clip-body" data-move-clip="${esc(segment.id)}"><b>${esc(segment.label)}</b><span>${clipTimecode(segment.inSec)}–${clipTimecode(segment.outSec)}</span></div><button type="button" class="highlight-trim-handle is-out" data-trim="outSec" data-id="${esc(segment.id)}" aria-label="${esc(segment.label)}出点"></button></div>`).join('')}
+    ${sourceSegments.map(segment=>{
+     const pin=enhance.ending.enabled&&lastSelected?.id===segment.id
+      ?`<button type="button" class="highlight-slow-anchor" data-highlight-slow-anchor data-id="${esc(segment.id)}" style="--slow-anchor-ratio:${clamp((anchor-segment.inSec)/Math.max(.001,segment.outSec-segment.inSec),0,1)}" title="拖动对准抽刀那一帧" aria-label="慢放起点 ${timecode(anchor)}"><span></span><b>慢放</b></button>`
+      :'';
+     return `<div class="highlight-timeline-clip ${typeClass(segment.kind)}${segment.id===current.id?' is-active':''}${segment.selected===false?' is-unselected':''}" data-timeline-clip="${esc(segment.id)}" data-highlight-card="${esc(segment.id)}" data-act="highlight-select" data-start="${segment.inSec}" data-end="${segment.outSec}" style="left:${segment.inSec/durationSec*100}%;width:${(segment.outSec-segment.inSec)/durationSec*100}%"><button type="button" class="highlight-trim-handle is-in" data-trim="inSec" data-id="${esc(segment.id)}" aria-label="${esc(segment.label)}入点"></button><div class="highlight-timeline-clip-body" data-move-clip="${esc(segment.id)}"><b>${esc(segment.label)}</b><span>${clipTimecode(segment.inSec)}–${clipTimecode(segment.outSec)}</span></div><button type="button" class="highlight-trim-handle is-out" data-trim="outSec" data-id="${esc(segment.id)}" aria-label="${esc(segment.label)}出点"></button>${pin}</div>`;
+    }).join('')}
    </div>
    <div class="highlight-event-lane"><span class="highlight-lane-label">事件</span><div>${eventMarkers(sourceSegments,durationSec)}</div></div>
    <div class="highlight-waveform-lane"><span class="highlight-lane-label">声音</span><canvas data-highlight-waveform data-waveform='${esc(JSON.stringify(source.waveform||[]))}' data-waveform-ranges='${esc(JSON.stringify(sourceSegments.filter(segment=>segment.selected!==false).map(segment=>[segment.inSec/durationSec,segment.outSec/durationSec])))}' aria-label="原片枪声波形"></canvas></div>
@@ -295,6 +444,7 @@
   const nextOut=[...(root.querySelectorAll?.('[data-output-clip]')||[])].find(node=>node.dataset.id===current.id);
   nextOut?.classList?.add?.('is-active');
   patchPlayback(root,current,{...view,playheadSec:view.playheadSec??current.inSec});
+  patchEnhance(root,segments,view);
   return changed;
  }
  function patchEditor(root,segments,currentId='',files=[],view={}){
@@ -349,6 +499,80 @@
   if(!pathNode)return false;
   pathNode.textContent=outputDirectory||'尚未选择';
   pathNode.title=outputDirectory||'尚未选择';
+  return true;
+ }
+ function patchEnhance(root,segments=[],view={}){
+  if(!root)return false;
+  const enhance=normalizedEnhance(view);
+  const status=view.rifeStatus&&typeof view.rifeStatus==='object'?view.rifeStatus:{};
+  const last=selectedLast(segments);
+  const anchor=endingAnchorFor(enhance,segments);
+  for(const button of root.querySelectorAll?.('[data-act="highlight-frame-mode"]')||[]){
+   const active=button.dataset.mode===enhance.frameMode;
+   button.classList.toggle('is-active',active);
+   button.setAttribute?.('aria-checked',String(active));
+  }
+  const qualityDescription=root.querySelector?.('[data-highlight-quality-description]');
+  const qualityMode=M.ENHANCE_FRAME_MODES[enhance.frameMode]||M.ENHANCE_FRAME_MODES.original;
+  if(qualityDescription)qualityDescription.textContent=qualityMode.description;
+  for(const button of root.querySelectorAll?.('[data-act="highlight-ending-style"]')||[]){
+   const active=button.dataset.style===enhance.ending.style;
+   button.classList.toggle('is-active',active);
+   button.setAttribute?.('aria-checked',String(active));
+  }
+  for(const button of root.querySelectorAll?.('[data-act="highlight-ending-sfx"]')||[]){
+   const active=button.dataset.id===enhance.ending.sfxId;
+   button.closest?.('.highlight-sfx-option')?.classList?.toggle?.('is-active',active);
+   button.setAttribute?.('aria-checked',String(active));
+  }
+  const endingToggle=root.querySelector?.('[data-highlight-ending-enabled]');
+  if(endingToggle)endingToggle.checked=enhance.ending.enabled;
+  const endingLabel=endingToggle?.closest?.('.highlight-switch')?.querySelector?.('.highlight-switch-text');
+  if(endingLabel)endingLabel.textContent=enhance.ending.enabled?'开启':'关闭';
+  const endingBody=root.querySelector?.('[data-highlight-ending-body]');
+  if(endingBody)endingBody.hidden=!enhance.ending.enabled;
+  const anchorTime=root.querySelector?.('[data-highlight-slow-anchor-time]');
+  if(anchorTime)anchorTime.textContent=timecode(anchor);
+  const pin=root.querySelector?.('[data-highlight-slow-anchor]');
+  if(pin&&last){
+   pin.dataset.id=last.id;
+   pin.style.setProperty?.('--slow-anchor-ratio',String(clamp((anchor-last.inSec)/Math.max(.001,last.outSec-last.inSec),0,1)));
+   pin.setAttribute?.('aria-label',`慢放起点 ${timecode(anchor)}`);
+  }
+  const progressNode=root.querySelector?.('[data-highlight-rife-progress]');
+  if(progressNode)progressNode.value=clamp(status.progress,0,100);
+  const percentNode=root.querySelector?.('[data-highlight-rife-percent]');
+  if(percentNode)percentNode.textContent=`${Math.round(clamp(status.progress,0,100))}%`;
+  const messageNode=root.querySelector?.('[data-highlight-rife-message]');
+  if(messageNode&&status.message)messageNode.textContent=status.message;
+  const bgmStart=root.querySelector?.('[data-highlight-bgm-start]');
+  if(bgmStart)bgmStart.value=String(clamp(enhance.bgm.startSec,0,enhance.bgm.durationSec||0));
+  const bgmStartTime=root.querySelector?.('[data-highlight-bgm-start-time]');
+  if(bgmStartTime)bgmStartTime.textContent=timecode(enhance.bgm.startSec);
+  const gameVolume=root.querySelector?.('[data-highlight-game-volume]');
+  if(gameVolume)gameVolume.value=String(Math.round(enhance.bgm.gameVolume*100));
+  const gameOutput=root.querySelector?.('output[data-highlight-game-volume]');
+  if(gameOutput)gameOutput.textContent=`${Math.round(enhance.bgm.gameVolume*100)}%`;
+  const bgmVolume=root.querySelector?.('[data-highlight-bgm-volume]');
+  if(bgmVolume)bgmVolume.value=String(Math.round(enhance.bgm.bgmVolume*100));
+  const bgmOutput=root.querySelector?.('output[data-highlight-bgm-volume]');
+  if(bgmOutput)bgmOutput.textContent=`${Math.round(enhance.bgm.bgmVolume*100)}%`;
+  const gunDucking=root.querySelector?.('[data-highlight-gun-ducking]');
+  if(gunDucking)gunDucking.checked=enhance.bgm.gunDucking;
+  const bassBoost=root.querySelector?.('[data-highlight-bass-boost]');
+  if(bassBoost)bassBoost.checked=enhance.bgm.bassBoost;
+  const activeKey=String(view.audioPreviewKey||'');
+  for(const button of root.querySelectorAll?.('[data-audio-preview]')||[]){
+   const previewKey=button.dataset.audioPreview||'';
+   const speaking=previewKey&&previewKey===activeKey;
+   button.classList.toggle('is-playing',speaking);
+   button.title=speaking?'停止试听':button.title.replace(/^停止试听$/,'试听');
+   const icon=button.querySelector?.('span');
+   if(icon)icon.textContent=speaking?'❚❚':'♪';
+  }
+  const exportButton=root.querySelector?.('[data-act="highlight-export"]');
+  const mode=M.ENHANCE_FRAME_MODES[enhance.frameMode]||M.ENHANCE_FRAME_MODES.original;
+  if(exportButton&&!view.exportBusy)exportButton.textContent=`${view.exportMode==='slices'?'导出切片':'导出成片'} · ${mode.name}`;
   return true;
  }
  function patchPlayback(root,current,view={}){
@@ -417,7 +641,7 @@
   }
   return true;
  }
- function mount(root,{onDropFiles,onSeek,onSeekEvent,onTrim,onMoveClip,onEditCommit,onPreviewTime,onPreviewEnd,onTogglePlay,onStep,onSetIn,onSetOut,onSplit,onRemove,onReorder,onTimelineZoom}={}){
+ function mount(root,{onDropFiles,onSeek,onSeekEvent,onTrim,onMoveClip,onEditCommit,onSlowAnchor,onPreviewTime,onPreviewEnd,onTogglePlay,onStep,onSetIn,onSetOut,onSplit,onRemove,onReorder,onTimelineZoom}={}){
   if(!root)return ()=>{};
   const cleanups=[];
   const doc=root.ownerDocument||globalThis.document;
@@ -466,15 +690,36 @@
   add(root,'pointermove',rulerMove);
   add(root,'pointerup',event=>{if(!rulerDragging)return;rulerDragging=false;try{ruler.releasePointerCapture?.(event.pointerId);}catch{}});
   let edit=null;
-  const finishEdit=()=>{if(!edit)return;const had=edit;edit=null;if(had.dragged)onEditCommit?.(had);};
+  const finishEdit=()=>{if(!edit)return;const had=edit;edit=null;if(had.dragged&&had.type!=='anchor')onEditCommit?.(had);};
   add(root,'pointerdown',event=>{
+   const slowAnchor=event.target.closest?.('[data-highlight-slow-anchor]');
+   if(slowAnchor){
+    prevent(event);
+    const clip=slowAnchor.closest?.('[data-timeline-clip]');
+    const rect=clip?.getBoundingClientRect?.();
+    if(!clip||!rect)return;
+    edit={type:'anchor',id:clip.dataset.timelineClip||'',start:finite(clip.dataset.start),end:finite(clip.dataset.end),rect,dragged:false};
+    try{slowAnchor.setPointerCapture?.(event.pointerId);}catch{}
+    const ratio=clamp((finite(event.clientX)-finite(rect.left))/Math.max(1,finite(rect.width,1)),0,1);
+    const time=edit.start+(edit.end-edit.start)*ratio;
+    onSlowAnchor?.(time,{dragging:true,id:edit.id});
+    return;
+   }
    const handle=event.target.closest?.('[data-trim]');
    if(handle){prevent(event);const id=handle.dataset.id,field=handle.dataset.trim==='outSec'?'outSec':'inSec';const duration=finite(handle.closest('[data-timeline-clip]')?.parentElement?.querySelector?.('[data-highlight-ruler]')?.dataset.duration);const rect=timelineRect(event.currentTarget);edit={type:'trim',id,field,dragged:false};try{handle.setPointerCapture?.(event.pointerId);}catch{}onTrim?.(id,field,timeFromPointer(event,duration,rect),edit);return;}
    const body=event.target.closest?.('[data-move-clip]');
    if(body){prevent(event);const id=body.dataset.moveClip;const rect=timelineRect(event.currentTarget);edit={type:'move',id,startTime:timeFromPointer(event,finite(root.querySelector('[data-highlight-ruler]')?.dataset.duration),rect),dragged:false};try{body.setPointerCapture?.(event.pointerId);}catch{}}
   });
   add(root,'pointermove',event=>{
-   if(!edit)return;prevent(event);const duration=finite(root.querySelector('[data-highlight-ruler]')?.dataset.duration);const pointer=timeFromPointer(event,duration,timelineRect(event.currentTarget));
+   if(!edit)return;prevent(event);
+   if(edit.type==='anchor'){
+    const ratio=clamp((finite(event.clientX)-finite(edit.rect?.left))/Math.max(1,finite(edit.rect?.width,1)),0,1);
+    const time=edit.start+(edit.end-edit.start)*ratio;
+    if(Math.abs(time-edit.start)>=.001)edit.dragged=true;
+    onSlowAnchor?.(time,{dragging:true,id:edit.id});
+    return;
+   }
+   const duration=finite(root.querySelector('[data-highlight-ruler]')?.dataset.duration);const pointer=timeFromPointer(event,duration,timelineRect(event.currentTarget));
    if(edit.type==='trim'){edit.dragged=true;onTrim?.(edit.id,edit.field,pointer,edit);}
    else{const delta=pointer-edit.startTime;if(Math.abs(delta)>=.01){edit.dragged=true;onMoveClip?.(edit.id,delta,edit);}}
   });
@@ -521,7 +766,7 @@
   cleanups.push(()=>doc?.defaultView?.removeEventListener?.('resize',resize));
   return ()=>{cleanups.splice(0).forEach(cleanup=>{try{cleanup();}catch{}});};
  }
-  const api={render,flowMarkup,progressMarkup,cardMarkup,editorMarkup,excludedMarkup,patchProgress,patchEditor,patchOutput,patchPlayback,patchTimeline,patchTimelineOrder,patchExcluded,patchTimelineZoom,drawWaveform,mount,duration,timecode,clipTimecode,typeClass,waitForVideoReady,seekAndPlayVideo,pausePreview,isPreviewPending};
+  const api={render,flowMarkup,progressMarkup,cardMarkup,editorMarkup,excludedMarkup,enhancePanelMarkup,needsEnhanceRife,patchProgress,patchEditor,patchOutput,patchPlayback,patchTimeline,patchTimelineOrder,patchExcluded,patchTimelineZoom,patchEnhance,createAudioPreviewController,drawWaveform,mount,duration,timecode,clipTimecode,typeClass,waitForVideoReady,seekAndPlayVideo,pausePreview,isPreviewPending};
  root.QingchangHighlightCutPage=api;
  if(typeof module==='object'&&module.exports)module.exports=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

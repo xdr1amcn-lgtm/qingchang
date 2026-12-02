@@ -1,4 +1,3 @@
-const { nativeResource } = require('./test-support/native-resources');
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
@@ -50,7 +49,7 @@ test('wcap failures stay on stderr without sounds or modal message boxes',()=>{
 });
 
 test('the packaged wcap binary matches the service hash and current source build',()=>{
-  const binary=fs.readFileSync(nativeResource('recording','wcap-capture.exe'));
+  const binary=fs.readFileSync(path.join(__dirname,'vendor','recording','wcap-capture.exe'));
   const actual=crypto.createHash('sha256').update(binary).digest('hex').toUpperCase();
   assert.equal(R.WCAP_BINARY_SHA256,actual);
 });

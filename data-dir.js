@@ -4,6 +4,7 @@ const path = require('node:path');
 const TRIAL_DIR_NAME = '轻场-快速记账试用';
 const LEGACY_DIR_NAME = '轻场';
 const DATABASE_NAME = 'qingchang-local.enc';
+const LOCAL_STATE_NAME = 'Local State';
 const MIGRATION_MARKER = '.migrated-from-trial.json';
 
 function isQuickTrialVersion(version) {
@@ -29,10 +30,10 @@ function samePath(left, right) {
   return normalize(left) === normalize(right);
 }
 
-function copyMissingTree(source, target, fsImpl, copied, skipped) {
+function copyMissingTree(source, target, fsImpl, copied, skipped, exclude = new Set()) {
   fsImpl.mkdirSync(target, { recursive: true });
   for (const entry of fsImpl.readdirSync(source, { withFileTypes: true })) {
-    if (entry.name === MIGRATION_MARKER) continue;
+    if (entry.name === MIGRATION_MARKER || exclude.has(entry.name)) continue;
     if (entry.name.startsWith(DATABASE_NAME + '.writer-lock') ||
         (entry.name.startsWith(DATABASE_NAME + '.') && entry.name.endsWith('.tmp'))) continue;
     const from = path.join(source, entry.name);
@@ -73,6 +74,57 @@ function writeJsonAtomic(file, value, fsImpl) {
   fsImpl.renameSync(temporary, file);
 }
 
+function availableBackupPath(dir, prefix, suffix, at, fsImpl = fs) {
+  const stamp = new Date(at).toISOString().replace(/[:.]/g, '-');
+  let sequence = 0;
+  let candidate;
+  do {
+    candidate = path.join(dir, prefix + stamp + (sequence ? '-' + sequence : '') + suffix);
+    sequence++;
+  } while (fsImpl.lstatSync(candidate, { throwIfNoEntry: false }));
+  return candidate;
+}
+
+function copyLedgerPair(trial, target, fsImpl, copied, at) {
+  const sourceLedger = path.join(trial, DATABASE_NAME);
+  const sourceState = path.join(trial, LOCAL_STATE_NAME);
+  const targetState = path.join(target, LOCAL_STATE_NAME);
+  if (!fsImpl.lstatSync(sourceLedger).isFile()) throw new Error('试用账本不是普通文件');
+  const stateInfo = fsImpl.lstatSync(sourceState, { throwIfNoEntry: false });
+  if (stateInfo && !stateInfo.isFile()) throw new Error('试用账本的钥匙文件不是普通文件');
+  const staging = fsImpl.mkdtempSync(path.join(target, '.trial-pair-'));
+  const stagedLedger = path.join(staging, DATABASE_NAME);
+  const stagedState = path.join(staging, LOCAL_STATE_NAME);
+  let backupPath = '';
+  let stateInstalled = false;
+  try {
+    fsImpl.copyFileSync(sourceLedger, stagedLedger, fs.constants.COPYFILE_EXCL);
+    if (stateInfo) {
+      fsImpl.copyFileSync(sourceState, stagedState, fs.constants.COPYFILE_EXCL);
+      if (fsImpl.lstatSync(targetState, { throwIfNoEntry: false })) {
+        const backup = availableBackupPath(target, 'Local State.pre-migration-bak-', '', at, fsImpl);
+        fsImpl.renameSync(targetState, backup);
+        backupPath = backup;
+      }
+      fsImpl.renameSync(stagedState, targetState);
+      stateInstalled = true;
+    }
+    // Publish the ledger last. Once it exists, its key file is already in place.
+    fsImpl.renameSync(stagedLedger, path.join(target, DATABASE_NAME));
+  } catch (error) {
+    if (stateInstalled) fsImpl.unlinkSync(targetState);
+    if (backupPath) fsImpl.renameSync(backupPath, targetState);
+    throw error;
+  } finally {
+    fsImpl.rmSync(stagedLedger, { force: true });
+    fsImpl.rmSync(stagedState, { force: true });
+    fsImpl.rmdirSync(staging);
+  }
+  if (stateInstalled) copied.push(sourceState);
+  copied.push(sourceLedger);
+  return backupPath ? path.basename(backupPath) : '';
+}
+
 function migrateTrialDataIfNeeded({
   targetDir,
   trialDir,
@@ -108,15 +160,19 @@ function migrateTrialDataIfNeeded({
   fsImpl.mkdirSync(target, { recursive: true });
   const copied = [];
   const skipped = [];
-  copyMissingTree(trial, target, fsImpl, copied, skipped);
+  const migratedAt = now();
+  const exclude = trialHasDatabase ? new Set([DATABASE_NAME, LOCAL_STATE_NAME]) : undefined;
+  copyMissingTree(trial, target, fsImpl, copied, skipped, exclude);
+  const localStateBackup = trialHasDatabase ? copyLedgerPair(trial, target, fsImpl, copied, migratedAt) : '';
   const marker = {
     format: 1,
-    migratedAt: now(),
+    migratedAt,
     source: trial,
     target,
     copiedFiles: copied.length,
     skippedFiles: skipped.length,
-    sourcePreserved: true
+    sourcePreserved: true,
+    ...(localStateBackup ? { localStateReplaced: true, localStateBackup } : {})
   };
   writeJsonAtomic(markerPath, marker, fsImpl);
   return {
@@ -138,5 +194,6 @@ module.exports = {
   isQuickTrialVersion,
   resolveDataDir,
   legacyDataDir,
+  availableBackupPath,
   migrateTrialDataIfNeeded
 };

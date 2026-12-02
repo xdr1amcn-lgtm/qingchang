@@ -1,5 +1,5 @@
 #define MyAppName "轻场"
-#define MyAppVersion "0.17.1"
+#define MyAppVersion "0.18.0"
 #define MyAppPublisher "凡梦大王"
 #define MyAppExeName "轻场.exe"
 
@@ -9,7 +9,7 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-VersionInfoVersion=0.17.1.0
+VersionInfoVersion=0.18.0.0
 VersionInfoCompany={#MyAppPublisher}
 DefaultDirName={localappdata}\Programs\轻场
 DefaultGroupName=轻场
@@ -19,7 +19,7 @@ DisableWelcomePage=yes
 DisableDirPage=no
 PrivilegesRequired=lowest
 OutputDir=release-inno
-OutputBaseFilename=轻场-0.17.1-安装包
+OutputBaseFilename=轻场-0.18.0-安装包
 SetupIconFile=assets\qingchang.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName=轻场

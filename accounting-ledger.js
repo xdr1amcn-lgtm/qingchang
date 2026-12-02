@@ -81,7 +81,7 @@
     );
   }
   const settledOrder = order => !order?.sample && F.settled(order);
-  const orderDate = order => dateKey(order?.completedAt || order?.updatedAt || order?.createdAt || new Date());
+  const orderDate = order => dateKey(order?.accountingDate || order?.completedAt || order?.updatedAt || order?.createdAt || new Date());
   const entryDate = entry => dateKey(entry?.accountingDate || entry?.confirmedAt || entry?.updatedAt || entry?.createdAt || new Date());
   const settlementDate = settlement => dateKey(settlement?.accountingDate || settlement?.confirmedAt || settlement?.updatedAt || settlement?.createdAt || new Date());
 
@@ -138,7 +138,7 @@
     const parts = booking.parts.filter(part => !onlyLeaseId || part.leaseId === onlyLeaseId);
     const wholeLeaseIds = [...new Set(parts.filter(part => part.settledMode === 'whole').map(part => part.leaseId).filter(Boolean))];
     const cost = parts.reduce((sum, part) => sum + part.bookedCost, 0);
-    return { cost, formal: true, wholeLeaseIds, actual: D.actualRentalFee(order) != null };
+    return { cost, parts, formal: true, wholeLeaseIds, actual: D.actualRentalFee(order) != null };
   }
 
   function quickFee(entry) {
@@ -167,6 +167,9 @@
         status: entry.status,
         confirmed,
         accountingDate: confirmed ? entryDate(entry) : '',
+        workdayId: String(entry.workdayId || ''),
+        createdAt: entry.createdAt || '',
+        confirmedAt: entry.confirmedAt || '',
         updatedAt: entry.confirmedAt || entry.updatedAt || entry.createdAt || '',
         income,
         commissionRate: commission.commissionRate,
@@ -181,7 +184,11 @@
           : D.commissionBreakdown(income, entry.commissionRate, fee, entry.otherExpenses, entry.splitCount).net,
         orderId: entry.orderId || '',
         leaseIds,
-        pendingWhole
+        pendingWhole,
+        rentalParts: booking.parts || [],
+        incomeAllocations: entry.incomeAllocations && typeof entry.incomeAllocations === 'object'
+          ? clone(entry.incomeAllocations)
+          : {}
       });
     }
     for (const order of state?.orders || []) {
@@ -201,6 +208,9 @@
         status: order.status,
         confirmed,
         accountingDate: confirmed ? orderDate(order) : '',
+        workdayId: String(order.workdayId || ''),
+        createdAt: order.createdAt || '',
+        confirmedAt: order.completedAt || '',
         updatedAt: order.completedAt || order.updatedAt || order.createdAt || '',
         income: finite(order.income) || 0,
         commissionRate: commission.commissionRate,
@@ -214,7 +224,11 @@
         orderId: order.id,
         leaseIds: leaseIdsForOrder(order),
         pendingWhole: fee.wholeLeaseIds.length > 0,
-        quickEntryId: order.quickEntryId || ''
+        quickEntryId: order.quickEntryId || '',
+        rentalParts: fee.parts || [],
+        incomeAllocations: order.incomeAllocations && typeof order.incomeAllocations === 'object'
+          ? clone(order.incomeAllocations)
+          : {}
       });
     }
     for (const settlement of state?.rentalSettlements || []) {
@@ -228,6 +242,9 @@
         status: 'confirmed',
         confirmed: true,
         accountingDate: settlementDate(settlement),
+        workdayId: String(settlement.workdayId || ''),
+        createdAt: settlement.createdAt || '',
+        confirmedAt: settlement.confirmedAt || '',
         updatedAt: settlement.confirmedAt || settlement.updatedAt || settlement.createdAt || '',
         income: 0,
         rentalCost: Number(settlement.amount) || 0,
@@ -237,7 +254,8 @@
         splitCount: 1,
         net: -(Number(settlement.amount) || 0),
         orderId: '',
-        leaseIds: settlement.leaseId ? [settlement.leaseId] : []
+        leaseIds: settlement.leaseId ? [settlement.leaseId] : [],
+        rentalParts: settlement.leaseId ? [{ leaseId: settlement.leaseId, bookedCost: Number(settlement.amount) || 0 }] : []
       });
     }
     for (const expense of state?.accountingExpenses || []) {
@@ -253,6 +271,9 @@
         status: 'confirmed',
         confirmed: true,
         accountingDate: dateKey(expense.accountingDate || expense.confirmedAt || expense.createdAt),
+        workdayId: String(expense.workdayId || ''),
+        createdAt: expense.createdAt || '',
+        confirmedAt: expense.confirmedAt || '',
         updatedAt: expense.confirmedAt || expense.updatedAt || expense.createdAt || '',
         income: 0,
         rentalCost: rentalExpense ? amount : 0,
@@ -262,7 +283,10 @@
         splitCount: 1,
         net: -amount,
         orderId: '',
-        leaseIds: expense.leaseId ? [expense.leaseId] : []
+        leaseIds: expense.leaseId ? [expense.leaseId] : [],
+        rentalParts: rentalExpense && expense.leaseId
+          ? [{ leaseId: expense.leaseId, bookedCost: amount }]
+          : []
       });
     }
     return records.sort((a, b) =>
@@ -300,6 +324,56 @@
       !(state?.rentalSettlements || []).some(item => item?.leaseId === lease.id && item?.cycleId === cycleId(lease) && item?.status === 'confirmed')
     ).length;
     return result;
+  }
+
+  function summaryForWorkday(state, workdayOrId, providedRecords = null) {
+    const workdays = Array.isArray(state?.workdays) ? state.workdays.filter(item => item && typeof item === 'object') : [];
+    const requestedId = typeof workdayOrId === 'string' ? workdayOrId : String(workdayOrId?.id || '');
+    const workday = workdays.find(item => String(item.id || '') === requestedId) || null;
+    const all = providedRecords || unifiedRecords(state);
+    if (!workday?.id || !dateKey(workday.businessDate)) {
+      const empty = summarizeRecords([]);
+      empty.pendingCount = all.filter(record => !record.confirmed).length;
+      empty.pendingWhole = pendingWholeCount(state);
+      return empty;
+    }
+
+    // Old records have no workdayId. Give a date's unmarked history to the
+    // earliest workday on that date so summaries never count it twice.
+    const sameDate = workdays
+      .filter(item => dateKey(item.businessDate) === dateKey(workday.businessDate))
+      .sort((a, b) =>
+        Date.parse(a.openedAt || 0) - Date.parse(b.openedAt || 0) ||
+        String(a.id || '').localeCompare(String(b.id || ''))
+      );
+    const legacyOwnerId = String((sameDate[0] || workday).id || '');
+    const belongs = record =>
+      record.workdayId
+        ? record.workdayId === String(workday.id)
+        : legacyOwnerId === String(workday.id) && record.accountingDate === dateKey(workday.businessDate);
+    const confirmed = all.filter(record => record.confirmed && belongs(record));
+    const result = summarizeRecords(confirmed);
+    result.pendingCount = all.filter(record => !record.confirmed && belongs(record)).length;
+    result.pendingWhole = pendingWholeCount(state);
+    result.workdayId = String(workday.id);
+    result.businessDate = dateKey(workday.businessDate);
+    return result;
+  }
+
+  function pendingWholeCount(state) {
+    return (state?.rentalLeases || []).filter(lease =>
+      settlementMode(lease) === 'whole' &&
+      !lease.returnedAt &&
+      !(state?.rentalSettlements || []).some(item => item?.leaseId === lease.id && item?.cycleId === cycleId(lease) && item?.status === 'confirmed')
+    ).length;
+  }
+
+  function currentWorkdaySummary(state, now = new Date(), providedRecords = null) {
+    const active = (state?.workdays || [])
+      .filter(workday => workday?.status === 'active' && dateKey(workday?.businessDate))
+      .sort((a, b) => Date.parse(b.openedAt || 0) - Date.parse(a.openedAt || 0))[0];
+    if (active) return summaryForWorkday(state, active, providedRecords);
+    return summaryForDate(state, dateKey(now), providedRecords);
   }
 
   function summaryForPeriod(state, period = 'day', anchor = dateKey(new Date()), providedRecords = null) {
@@ -829,6 +903,8 @@
     rentalSettlementExtrasOpen,
     unifiedRecords,
     summaryForDate,
+    summaryForWorkday,
+    currentWorkdaySummary,
     summaryForPeriod,
     summarizeRecords,
     perOrderLeaseCost,

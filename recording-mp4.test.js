@@ -1,4 +1,3 @@
-const { nativeResource } = require('./test-support/native-resources');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -7,7 +6,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { inspectRecording, hasFirstFrame } = require('./recording-mp4');
 
-const ffmpeg = nativeResource('recording', 'ffmpeg', 'ffmpeg.exe');
+const ffmpeg = path.join(__dirname, 'vendor', 'recording', 'ffmpeg', 'ffmpeg.exe');
 
 function runFfmpeg(args) {
   execFileSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', ...args], {

@@ -83,6 +83,12 @@
     return 'unset';
   }
 
+  function billingModeForSegment(entry, segment) {
+    return VALID_MODES.includes(segment?.billingMode)
+      ? segment.billingMode
+      : (VALID_MODES.includes(entry?.rentalMode) ? entry.rentalMode : 'none');
+  }
+
   function fillMethodForMode(mode, preferredMethod = '') {
     if (mode === 'balance-manual' || mode === 'manual' || preferredMethod === 'manual') return 'manual';
     return 'screenshot';
@@ -122,6 +128,7 @@
       updatedAt: now,
       confirmedAt: null,
       accountingDate: '',
+      workdayId: '',
       income: null,
       commissionRate: 0,
       splitCount: 1,
@@ -296,6 +303,9 @@
       endCashVerified: next.endCashVerified === true,
       endCashVerifiedValue: nonNegative(next.endCashVerifiedValue),
       endCashVerifiedAt: next.endCashVerifiedAt || null,
+      billingMode: VALID_MODES.includes(next.billingMode) ? next.billingMode : '',
+      linearStartBalance: nonNegative(next.linearStartBalance),
+      linearEndBalance: nonNegative(next.linearEndBalance),
       reviewReason: String(next.reviewReason || '').slice(0, 200),
       capturedWidth: finiteNumber(next.capturedWidth),
       capturedHeight: finiteNumber(next.capturedHeight),
@@ -412,6 +422,7 @@
       updatedAt: next.updatedAt || now,
       confirmedAt: next.confirmedAt || null,
       accountingDate: /^\d{4}-\d{2}-\d{2}$/.test(String(next.accountingDate || '')) ? next.accountingDate : '',
+      workdayId: String(next.workdayId || '').slice(0, 120),
       income: finiteNumber(next.income),
       commissionRate: nonNegative(next.commissionRate) == null
         ? 0
@@ -439,7 +450,6 @@
     };
     if (normalized.status !== 'confirmed') {
       normalized.confirmedAt = null;
-      normalized.accountingDate = '';
       normalized.net = null;
     } else if (!normalized.accountingDate) {
       normalized.accountingDate = dayKey(normalized.confirmedAt || normalized.updatedAt || normalized.createdAt);
@@ -1454,6 +1464,7 @@
 
   function estimateSegment(segment, mode = 'asset') {
     if (!segment) return null;
+    mode = billingModeForSegment({ rentalMode: mode }, segment);
     if (BALANCE_MODES.includes(mode)) {
       const breakdown = balanceBreakdown(segment);
       return breakdown.complete ? breakdown.totalFee : null;
@@ -1478,7 +1489,7 @@
   function entryEstimate(entry) {
     if (!entry || !entry.segments.length) return null;
     const mode = estimateMode(entry);
-    const values = entry.segments.map(segment => estimateSegment(segment, mode));
+    const values = entry.segments.map(segment => estimateSegment(segment, billingModeForSegment(entry, segment)));
     if (values.some(value => value == null)) return null;
     return values.reduce((sum, value) => sum + value, 0);
   }
@@ -1518,7 +1529,11 @@
     const segments = entry.segments?.length ? entry.segments : [null];
     const parts = segments.map(segment => ({
       leaseId: segment?.rentalLeaseId || entry.rentalLeaseId || '',
-      amount: entry.rentalMode === 'none' ? 0 : entry.rentalMode === 'manual' && entry.actualRentalFee == null ? null : estimateSegment(segment, estimateMode(entry))
+      amount: entry.rentalMode === 'none'
+        ? 0
+        : billingModeForSegment(entry, segment) === 'manual' && entry.actualRentalFee == null
+          ? null
+          : estimateSegment(segment, billingModeForSegment(entry, segment))
     }));
     // A quick settlement opened from a detailed order must keep that order's
     // segment weights, including equipment charges not present in its quick form.
@@ -1566,37 +1581,35 @@
   function rentalFeeIssues(entry, state) {
     const issues = [];
     if (!entry.billingOption || entry.billingOption === 'unset') issues.push('请选择这次号钱怎么算');
+    let checkedEntry = entry;
+    let wholeIndexes = new Set();
     if (state) {
       const { parts } = quickRentalBooking(state, entry);
       if (parts.length && parts.every(part => part.settledMode === 'whole')) return issues;
-      entry = { ...entry, segments: (entry.segments || []).filter((_, index) => parts[index]?.settledMode !== 'whole') };
+      wholeIndexes = new Set(parts
+        .map((part, index) => part.settledMode === 'whole' ? index : -1)
+        .filter(index => index >= 0));
     }
-    if (entry.rentalMode === 'manual' && entry.actualRentalFee == null) issues.push('还差实际租号费；没有就填 0');
-    if (entry.rentalMode === 'asset' && entry.actualRentalFee == null) {
-      if (!entry.segments.length) issues.push('这笔还没有截图。请补开始和结束截图，或直接填写实际租号费');
-      for (const segment of entry.segments) {
-        const problems = segmentProblems(segment, 'asset');
-        for (const problem of problems) issues.push(`账号段“${segment.accountLabel || '未命名'}”：${problem}`);
+    if (checkedEntry.rentalMode === 'manual' && checkedEntry.actualRentalFee == null) {
+      issues.push('还差实际租号费；没有就填 0');
+    }
+    const segments = checkedEntry.segments || [];
+    const modes = [...new Set((segments.length ? segments : [null])
+      .map(segment => billingModeForSegment(checkedEntry, segment)))];
+    for (const mode of modes) {
+      if (mode === 'none' || mode === 'manual' || checkedEntry.actualRentalFee != null) continue;
+      const matching = segments.filter((segment, index) =>
+        !wholeIndexes.has(index) && billingModeForSegment(checkedEntry, segment) === mode
+      );
+      if (!matching.length) {
+        if (mode === 'asset') issues.push('这笔还没有截图。请补开始和结束截图，或直接填写实际租号费');
+        if (mode === 'cash-items') issues.push('这笔旧账还没有截图。请补截图，或直接填写实际租号费');
+        if (mode === 'balance-items') issues.push('这笔还没有四张截图。请补截图，或直接填写实际租号费');
+        if (mode === 'balance-manual') issues.push('这笔还没有账号段，请添加一个再填写资产和哈夫币');
+        continue;
       }
-    }
-    if (entry.rentalMode === 'cash-items' && entry.actualRentalFee == null) {
-      if (!entry.segments.length) issues.push('这笔旧账还没有截图。请补截图，或直接填写实际租号费');
-      for (const segment of entry.segments) {
-        const problems = segmentProblems(segment, 'cash-items');
-        for (const problem of problems) issues.push(`账号段“${segment.accountLabel || '未命名'}”：${problem}`);
-      }
-    }
-    if (entry.rentalMode === 'balance-items' && entry.actualRentalFee == null) {
-      if (!entry.segments.length) issues.push('这笔还没有四张截图。请补截图，或直接填写实际租号费');
-      for (const segment of entry.segments) {
-        const problems = segmentProblems(segment, 'balance-items');
-        for (const problem of problems) issues.push(`账号段“${segment.accountLabel || '未命名'}”：${problem}`);
-      }
-    }
-    if (entry.rentalMode === 'balance-manual' && entry.actualRentalFee == null) {
-      if (!entry.segments.length) issues.push('这笔还没有账号段，请添加一个再填写资产和哈夫币');
-      for (const segment of entry.segments) {
-        const problems = segmentProblems(segment, 'balance-manual');
+      for (const segment of matching) {
+        const problems = segmentProblems(segment, mode);
         for (const problem of problems) issues.push(`账号段“${segment.accountLabel || '未命名'}”：${problem}`);
       }
     }
@@ -1939,6 +1952,10 @@
       ? input.fillMethod
       : fillMethodForMode(entry.rentalMode);
     entry.rentalLeaseId = String(input.rentalLeaseId ?? entry.rentalLeaseId ?? '').slice(0, 120);
+    entry.workdayId = String(input.workdayId ?? entry.workdayId ?? '').slice(0, 120);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(input.accountingDate || ''))) {
+      entry.accountingDate = input.accountingDate;
+    }
     entry.billingRuleVersion = BALANCE_MODES.includes(entry.rentalMode) ? 2 : (entry.billingRuleVersion === 2 ? 1 : (entry.billingRuleVersion || 1));
     entry.actualRentalFee = input.actualRentalFee === '' || input.actualRentalFee == null ? null : nonNegative(input.actualRentalFee);
     entry.otherExpenses = input.otherExpenses === '' || input.otherExpenses == null ? 0 : nonNegative(input.otherExpenses);
@@ -1946,12 +1963,17 @@
     entry.segments = Array.isArray(input.segments) ? input.segments.map((segment, index) => normalizeSegment({
       ...(entry.segments.find(item => item.id === segment.id) || entry.segments[index] || {}),
       ...segment,
+      billingMode: segment.billingMode || entry.rentalMode,
       ...(entry.rentalLeaseId ? { rentalLeaseId: segment.rentalLeaseId || entry.rentalLeaseId } : {})
     }, now, idFactory)) : entry.segments;
     if (next.quickActiveSegment?.entryId === entry.id && !entry.segments.some(segment => segment.id === next.quickActiveSegment.segmentId)) delete next.quickActiveSegment;
     for (const segment of entry.segments) {
-      segment.estimatedFee = estimateSegment(segment, entry.rentalMode);
-      segment.reviewReason = tracksReview(entry.rentalMode) ? segmentReviewReason(segment, entry.rentalMode) : '';
+      const mode = billingModeForSegment(entry, segment);
+      segment.estimatedFee = estimateSegment(segment, mode);
+      segment.reviewReason = tracksReview(mode) ? segmentReviewReason(segment, mode) : '';
+    }
+    if (entry.segments.some(segment => BALANCE_MODES.includes(billingModeForSegment(entry, segment)))) {
+      entry.billingRuleVersion = 2;
     }
     entry.updatedAt = now;
     if (options.confirm) {
@@ -1961,7 +1983,11 @@
         entry.confirmedAt = previousConfirmedAt || now;
         entry.accountingDate = previousAccountingDate || dayKey(previousConfirmedAt || now);
       } else {
-        const requestedDate = /^\d{4}-\d{2}-\d{2}$/.test(String(input.accountingDate || '')) ? input.accountingDate : '';
+        const workdayBusinessDate = (next.workdays || [])
+          .find(workday => String(workday?.id || '') === String(entry.workdayId || ''))?.businessDate || '';
+        const requestedDate = /^\d{4}-\d{2}-\d{2}$/.test(String(input.accountingDate || entry.accountingDate || workdayBusinessDate || ''))
+          ? (input.accountingDate || entry.accountingDate || workdayBusinessDate)
+          : '';
         entry.confirmedAt = now;
         entry.accountingDate = requestedDate || dayKey(now);
       }
@@ -1972,7 +1998,6 @@
     } else {
       entry.status = entry.segments.some(segment => segment.endedAt) ? 'review' : 'draft';
       entry.confirmedAt = null;
-      entry.accountingDate = '';
       entry.net = null;
     }
     return { state: next, entry: findEntry(next, entry.id) };
@@ -2120,6 +2145,7 @@
   }
 
   function segmentPending(segment, mode) {
+    mode = billingModeForSegment({ rentalMode: mode }, segment);
     if (mode === 'balance-manual') return segmentProblems(segment, 'balance-manual').length > 0;
     if (mode === 'balance-items') {
       if (!segment.endedAt) return true;
@@ -2131,6 +2157,259 @@
     }
     if (!segment.endShot) return true;
     return segment.startTotal == null || segment.endTotal == null || segment.endTotal > segment.startTotal;
+  }
+
+  function accountingLedgerApi() {
+    if (root?.QingchangAccountingLedger) return root.QingchangAccountingLedger;
+    if (typeof require === 'function') return require('./accounting-ledger.js');
+    return null;
+  }
+
+  function workdayStatsApi() {
+    if (root?.QingchangWorkdayStats) return root.QingchangWorkdayStats;
+    if (typeof require === 'function') return require('./workday-stats-model.js');
+    return null;
+  }
+
+  function leaseIsActive(lease) {
+    return Boolean(lease && !lease.returnedAt && !lease.archivedAt);
+  }
+
+  function inferredLeaseBillingMode(lease) {
+    const candidates = [lease?.billingMode, lease?.rentalMode, lease?.defaultBillingMode];
+    for (const candidate of candidates) {
+      if (VALID_MODES.includes(candidate)) return candidate;
+      if (candidate === 'coin' || candidate === 'pure-coin') return 'balance-manual';
+      if (candidate === 'actual') return 'manual';
+    }
+    if (Number(lease?.defaultCoinPerYuan) > 0 || lease?.initialHaufcoin != null) return 'balance-manual';
+    if (lease?.initialTotalAsset != null) return 'asset';
+    return 'balance-manual';
+  }
+
+  function latestLeaseForQuickEntries(state, activeIds) {
+    const entries = [...(state?.quickEntries || [])]
+      .filter(entry => entry && !entry.sample)
+      .sort((a, b) =>
+        Date.parse(b.updatedAt || b.confirmedAt || b.createdAt || 0) -
+        Date.parse(a.updatedAt || a.confirmedAt || a.createdAt || 0)
+      );
+    for (const entry of entries) {
+      const ids = [...new Set([
+        ...(entry.segments || []).map(segment => segment?.rentalLeaseId).filter(Boolean),
+        entry.rentalLeaseId
+      ].filter(Boolean))];
+      for (let index = ids.length - 1; index >= 0; index -= 1) {
+        if (activeIds.has(ids[index])) return ids[index];
+      }
+    }
+    return '';
+  }
+
+  function preferredActiveLease(state) {
+    const active = (state?.rentalLeases || []).filter(leaseIsActive);
+    if (!active.length) {
+      return { lease: null, balance: null, billingMode: 'none', cashRate: null, lowBalance: false };
+    }
+    const activeIds = new Set(active.map(lease => lease.id));
+    const recentId = latestLeaseForQuickEntries(state, activeIds);
+    const recent = recentId ? active.find(lease => lease.id === recentId) : null;
+    const lease = recent || [...active].sort((a, b) =>
+      Date.parse(b.createdAt || b.updatedAt || 0) - Date.parse(a.createdAt || a.updatedAt || 0)
+    )[0];
+    const billingMode = inferredLeaseBillingMode(lease);
+    const A = accountingLedgerApi();
+    const balanceSummary = A?.leaseBalanceSummary(state, lease) || null;
+    const balance = billingMode === 'asset'
+      ? balanceSummary?.currentTotalAsset ?? balanceSummary?.currentHaufcoin ?? null
+      : balanceSummary?.currentHaufcoin ?? balanceSummary?.currentTotalAsset ?? null;
+    const cashRate = nonNegative(lease.defaultCoinPerYuan);
+    const lowBalance = billingMode === 'asset'
+      ? balance === 0
+      : balance != null && balance <= 10000000;
+    return {
+      lease,
+      balance,
+      billingMode,
+      cashRate,
+      lowBalance
+    };
+  }
+
+  function ensureLinearWorkday(state, now) {
+    const W = workdayStatsApi();
+    if (W?.ensureActiveWorkday) return W.ensureActiveWorkday(state, now);
+    const next = clone(state || {});
+    next.workdays = Array.isArray(next.workdays) ? next.workdays : [];
+    const existing = [...next.workdays]
+      .filter(workday => workday?.status === 'active')
+      .sort((a, b) => Date.parse(b.openedAt || 0) - Date.parse(a.openedAt || 0))[0];
+    if (existing) return { state: next, workday: existing, created: false };
+    const workday = {
+      id: `workday-${now.replace(/[-:.TZ]/g, '')}-${Math.random().toString(36).slice(2, 7)}`,
+      businessDate: dayKey(now),
+      openedAt: now,
+      closedAt: '',
+      status: 'active'
+    };
+    next.workdays.unshift(workday);
+    return { state: next, workday, created: true };
+  }
+
+  function linearSegmentForLease(lease, startBalance, mode, now, idFactory) {
+    const start = nonNegative(startBalance);
+    return normalizeSegment({
+      id: idFactory(),
+      rentalLeaseId: lease.id,
+      rentalPlatform: lease.platform || '',
+      rentalRegion: lease.region || '',
+      rentalLoginAccount: lease.loginAccount || '',
+      rentalRemark: lease.remark || '',
+      accountLabel: lease.remark || lease.loginAccount || '租号',
+      startedAt: now,
+      useStartedAt: now,
+      startedBy: 'linear',
+      billingMode: mode,
+      linearStartBalance: start,
+      startCashBalance: mode === 'asset' ? null : start,
+      startCashManual: mode === 'asset' ? null : start,
+      startTotal: mode === 'asset' ? start : null,
+      startTotalManual: mode === 'asset' ? start : null,
+      ratioCoinPerYuan: nonNegative(lease.defaultCoinPerYuan),
+      suitPrice: nonNegative(lease.defaultSuitPrice),
+      suitPriceUnit: lease.defaultSuitPriceUnit || '',
+      suitBillingMode: lease.suitBillingMode === 'split' ? 'split' : 'suit',
+      helmetPrice: nonNegative(lease.defaultHelmetPrice),
+      helmetPriceUnit: lease.defaultHelmetPriceUnit || '',
+      armorPrice: nonNegative(lease.defaultArmorPrice),
+      armorPriceUnit: lease.defaultArmorPriceUnit || '',
+      ammoPrice: nonNegative(lease.defaultAmmoPrice),
+      ammoPriceUnit: lease.defaultAmmoPriceUnit || ''
+    }, now, idFactory);
+  }
+
+  function createLinearStartDraft(state, input = {}) {
+    const requestedNow = input.now || new Date();
+    const parsedNow = requestedNow instanceof Date ? requestedNow : new Date(requestedNow);
+    const now = Number.isNaN(parsedNow.getTime()) ? new Date().toISOString() : parsedNow.toISOString();
+    const idFactory = input.idFactory || makeId;
+    const lease = (state?.rentalLeases || []).find(item => item?.id === input.leaseId);
+    if (!lease || !leaseIsActive(lease)) throw new Error('请选择一个仍可使用的租号');
+    const duplicate = (state?.quickEntries || []).find(entry =>
+      entry.status !== 'confirmed' &&
+      (entry.segments || []).some(segment => !segment.endedAt && segment.rentalLeaseId === lease.id)
+    );
+    if (duplicate) throw new Error('这个租号已有进行中的记录，请继续当前记录');
+
+    const workdayResult = ensureLinearWorkday(state, now);
+    const next = workdayResult.state;
+    const mode = inferredLeaseBillingMode(lease);
+    const quick = next.settings?.quick || defaultQuickSettings();
+    let balance = input.startBalance === '' || input.startBalance == null
+      ? null
+      : nonNegative(input.startBalance);
+    if (balance == null) {
+      const A = accountingLedgerApi();
+      const summary = A?.leaseBalanceSummary(next, lease);
+      balance = mode === 'asset'
+        ? summary?.currentTotalAsset ?? summary?.currentHaufcoin ?? null
+        : summary?.currentHaufcoin ?? summary?.currentTotalAsset ?? null;
+    }
+    const entry = emptyEntry(now, idFactory);
+    entry.status = 'draft';
+    entry.workdayId = workdayResult.workday.id;
+    entry.accountingDate = workdayResult.workday.businessDate;
+    entry.income = input.income === '' || input.income == null ? null : nonNegative(input.income);
+    entry.commissionRate = domain.normalizeCommissionRate(
+      input.commissionRate == null ? quick.defaultCommissionRate : input.commissionRate
+    ) ?? 0;
+    entry.splitCount = domain.normalizeSplitCount(input.splitCount ?? quick.defaultSplitCount);
+    entry.rentalMode = mode;
+    entry.billingOption = billingOptionForMode(mode);
+    entry.fillMethod = 'manual';
+    entry.rentalLeaseId = lease.id;
+    entry.note = String(input.note || '').slice(0, 500);
+    const segment = linearSegmentForLease(lease, balance, mode, now, idFactory);
+    segment.estimatedFee = estimateSegment(segment, mode);
+    entry.segments = [segment];
+    entry.billingRuleVersion = BALANCE_MODES.includes(mode) ? 2 : 1;
+    next.quickEntries = Array.isArray(next.quickEntries) ? next.quickEntries : [];
+    next.quickEntries.unshift(entry);
+    next.quickActiveSegment = { entryId: entry.id, segmentId: segment.id, at: now };
+    return {
+      state: next,
+      entry: next.quickEntries.find(item => item.id === entry.id),
+      workday: workdayResult.workday,
+      workdayCreated: workdayResult.created,
+      lease,
+      balance
+    };
+  }
+
+  function switchLeaseInDraft(state, entryId, input = {}) {
+    const requestedNow = input.now || new Date();
+    const parsedNow = requestedNow instanceof Date ? requestedNow : new Date(requestedNow);
+    const now = Number.isNaN(parsedNow.getTime()) ? new Date().toISOString() : parsedNow.toISOString();
+    const idFactory = input.idFactory || makeId;
+    const next = clone(state);
+    const entry = findEntry(next, entryId);
+    if (!entry || entry.status === 'confirmed') throw new Error('找不到可换号的进行中记录');
+    const segments = entry.segments || [];
+    const current = segments.at(-1);
+    if (!current || current.endedAt) throw new Error('当前记录没有可换号的进行中账号段');
+    if (!input.nextLeaseId || input.nextLeaseId === current.rentalLeaseId) {
+      throw new Error('请选择另一个租号继续这单');
+    }
+    const nextLease = (next.rentalLeases || []).find(lease => lease?.id === input.nextLeaseId);
+    if (!nextLease || !leaseIsActive(nextLease)) throw new Error('新租号已退号、归档或不存在');
+    const oldEndBalance = nonNegative(input.oldEndBalance);
+    if (input.oldEndBalance === '' || input.oldEndBalance == null || oldEndBalance == null) {
+      throw new Error('请填写旧号结束余额；已打空请填 0');
+    }
+    const oldMode = billingModeForSegment(entry, current);
+    current.endedAt = now;
+    current.useEndedAt = now;
+    current.linearEndBalance = oldEndBalance;
+    if (oldMode === 'asset') {
+      current.endTotal = oldEndBalance;
+      current.endTotalManual = oldEndBalance;
+      current.endTotalAt = now;
+      current.endTotalSource = 'manual';
+    } else if (oldMode !== 'manual') {
+      current.endCashBalance = oldEndBalance;
+      current.endCashManual = oldEndBalance;
+      current.endCashAt = now;
+      current.endCashSource = 'manual';
+    }
+    current.estimatedFee = estimateSegment(current, oldMode);
+    current.reviewReason = tracksReview(oldMode) ? segmentReviewReason(current, oldMode) : '';
+
+    const nextMode = inferredLeaseBillingMode(nextLease);
+    let nextBalance = input.nextStartBalance === '' || input.nextStartBalance == null
+      ? null
+      : nonNegative(input.nextStartBalance);
+    if (nextBalance == null) {
+      const A = accountingLedgerApi();
+      const summary = A?.leaseBalanceSummary(next, nextLease);
+      nextBalance = nextMode === 'asset'
+        ? summary?.currentTotalAsset ?? summary?.currentHaufcoin ?? null
+        : summary?.currentHaufcoin ?? summary?.currentTotalAsset ?? null;
+    }
+    const segment = linearSegmentForLease(nextLease, nextBalance, nextMode, now, idFactory);
+    segment.estimatedFee = estimateSegment(segment, nextMode);
+    entry.segments.push(segment);
+    entry.status = 'draft';
+    entry.updatedAt = now;
+    entry.net = null;
+    if (BALANCE_MODES.includes(nextMode)) entry.billingRuleVersion = 2;
+    next.quickActiveSegment = { entryId: entry.id, segmentId: segment.id, at: now };
+    return {
+      state: next,
+      entry: next.quickEntries.find(item => item.id === entry.id),
+      previousLease: (next.rentalLeases || []).find(lease => lease.id === current.rentalLeaseId) || null,
+      nextLease,
+      nextBalance
+    };
   }
 
   function summary(state, todayKey = dayKey()) {
@@ -2164,6 +2443,7 @@
     fillMethodForMode,
     modeForBilling,
     storedBillingOption,
+    billingModeForSegment,
     defaultShortcuts,
     emptyEntry,
     normalizeEntry,
@@ -2218,6 +2498,9 @@
     screenshotFileRefs,
     confirmedScreenshotAttachments,
     shotHasImage,
+    preferredActiveLease,
+    createLinearStartDraft,
+    switchLeaseInDraft,
     summary,
     summarizeOcr,
     dayKey

@@ -1,4 +1,3 @@
-const { nativeResource } = require('./test-support/native-resources');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -95,7 +94,7 @@ test('#11 a short write followed by ENOSPC retains the batch and does not duplic
 
 test('#17 a playable MP4 with an oversized moov and a late track remains discoverable', t => {
   const dir=temporary(t), file=path.join(dir,'长索引.mp4');
-  const ffmpeg=nativeResource('recording','ffmpeg','ffmpeg.exe');
+  const ffmpeg=path.join(__dirname,'vendor','recording','ffmpeg','ffmpeg.exe');
   const made=spawnSync(ffmpeg,['-v','error','-f','lavfi','-i','color=c=blue:s=320x180:r=30:d=1',
     '-c:v','libopenh264','-pix_fmt','yuv420p','-y',file],{encoding:'utf8',windowsHide:true,timeout:10000});
   assert.equal(made.status,0,made.error?.message||made.stderr);
@@ -199,7 +198,7 @@ test('#21 canceled quit gates leave the capture running and will-quit closes it 
     frameRepair:{isBusy:()=>busy},
     mainWindow:{isDestroyed:()=>false,isVisible:()=>true,show(){},close(){closes++;},webContents:{send(){}}},
     closeApproved:false,explicitQuit:false,pendingCloseRemember:false,closeDialog:null,closeRequested:false,pendingCloseAction:'',
-    toolkit:null,screenMonitor:null,performanceCapture:null,recordingService:null,highlightCutService:null,gameSessionService:null,
+    toolkit:null,screenMonitor:null,performanceCapture:null,recordingService:null,highlightCutService:null,rifeEngineService:null,gameSessionService:null,
     updaterStartupTimer:null,appUpdater:null,telemetryService:null,rapidOcr:null,tray:null,nvidiaVibrance:null,copyTimer:null,copiedSecret:'',
     showBusinessDialog(){},
     clearTimeout,shortcutManager:{shutdown(){}}

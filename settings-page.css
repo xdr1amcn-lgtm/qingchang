@@ -186,7 +186,7 @@
 
 .settings-price-control{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .settings-price-control input{width:130px}
-.settings-price-control select{min-width:110px}
+.settings-price-control select{min-width:108px;padding-right:28px}
 .settings-price-control input,.settings-price-control select{height:34px}
 .settings-danger-zone{margin:28px 0 4px;border:1px solid #e8c9ca;border-radius:10px;background:#fffafa;padding:17px 18px 15px}
 .settings-danger-zone>header{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;padding-bottom:12px;border-bottom:1px solid #f0d9da}

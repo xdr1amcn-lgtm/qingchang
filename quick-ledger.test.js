@@ -685,3 +685,118 @@ test('cleaning confirmed screenshot attachments preserves values, fees, net inco
   assert.ok(!problems.includes('还差开始哈夫币余额截图'));
   assert.equal(Q.clearConfirmedScreenshotImages(result.state).releasedBytes, 0);
 });
+
+test('linear start draft inherits the active lease balance and keeps workday metadata on the draft', () => {
+  const state = baseState();
+  state.settings.quick.defaultCommissionRate = 12.5;
+  state.settings.quick.defaultSplitCount = 2;
+  state.rentalLeases = [{
+    id: 'lease-linear',
+    remark: '验收号',
+    loginAccount: 'abc',
+    defaultCoinPerYuan: 200000,
+    initialHaufcoin: 100000000,
+    settlementMode: 'per-order',
+    returnedAt: '',
+    archivedAt: '',
+    createdAt: '2026-12-01T08:00:00.000Z'
+  }];
+  const result = Q.createLinearStartDraft(state, {
+    leaseId: 'lease-linear',
+    now: '2026-12-02T13:00:00.000Z'
+  });
+  assert.equal(result.entry.status, 'draft');
+  assert.equal(result.entry.income, null);
+  assert.equal(result.entry.workdayId, result.workday.id);
+  assert.equal(result.entry.accountingDate, result.workday.businessDate);
+  assert.equal(result.entry.commissionRate, 12.5);
+  assert.equal(result.entry.splitCount, 2);
+  assert.equal(result.entry.segments.length, 1);
+  assert.equal(result.entry.segments[0].startCashBalance, 100000000);
+  assert.equal(result.entry.segments[0].endCashBalance, null);
+  assert.equal(result.entry.segments[0].ratioCoinPerYuan, 200000);
+  const normalized = Q.normalizeEntry(result.entry);
+  assert.equal(normalized.workdayId, result.workday.id);
+  assert.equal(normalized.accountingDate, result.workday.businessDate);
+  const preferred = Q.preferredActiveLease(result.state);
+  assert.equal(preferred.lease.id, 'lease-linear');
+  assert.equal(preferred.balance, 100000000);
+  assert.equal(preferred.billingMode, 'balance-manual');
+  assert.equal(preferred.cashRate, 200000);
+  assert.equal(preferred.lowBalance, false);
+});
+
+test('switching leases inside one draft accepts a zero ending balance and keeps both fees separate', () => {
+  const state = baseState();
+  state.settings.quick.defaultCommissionRate = 0;
+  state.settings.quick.defaultSplitCount = 1;
+  state.rentalLeases = [
+    {
+      id: 'lease-a', remark: 'A号', defaultCoinPerYuan: 200000,
+      initialHaufcoin: 100000000, settlementMode: 'per-order', returnedAt: '', archivedAt: '',
+      createdAt: '2026-12-01T08:00:00.000Z'
+    },
+    {
+      id: 'lease-b', remark: 'B号', defaultCoinPerYuan: 400000,
+      initialHaufcoin: 80000000, settlementMode: 'per-order', returnedAt: '', archivedAt: '',
+      createdAt: '2026-12-02T08:00:00.000Z'
+    }
+  ];
+  const started = Q.createLinearStartDraft(state, {
+    leaseId: 'lease-a',
+    commissionRate: 15,
+    splitCount: 2,
+    now: '2026-12-02T10:00:00.000Z',
+    idFactory: (() => {
+      const ids = ['entry-linear', 'segment-a'];
+      return () => ids.shift();
+    })()
+  });
+  const switched = Q.switchLeaseInDraft(started.state, started.entry.id, {
+    oldEndBalance: 0,
+    nextLeaseId: 'lease-b',
+    now: '2026-12-02T11:00:00.000Z',
+    idFactory: () => 'segment-b'
+  });
+  assert.equal(switched.entry.segments.length, 2);
+  assert.equal(switched.entry.segments[0].endCashBalance, 0);
+  assert.equal(switched.entry.segments[0].endedAt, '2026-12-02T11:00:00.000Z');
+  assert.equal(switched.entry.segments[1].rentalLeaseId, 'lease-b');
+  assert.equal(switched.entry.segments[1].billingMode, 'balance-manual');
+  assert.equal(switched.entry.segments[1].ratioCoinPerYuan, 400000);
+  assert.equal(switched.entry.segments[1].startCashBalance, 80000000);
+  assert.equal(switched.entry.segments[1].endCashBalance, null);
+  assert.equal(switched.entry.commissionRate, 15);
+  assert.equal(switched.entry.splitCount, 2);
+
+  const entry = switched.entry;
+  entry.segments[1].endCashBalance = 40000000;
+  entry.segments[1].endCashManual = 40000000;
+  entry.segments[1].endCashAt = '2026-12-02T12:00:00.000Z';
+  entry.segments[1].endCashSource = 'manual';
+  entry.segments[1].endedAt = '2026-12-02T12:00:00.000Z';
+  entry.accountingDate = '';
+  const confirmed = Q.saveEntry(switched.state, entry.id, {
+    income: 1400,
+    commissionRate: entry.commissionRate,
+    splitCount: entry.splitCount,
+    rentalMode: entry.rentalMode,
+    billingOption: entry.billingOption,
+    fillMethod: 'manual',
+    rentalLeaseId: entry.rentalLeaseId,
+    workdayId: entry.workdayId,
+    actualRentalFee: null,
+    otherExpenses: 0,
+    note: '',
+    segments: entry.segments
+  }, { confirm: true, now: '2026-12-02T12:01:00.000Z' });
+  const booking = Q.quickRentalBooking(confirmed.state, confirmed.entry);
+  assert.deepEqual(booking.parts.map(part => [part.leaseId, part.amount, part.bookedCost]), [
+    ['lease-a', 500, 500],
+    ['lease-b', 100, 100]
+  ]);
+  assert.equal(booking.bookedCost, 600);
+  assert.equal(confirmed.entry.net, -5);
+  assert.equal(confirmed.entry.accountingDate, started.workday.businessDate);
+  assert.equal(confirmed.entry.workdayId, started.workday.id);
+});

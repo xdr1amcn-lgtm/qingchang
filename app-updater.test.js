@@ -7,7 +7,8 @@ const fsSync = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { EventEmitter } = require('node:events');
+const http = require('node:http');
+const { EventEmitter, once } = require('node:events');
 const {
   compareVersions,
   validateManifest,
@@ -330,6 +331,7 @@ test('download falls back across mirrors and reuses a verified cache', async t =
     userDataDir: dataDir,
     feedUrls: ['https://updates.invalid/latest.json'],
     allowLocalhost: false,
+    retryDelayMs: 1,
     onStatus: status => statuses.push(status),
     fetchImpl: async url => {
       calls.push(url);
@@ -347,13 +349,14 @@ test('download falls back across mirrors and reuses a verified cache', async t =
   assert.deepEqual(await fs.readFile(finalFile), bytes);
   assert.equal((await fs.stat(finalFile)).size, bytes.length);
   assert.equal(fsSync.existsSync(`${finalFile}.part`), false);
+  assert.equal(calls.filter(url => url === manifest.installer.url).length, 6);
   assert.equal(calls.filter(url => url === manifest.installer.mirrors[0]).length, 1);
   assert.ok(statuses.some(status => status.phase === 'downloading' && status.downloadedBytes > 0));
   await updater.downloadUpdate();
   assert.equal(calls.filter(url => url === manifest.installer.mirrors[0]).length, 1, '缓存不应重复下载');
 });
 
-test('wrong SHA-256 or short response is rejected and partial files are removed', async t => {
+test('wrong SHA-256 is rejected and partial files are removed', async t => {
   const dataDir = await tempDirectory(t);
   const bytes = Buffer.concat([Buffer.from('MZ'), Buffer.alloc(256, 3)]);
   const manifest = manifestFor(bytes, {
@@ -368,11 +371,11 @@ test('wrong SHA-256 or short response is rejected and partial files are removed'
     feedUrls: ['https://updates.invalid/latest.json'],
     fetchImpl: async url => {
       if (url === 'https://updates.invalid/latest.json') return new Response(JSON.stringify(manifest));
-      return new Response(bytes.subarray(0, 100), { status: 200 });
+      return new Response(bytes, { status: 200 });
     }
   });
   await updater.checkForUpdates();
-  await assert.rejects(updater.downloadUpdate(), /大小/);
+  await assert.rejects(updater.downloadUpdate(), /校验失败/);
   const updatesDir = path.join(dataDir, 'updates');
   const files = await fs.readdir(updatesDir).catch(() => []);
   assert.deepEqual(files, []);
@@ -419,6 +422,269 @@ test('cancelDownload cleans the partial file', async t => {
   clearInterval(interval);
   assert.equal(updater.getStatus().phase, 'cancelled');
   assert.equal(fsSync.existsSync(path.join(dataDir, 'updates', 'qingchang-0.16.0-setup.exe.part')), false);
+});
+
+async function downloadFixture(t, respond, options = {}, installer = {}) {
+  const dataDir = await tempDirectory(t);
+  const bytes = Buffer.concat([Buffer.from('MZ'), Buffer.alloc(2048, 23)]);
+  const manifest = manifestFor(bytes, { installer: { mirrors: [], ...installer } });
+  const feed = 'https://updates.invalid/latest.json';
+  const calls = [];
+  const statuses = [];
+  const updater = createAppUpdater({
+    currentVersion: '0.15.2',
+    userDataDir: dataDir,
+    feedUrls: [feed],
+    retryDelayMs: 1,
+    onStatus: status => statuses.push(status),
+    fetchImpl: async (url, init) => {
+      if (url === feed) return Response.json(manifest);
+      assert.ok([manifest.installer.url, ...manifest.installer.mirrors].includes(url), url);
+      const request = { url, range: init.headers.Range, signal: init.signal };
+      calls.push(request);
+      return respond(request, bytes, calls.length);
+    },
+    ...options
+  });
+  const file = path.join(dataDir, 'updates', 'qingchang-0.16.0-setup.exe');
+  const part = `${file}.part`;
+  const meta = `${part}.meta.json`;
+  const metadata = { version: manifest.version, size: bytes.length, sha256: sha256(bytes) };
+  async function seed(contents, overrides = {}) {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(part, contents);
+    await fs.writeFile(meta, JSON.stringify({ ...metadata, ...overrides }));
+  }
+  async function assertReady() {
+    assert.equal((await updater.downloadUpdate()).phase, 'ready');
+    assert.deepEqual(await fs.readFile(file), bytes);
+    assert.equal((await verifyInstallerFile(file, manifest.installer)).ok, true);
+    assert.deepEqual(await fs.readdir(path.dirname(file)), [path.basename(file)]);
+  }
+  await updater.checkForUpdates();
+  return { updater, bytes, calls, statuses, file, part, meta, metadata, seed, assertReady };
+}
+
+function remainingResponse(bytes, start, { status = 206, range, length, body } = {}) {
+  return new Response(body || bytes.subarray(start), {
+    status,
+    headers: {
+      'content-range': range ?? `bytes ${start}-${bytes.length - 1}/${bytes.length}`,
+      'content-length': String(length ?? bytes.length - start)
+    }
+  });
+}
+
+test('early EOF and idle body both reconnect with the exact persisted offset', async t => {
+  for (const kind of ['early EOF', 'idle body']) {
+    await t.test(kind, async t => {
+      const firstSize = 79;
+      const fixture = await downloadFixture(t, (_, bytes, count) => {
+        if (count > 1) return remainingResponse(bytes, firstSize);
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(bytes.subarray(0, firstSize));
+            if (kind === 'early EOF') controller.close();
+          }
+        }), { headers: { 'content-length': String(bytes.length) } });
+      }, { idleTimeoutMs: 250, maxRetries: 1 });
+      await fixture.assertReady();
+      assert.deepEqual(fixture.calls.map(call => call.range), [undefined, 'bytes=79-']);
+      const retry = fixture.statuses.find(status => status.message.includes('第 1/1 次'));
+      assert.equal(retry?.phase, 'downloading');
+      assert.equal(retry?.downloadedBytes, firstSize);
+      assert.equal(retry?.bytesPerSecond, 0);
+    });
+  }
+});
+
+test('localhost socket loss resumes the verified package using the actual HTTP request', { timeout: 8000 }, async t => {
+  const directory = await tempDirectory(t);
+  const bytes = Buffer.concat([Buffer.from('MZ'), Buffer.alloc(2048, 23)]);
+  const firstSize = 79;
+  const ranges = [];
+  let interruptedResponse;
+  const server = http.createServer((req, res) => {
+    if (req.url === '/latest.json') {
+      res.end(JSON.stringify(manifestFor(bytes, { installer: { url: '/setup.exe', mirrors: [] } })));
+      return;
+    }
+    ranges.push(req.headers.range);
+    if (ranges.length === 1) {
+      interruptedResponse = res;
+      res.writeHead(200, { 'Content-Length': bytes.length });
+      res.write(bytes.subarray(0, firstSize));
+      return;
+    }
+    res.writeHead(206, {
+      'Content-Range': `bytes ${firstSize}-${bytes.length - 1}/${bytes.length}`,
+      'Content-Length': bytes.length - firstSize
+    });
+    res.end(bytes.subarray(firstSize));
+  });
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise(resolve => server.close(resolve));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const updater = createAppUpdater({
+    currentVersion: '0.15.2',
+    userDataDir: directory,
+    feedUrls: [`http://127.0.0.1:${server.address().port}/latest.json`],
+    allowLocalhost: true,
+    idleTimeoutMs: 2500,
+    maxRetries: 1,
+    retryDelayMs: 1,
+    onStatus(status) {
+      if (status.downloadedBytes === firstSize && interruptedResponse) {
+        interruptedResponse.destroy();
+        interruptedResponse = null;
+      }
+    }
+  });
+  await updater.checkForUpdates();
+  assert.equal((await updater.downloadUpdate()).phase, 'ready');
+  assert.deepEqual(ranges, [undefined, 'bytes=79-']);
+  assert.deepEqual(await fs.readFile(path.join(directory, 'updates', 'qingchang-0.16.0-setup.exe')), bytes);
+});
+
+test('slow continuous download has no default wall-clock limit and honors an explicit one', async t => {
+  const slow = (_, bytes) => {
+    let start = 0;
+    return new Response(new ReadableStream({
+      async pull(controller) {
+        await new Promise(resolve => setTimeout(resolve, 30));
+        controller.enqueue(bytes.subarray(start, start + 400));
+        start += 400;
+        if (start >= bytes.length) controller.close();
+      }
+    }, { highWaterMark: 0 }));
+  };
+  const normal = await downloadFixture(t, slow, { idleTimeoutMs: 750, maxRetries: 0 });
+  const start = Date.now();
+  await normal.assertReady();
+  assert.ok(Date.now() - start >= 150);
+  const limited = await downloadFixture(t, slow, { downloadTimeoutMs: 75, idleTimeoutMs: 750, maxRetries: 0 });
+  await assert.rejects(limited.updater.downloadUpdate(), /下载更新超时/);
+  assert.equal(limited.updater.getStatus().phase, 'error');
+});
+
+test('exhausted retries retain both files and actual progress for a later download', async t => {
+  const firstSize = 79;
+  const f = await downloadFixture(t, (_, bytes, count) => {
+    if (count === 1) return new Response(bytes.subarray(0, firstSize));
+    if (count < 4) return new Response(null, { status: 503 });
+    return remainingResponse(bytes, firstSize);
+  }, { maxRetries: 2 });
+  await assert.rejects(f.updater.downloadUpdate(), /已保留已下载进度/);
+  assert.equal(f.updater.getStatus().phase, 'error');
+  assert.equal(f.updater.getStatus().downloadedBytes, firstSize);
+  assert.equal(f.updater.getStatus().percent, firstSize / f.bytes.length * 100);
+  assert.deepEqual(await fs.readFile(f.part), f.bytes.subarray(0, firstSize));
+  assert.deepEqual(JSON.parse(await fs.readFile(f.meta, 'utf8')), f.metadata);
+  await f.assertReady();
+  assert.deepEqual(f.calls.map(call => call.range), [undefined, 'bytes=79-', 'bytes=79-', 'bytes=79-']);
+});
+
+test('a full response to a resume request replaces the previous file', async t => {
+  const f = await downloadFixture(t, (_, bytes) => new Response(bytes), { maxRetries: 0 });
+  await f.seed(Buffer.alloc(79, 99));
+  await f.assertReady();
+  assert.deepEqual(f.calls.map(call => call.range), ['bytes=79-']);
+  assert.ok(f.statuses.some((s, i) => s.phase === 'downloading' && s.downloadedBytes === 0 &&
+    f.statuses[i - 1]?.downloadedBytes === 79));
+});
+
+test('unsatisfiable and malformed ranges restart cleanly without appending', async t => {
+  const invalid = [
+    () => new Response(null, { status: 416 }),
+    bytes => remainingResponse(bytes, 79, { range: 'bytes nonsense' }),
+    bytes => remainingResponse(bytes, 78),
+    bytes => remainingResponse(bytes, 79, { range: `bytes 79-${bytes.length - 2}/${bytes.length}` }),
+    bytes => remainingResponse(bytes, 79, { range: `bytes 79-${bytes.length - 1}/${bytes.length + 1}` }),
+    bytes => remainingResponse(bytes, 79, { length: bytes.length - 80 })
+  ];
+  for (const badResponse of invalid) {
+    const f = await downloadFixture(t, (_, bytes, count) => count === 1 ? badResponse(bytes) : new Response(bytes),
+      { maxRetries: 0 });
+    await f.seed(Buffer.alloc(79, 99));
+    await f.assertReady();
+    assert.deepEqual(f.calls.map(call => call.range), ['bytes=79-', undefined]);
+  }
+});
+
+test('mirror inherits the original source progress after the retry budget is exhausted', async t => {
+  const mirror = 'https://mirror.invalid/setup.exe';
+  const f = await downloadFixture(t, ({ url }, bytes, count) => {
+    if (url === mirror) return remainingResponse(bytes, 79);
+    return count === 1 ? new Response(bytes.subarray(0, 79)) : new Response(null, { status: 503 });
+  }, { maxRetries: 1 }, { mirrors: [mirror] });
+  await f.assertReady();
+  assert.deepEqual(f.calls.map(call => call.range), [undefined, 'bytes=79-', 'bytes=79-']);
+  assert.equal(f.calls.at(-1).url, mirror);
+  assert.ok(f.statuses.some(s => s.message === '正在切换下载线路' && s.downloadedBytes === 79 && s.bytesPerSecond === 0));
+});
+
+test('cancel interrupts a pending backoff and discards the partial and its metadata', { timeout: 3000 }, async t => {
+  const f = await downloadFixture(t, (_, bytes) => new Response(bytes.subarray(0, 79)),
+    { retryDelayMs: 60_000, maxRetries: 1 });
+  const pending = f.updater.downloadUpdate();
+  await waitFor(() => f.statuses.some(s => s.message.includes('正在自动续传')));
+  assert.equal((await f.updater.cancelDownload()).phase, 'cancelled');
+  assert.equal((await pending).downloadedBytes, 0);
+  assert.deepEqual(await fs.readdir(path.dirname(f.file)), []);
+  assert.equal(f.calls.length, 1);
+});
+
+test('resume speed includes only bytes from the current connection', async t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const f = await downloadFixture(t, (_, bytes) => remainingResponse(bytes, bytes.length - 5, {
+    body: new ReadableStream({
+      pull(controller) {
+        now += 1000;
+        controller.enqueue(bytes.subarray(bytes.length - 5));
+        controller.close();
+      }
+    }, { highWaterMark: 0 })
+  }));
+  await f.seed(f.bytes.subarray(0, -5));
+  await f.assertReady();
+  const complete = f.statuses.find(s => s.phase === 'downloading' && s.downloadedBytes === f.bytes.length);
+  assert.equal(complete?.bytesPerSecond, 5);
+});
+
+test('wrong version, size, checksum, or excessive local length starts from zero', async t => {
+  for (const overrides of [{ version: '0.16.1' }, { sha256: '1'.repeat(64) }, { size: 79 }, {}]) {
+    const f = await downloadFixture(t, (_, bytes) => new Response(bytes));
+    await f.seed(Buffer.alloc(Object.keys(overrides).length ? 79 : f.bytes.length + 1), overrides);
+    const old = path.join(path.dirname(f.file), 'qingchang-0.15.9-setup.exe.part');
+    await fs.writeFile(old, 'old package');
+    await fs.writeFile(`${old}.meta.json`, '{}');
+    await f.assertReady();
+    assert.deepEqual(f.calls.map(call => call.range), [undefined]);
+  }
+});
+
+test('a complete retained package is verified before reuse and corrupt data is replaced', async t => {
+  const reused = await downloadFixture(t, () => { throw new Error('unexpected download'); });
+  await reused.seed(reused.bytes);
+  await reused.assertReady();
+  assert.equal(reused.calls.length, 0);
+
+  const replaced = await downloadFixture(t, (_, bytes) => new Response(bytes));
+  await replaced.seed(Buffer.alloc(replaced.bytes.length, 99));
+  await replaced.assertReady();
+  assert.deepEqual(replaced.calls.map(call => call.range), [undefined]);
+});
+
+test('an oversized response body is rejected and discarded without publishing excess progress', async t => {
+  const f = await downloadFixture(t, (_, bytes) => new Response(Buffer.concat([bytes, Buffer.of(1)])));
+  await assert.rejects(f.updater.downloadUpdate(), /更新包大小不正确/);
+  assert.deepEqual(await fs.readdir(path.dirname(f.file)), []);
+  assert.equal(f.updater.getStatus().downloadedBytes, 0);
+  assert.ok(f.statuses.every(status => status.downloadedBytes <= f.bytes.length));
 });
 
 test('install is blocked before save barrier while recording or busy', async t => {

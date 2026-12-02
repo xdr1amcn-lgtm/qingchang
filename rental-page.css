@@ -160,9 +160,10 @@
 .rental-independent-list strong{color:#9b6429;font-size:11px;white-space:nowrap}
 .rental-independent-list .actions{display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}
 .rental-default-price-row{align-self:start;min-width:0}
+.rental-default-price-row:not(.is-open){display:none}
 .rental-price-control{display:flex;flex-wrap:nowrap;align-items:stretch;gap:6px;min-width:0}
 .rental-price-control input{flex:1 1 auto;min-width:0}
-.settings-price-control.rental-price-control select{box-sizing:border-box;flex:0 0 88px;width:88px;min-width:88px;max-width:88px;white-space:nowrap}
+.settings-price-control.rental-price-control select{box-sizing:border-box;flex:0 0 108px;width:108px;min-width:108px;max-width:108px;padding-right:28px;white-space:nowrap}
 .rental-preview .notice{margin-bottom:14px}
 .rental-preview .account-detail-owner{margin-top:5px}
 .rental-preview .account-detail-section:first-of-type{margin-top:12px}
@@ -315,7 +316,7 @@
   .rental-independent-list .actions{grid-column:1/-1;justify-content:flex-start}
    .rental-price-control{flex-wrap:nowrap}
    .rental-price-control input{flex:1 1 auto;width:auto;max-width:none}
-   .settings-price-control.rental-price-control select{box-sizing:border-box;flex:0 0 88px;width:88px;min-width:88px;max-width:88px}
+   .settings-price-control.rental-price-control select{box-sizing:border-box;flex:0 0 108px;width:108px;min-width:108px;max-width:108px;padding-right:28px}
  .rental-settlement-bar .actions{justify-content:flex-start}
  .rental-settlement-methods,.rental-settlement-items,.rental-settlement-shots{grid-template-columns:1fr}
  .rental-settlement-context,.rental-settlement-direct,.rental-settlement-estimate{align-items:stretch;flex-direction:column}
