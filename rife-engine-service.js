@@ -11,7 +11,7 @@ const { promisify } = require('node:util');
 const execFileAsync = promisify(execFile);
 
 const RIFE_VERSION = '20250112';
-const DEFAULT_DOWNLOAD_URL = 'https://github.com/TNTwise/rife-ncnn-vulkan/releases/download/20250112/windows.zip';
+const DEFAULT_DOWNLOAD_URL = 'https://pub-b0bb9f8de3ef47b188a0ec7a51450ffa.r2.dev/qingchang/rife-v4.26-win-x64-20250112.zip';
 const MAX_ARCHIVE_BYTES = 320 * 1024 * 1024;
 const MAX_EXTRACTED_BYTES = 512 * 1024 * 1024;
 const CORE_FILES = Object.freeze({
@@ -313,16 +313,21 @@ function createRifeEngineService({
     report(2);
     try {
       await fsp.mkdir(taskRoot, { recursive: true });
-      const response = await fetchImpl(downloadUrl, {
-        signal: controller.signal,
+      const signal = controller.signal;
+      const downloadError = error => {
+        if (signal.aborted || error?.name === 'AbortError' || error?.code === 'CANCELED') throw error;
+        throw new Error('补帧工具下载失败，请检查网络后重试', { cause: error });
+      };
+      const response = await Promise.resolve().then(() => fetchImpl(downloadUrl, {
+        signal,
         redirect: 'follow',
         headers: { 'user-agent': `Qingchang/${RIFE_VERSION} rife-installer` }
-      });
-      if (!response?.ok) throw new Error(`补帧工具下载失败（${Number(response?.status) || '未知'}）`);
+      })).catch(downloadError);
+      if (!response?.ok) throw new Error('补帧工具下载失败，请检查网络后重试');
       const declared = Number(response.headers?.get?.('content-length'));
       if (Number.isFinite(declared) && declared > MAX_ARCHIVE_BYTES) throw new Error('补帧工具压缩包超过安全大小');
       report(15);
-      const archive = Buffer.from(await response.arrayBuffer());
+      const archive = Buffer.from(await response.arrayBuffer().catch(downloadError));
       if (controller.signal.aborted) throw Object.assign(new Error('补帧工具安装已取消'), { code: 'CANCELED' });
       if (!archive.length || archive.length > MAX_ARCHIVE_BYTES) throw new Error('补帧工具压缩包为空或超过安全大小');
       await fsp.writeFile(archivePath, archive, { flag: 'wx' });

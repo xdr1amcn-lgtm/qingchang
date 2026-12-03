@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { Readable } = require('node:stream');
 const R = require('./rife-engine-service');
 
 function sha256(value) {
@@ -172,3 +173,54 @@ test('cancelInstall aborts an in-flight download and removes temporary files', a
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+const R2_DOWNLOAD_URL = 'https://pub-b0bb9f8de3ef47b188a0ec7a51450ffa.r2.dev/qingchang/rife-v4.26-win-x64-20250112.zip';
+
+test('the default RIFE download uses only the compact R2 ZIP', async t => {
+  assert.equal(R.DEFAULT_DOWNLOAD_URL, R2_DOWNLOAD_URL);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qingchang-rife-source-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const requested = [];
+  for (const fetchImpl of [
+    async () => { throw new TypeError('fetch failed'); },
+    async () => new Response(null, { status: 503 }),
+    async () => new Response(new ReadableStream({start(ctrl) { ctrl.error(new Error('connection reset')); }}))
+  ]) {
+    const service = R.createRifeEngineService({
+      userDataDir: root,
+      env: {},
+      fetchImpl: async url => { requested.push(url); return fetchImpl(); }
+    });
+    await assert.rejects(service.install(), {message: '补帧工具下载失败，请检查网络后重试'});
+  }
+  assert.deepEqual(requested, [R2_DOWNLOAD_URL, R2_DOWNLOAD_URL, R2_DOWNLOAD_URL]);
+});
+
+const releaseZip = process.env.QINGCHANG_RIFE_TEST_ZIP;
+if (releaseZip) {
+  test('the real compact RIFE ZIP installs offline and all four files match their pinned hashes', async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qingchang-rife-compact-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const size = fs.statSync(releaseZip).size;
+    const requested = [];
+    const service = R.createRifeEngineService({
+      userDataDir: root,
+      env: {},
+      fetchImpl: async url => {
+        requested.push(url);
+        return new Response(Readable.toWeb(fs.createReadStream(releaseZip)), {
+          headers: { 'content-length': String(size) }
+        });
+      }
+    });
+    const installed = await service.install();
+    assert.deepEqual(requested, [R2_DOWNLOAD_URL]);
+    assert.equal(installed.installed, true);
+    assert.equal((await service.verifyInstalled()).installed, true);
+    const expected = [...Object.values(R.CORE_FILES), R.OPTIONAL_RUNTIME];
+    assert.equal(expected.length, 4);
+    for (const {relativePath, sha256: expectedHash} of expected) {
+      assert.equal(sha256(fs.readFileSync(path.join(installed.root, relativePath))), expectedHash, relativePath);
+    }
+  });
+}
