@@ -1,26 +1,28 @@
 'use strict';
 
 const fs=require('node:fs');
+const os=require('node:os');
 const path=require('node:path');
 const crypto=require('node:crypto');
 const {spawn}=require('node:child_process');
 const {pathToFileURL}=require('node:url');
 const M=require('./highlight-cut-model');
 const {createHighlightEnhanceEngine}=require('./highlight-enhance-engine');
-const {RAPID_FILES,createRapidOcr,parseRapidOutput}=require('./ocr-engine');
+const {RAPID_FILES,createRapidOcr}=require('./ocr-engine');
 const {inspectRecording}=require('./recording-mp4');
 
 const AUDIO_SAMPLE_RATE=16000;
 const RMS_WINDOW_MS=20;
-const BANNER_MOSAIC_WIDTH=540;
-const BANNER_MOSAIC_FRAME_HEIGHT=120;
-const BANNER_MOSAIC_FRAMES=10;
+const SHORT_BANNER_LAYOUT=Object.freeze({sampleFps:2,cols:1,rows:10,tileWidth:540,tileHeight:120});
+const LONG_BANNER_LAYOUT=Object.freeze({sampleFps:1,cols:2,rows:10,tileWidth:480,tileHeight:110});
+const HIGHLIGHT_OCR_PADDING=24;
 const BANNER_CROP='iw*0.30:ih*0.12:iw*0.35:ih*0.68';
 const THUMBNAIL_WIDTH=320;
 const THUMBNAIL_HEIGHT=180;
 const WAVEFORM_MAX_POINTS=600;
 const WAVEFORM_POINTS_PER_SECOND=8;
 const ENCODER_PRIMARY='h264_mf';
+const ENCODER_COMPAT='h264_mf-software';
 const ENCODER_FALLBACK='libopenh264';
 const MAX_FILES=20;
 const MAX_MERGED_SEGMENTS=200;
@@ -44,7 +46,16 @@ function insidePath(directory,file){
  const relative=path.relative(path.resolve(directory),path.resolve(file));
  return relative&&!relative.startsWith('..')&&!path.isAbsolute(relative);
 }
-function highlightOcrArguments(imageName){
+function bannerLayout(durationSec){
+ return durationSec>=90?LONG_BANNER_LAYOUT:SHORT_BANNER_LAYOUT;
+}
+function ocrWorkerBudget(logicalCores=os.cpus().length){
+ const cores=Math.max(1,Math.floor(finite(logicalCores,1)));
+ const budget=Math.max(1,Math.floor(cores*.75));
+ const concurrency=Math.min(budget,clamp(Math.floor(cores/2),2,6));
+ return {concurrency,threadsPerWorker:Math.min(3,Math.floor(budget/concurrency))};
+}
+function highlightOcrArguments(imageName,threadsPerWorker=ocrWorkerBudget().threadsPerWorker){
  return [
   '--models','models',
   '--det',RAPID_FILES.det,
@@ -52,9 +63,9 @@ function highlightOcrArguments(imageName){
   '--rec',RAPID_FILES.rec,
   '--keys',RAPID_FILES.keys,
   '--image',imageName,
-  '--numThread','4',
-  '--padding','50',
-  '--maxSideLen','1600',
+  '--numThread',String(threadsPerWorker),
+  '--padding',String(HIGHLIGHT_OCR_PADDING),
+  '--maxSideLen','1280',
   '--boxScoreThresh','0.45',
   '--boxThresh','0.3',
   '--unClipRatio','1.6',
@@ -66,10 +77,13 @@ function highlightOcrArguments(imageName){
 function audioArguments(input){
  return ['-hide_banner','-loglevel','info','-nostats','-i',input,'-vn','-ac','1','-ar',String(AUDIO_SAMPLE_RATE),'-af','aresample=async=1:first_pts=0','-acodec','pcm_s16le','-f','s16le','pipe:1'];
 }
-function mosaicArguments(input,outputPattern){
+function mosaicArguments(input,outputPattern,{layout=SHORT_BANNER_LAYOUT,hardware=false}={}){
+ const {sampleFps,cols,rows,tileWidth,tileHeight}=layout;
+ const sampling=sampleFps===1?'fps=1:round=up':`fps=${sampleFps}`;
  return [
-  '-hide_banner','-loglevel','info','-nostats','-y','-i',input,'-an',
-  '-vf',`fps=2,crop=${BANNER_CROP},scale=${BANNER_MOSAIC_WIDTH}:${BANNER_MOSAIC_FRAME_HEIGHT}:flags=lanczos,tile=1x${BANNER_MOSAIC_FRAMES}`,
+  '-hide_banner','-loglevel',hardware?'verbose':'error','-nostats','-progress','pipe:2','-y',
+  ...(hardware?['-hwaccel','d3d11va','-hwaccel_output_format','d3d11']:[]),'-i',input,'-an',
+  '-vf',`${sampling},${hardware?'hwdownload,format=nv12|p010le,':''}crop=${BANNER_CROP},scale=${tileWidth}:${tileHeight}:flags=fast_bilinear,tile=${cols}x${rows}`,
   '-vsync','vfr','-start_number','1',outputPattern
  ];
 }
@@ -82,18 +96,22 @@ function bannerCropArguments(input,timeSec,output){
 }
 function thumbnailArguments(input,timeSec,output){
  return [
-  '-hide_banner','-loglevel','error','-y','-i',input,
-  '-ss',Math.max(0,finite(timeSec)).toFixed(3),
+  '-hide_banner','-loglevel','error','-y',
+  '-ss',Math.max(0,finite(timeSec)).toFixed(3),'-i',input,
   '-frames:v','1',
   '-vf',`scale=${THUMBNAIL_WIDTH}:${THUMBNAIL_HEIGHT}:force_original_aspect_ratio=increase,crop=${THUMBNAIL_WIDTH}:${THUMBNAIL_HEIGHT},format=yuvj420p`,
   '-an','-c:v','mjpeg','-q:v','3',output
  ];
 }
 function encoderOptions(encoder,{maxRate=true}={}){
- if(encoder===ENCODER_PRIMARY)return ['-c:v','h264_mf','-b:v','12M',...(maxRate?['-maxrate','16M']:[]),'-pix_fmt','yuv420p'];
+ if(encoder===ENCODER_PRIMARY||encoder===ENCODER_COMPAT){
+  const hardware=encoder===ENCODER_PRIMARY;
+  return ['-c:v','h264_mf','-hw_encoding',hardware?'1':'0','-b:v','12M',...(maxRate?['-maxrate','16M']:[]),'-pix_fmt',encoderPixelFormat(encoder)];
+ }
  if(encoder===ENCODER_FALLBACK)return ['-c:v','libopenh264','-b:v','10M','-pix_fmt','yuv420p'];
  throw new Error(`不支持的视频编码器：${encoder}`);
 }
+function encoderPixelFormat(encoder){return encoder===ENCODER_PRIMARY?'nv12':'yuv420p';}
 function audioOptions(){return ['-c:a','aac','-b:a','192k','-ar','48000','-ac','2'];}
 function buildMergeArguments({segments,output,rate=1,width,height,fps,encoder=ENCODER_PRIMARY}){
  const rows=Array.isArray(segments)?segments:[];
@@ -116,7 +134,7 @@ function buildMergeArguments({segments,output,rate=1,width,height,fps,encoder=EN
   }
  });
  filters.push(`${rows.map((_row,index)=>`[v${index}][a${index}]`).join('')}concat=n=${rows.length}:v=1:a=1[vc][ac]`);
- filters.push(`[vc]fade=t=out:st=${fadeStart.toFixed(3)}:d=0.45[vout]`);
+ filters.push(`[vc]fade=t=out:st=${fadeStart.toFixed(3)}:d=0.45,format=${encoderPixelFormat(encoder)}[vout]`);
  filters.push(`[ac]afade=t=out:st=${fadeStart.toFixed(3)}:d=0.45[aout]`);
  args.push('-filter_complex',filters.join(';'),'-map','[vout]','-map','[aout]',...encoderOptions(encoder));
  args.push('-r',String(outputFps),'-t',totalDuration.toFixed(3),...audioOptions(),'-movflags','+faststart',output);
@@ -127,7 +145,7 @@ function buildSliceArguments({segment,output,width,height,fps,encoder=ENCODER_PR
  const outputWidth=even(width),outputHeight=even(height),outputFps=Math.max(1,round(finite(fps,30),3));
  const fadeStart=Math.max(0,duration-0.45);
  const args=['-hide_banner','-loglevel','info','-nostats','-y','-i',segment.sourcePath];
-  const video=`[0:v:0]trim=start=${segment.inSec.toFixed(3)}:end=${segment.outSec.toFixed(3)},setpts=PTS-${segment.inSec.toFixed(3)}/TB,scale=${outputWidth}:${outputHeight}:force_original_aspect_ratio=increase:flags=lanczos,crop=${outputWidth}:${outputHeight},fps=${outputFps},fade=t=out:st=${fadeStart.toFixed(3)}:d=0.45[vout]`;
+  const video=`[0:v:0]trim=start=${segment.inSec.toFixed(3)}:end=${segment.outSec.toFixed(3)},setpts=PTS-${segment.inSec.toFixed(3)}/TB,scale=${outputWidth}:${outputHeight}:force_original_aspect_ratio=increase:flags=lanczos,crop=${outputWidth}:${outputHeight},fps=${outputFps},fade=t=out:st=${fadeStart.toFixed(3)}:d=0.45,format=${encoderPixelFormat(encoder)}[vout]`;
  const audio=segment.hasAudio===false
   ? `anullsrc=r=48000:cl=stereo,atrim=duration=${duration.toFixed(3)},asetpts=PTS-STARTPTS,afade=t=out:st=${fadeStart.toFixed(3)}:d=0.45[aout]`
     : `[0:a:0]atrim=start=${segment.inSec.toFixed(3)}:end=${segment.outSec.toFixed(3)},asetpts=PTS-${segment.inSec.toFixed(3)}/TB,aresample=48000:async=1:first_pts=0,afade=t=out:st=${fadeStart.toFixed(3)}:d=0.45[aout]`;
@@ -222,16 +240,22 @@ async function mapLimit(rows,limit,worker){
    await worker(list[index],index);
   }
  });
- await Promise.all(runners);
+ const results=await Promise.allSettled(runners);
+ const failure=results.find(result=>result.status==='rejected');
+ if(failure)throw failure.reason;
 }
-function samplesFromRecognitions(rows,source){
+function samplesFromRecognitions(rows,source,layout=bannerLayout(source.durationSec)){
+ const {sampleFps,cols,rows:tileRows,tileWidth,tileHeight}=layout;
+ const framesPerMosaic=cols*tileRows;
  const samples=[];
  for(const row of Array.isArray(rows)?rows:[]){
   if(!row?.result||row.error)continue;
   const bySlot=new Map();
   for(const line of row.result.lines||[]){
-   const center=finite(line.y)+finite(line.height)/2;
-   const slot=clamp(Math.floor(center/BANNER_MOSAIC_FRAME_HEIGHT),0,BANNER_MOSAIC_FRAMES-1);
+   const col=Math.floor((finite(line.x)+finite(line.width)/2)/tileWidth);
+   const tileRow=Math.floor((finite(line.y)+finite(line.height)/2)/tileHeight);
+   if(col<0||col>=cols||tileRow<0||tileRow>=tileRows)continue;
+   const slot=tileRow*cols+col;
    if(!bySlot.has(slot))bySlot.set(slot,[]);
    bySlot.get(slot).push(line);
   }
@@ -239,9 +263,11 @@ function samplesFromRecognitions(rows,source){
    lines.sort((a,b)=>a.y-b.y||a.x-b.x);
    const text=[...new Set(lines.map(line=>M.normalizeText(line.text)).filter(Boolean))].join('');
    if(!text)continue;
-   const frameIndex=finite(row.index)*BANNER_MOSAIC_FRAMES+slot;
+   const frameIndex=finite(row.index)*framesPerMosaic+slot;
+   const timeSec=round(frameIndex/sampleFps);
+   if(timeSec>=source.durationSec)continue;
    samples.push({
-    timeSec:round(frameIndex/2),
+    timeSec,
     text,
     sourcePath:source.path,
     sourceFileName:source.fileName,
@@ -253,26 +279,25 @@ function samplesFromRecognitions(rows,source){
 }
 async function encodeWithFallback({run,remove,output,onAttempt=()=>{}}){
  let hardwareError=null;
- for(const encoder of [ENCODER_PRIMARY,ENCODER_FALLBACK]){
+ let lastError=null;
+ for(const encoder of [ENCODER_PRIMARY,ENCODER_COMPAT,ENCODER_FALLBACK]){
   onAttempt(encoder,hardwareError);
   try{
    await run(encoder);
    if(!fs.existsSync(output)||fs.statSync(output).size<1024)throw new Error('编码器没有生成可播放文件');
-   return {encoder,hardwareError:hardwareError?.message||''};
+   return {
+    encoder:encoder===ENCODER_COMPAT?ENCODER_PRIMARY:encoder,
+    hardwareEncoding:encoder===ENCODER_PRIMARY,
+    hardwareError:hardwareError?.message||''
+   };
   }catch(error){
    if(error?.code==='CANCELED')throw error;
-   if(encoder===ENCODER_PRIMARY){
-    hardwareError=error;
-    try{remove()}catch{}
-    continue;
-   }
-   const message=hardwareError?`硬件编码失败：${hardwareError.message}；兼容编码也失败：${error.message}`:error.message;
-   const combined=new Error(message);
-   combined.cause=error;
-   throw combined;
+   if(encoder===ENCODER_PRIMARY)hardwareError=error;
+   lastError=error;
+   remove();
   }
  }
- throw new Error('没有可用的 H.264 编码器');
+ throw new Error('显卡和兼容导出方式都未能完成，请重试或换一段素材。',{cause:lastError});
 }
 
 function createHighlightCutService({
@@ -289,6 +314,7 @@ function createHighlightCutService({
  probeMedia=inspectRecording,
  createRecognizer=createRapidOcr,
  spawnProcess=spawn,
+ platform=process.platform,
  rifeEngineService=null,
   enhanceEngine:initialEnhanceEngine=null,
  sfxDirectory=path.join(__dirname,'media','sfx'),
@@ -487,47 +513,80 @@ function createHighlightCutService({
  }
  async function extractMosaic(task,source,workDirectory,fileIndex,totalFiles){
   const output=path.join(workDirectory,'banner-%06d.png');
-  await runTaskProcess(task,{
-   executable:ffmpegPath,args:mosaicArguments(source.path,output),collectStdout:false,
-   timeoutMs:Math.max(180000,source.durationSec*3500),
-   onStderr:(_chunk,full)=>{
-    const time=parseMediaTime(full);
-    const ratio=source.durationSec?time/source.durationSec:0;
-    progress('banner',8+ratio*24,`正在提取底部横幅 ${fileIndex+1}/${totalFiles}`,{fileIndex,totalFiles});
+  const layout=bannerLayout(source.durationSec);
+  const readRows=()=>fs.readdirSync(workDirectory)
+   .map(file=>({file,match:/^banner-(\d+)\.png$/i.exec(file)}))
+   .filter(row=>row.match)
+   .map(row=>({index:Number(row.match[1])-1,path:path.join(workDirectory,row.file)}))
+   .sort((a,b)=>a.index-b.index);
+  const attempt=async hardware=>{
+   let usedHwDecode=false;
+   let label=hardware?'正在准备扫描画面':'正在提取底部横幅';
+   const update=ratio=>progress('banner',8+clamp(ratio,0,1)*24,`${label} ${fileIndex+1}/${totalFiles}`,{fileIndex,totalFiles});
+   let lastPercent=0;
+   update(0);
+   await runTaskProcess(task,{
+    executable:ffmpegPath,args:mosaicArguments(source.path,output,{layout,hardware}),collectStdout:false,
+    timeoutMs:Math.max(180000,source.durationSec*3500),
+    onStderr:(_chunk,full)=>{
+     const ratio=parseMediaTime(full)/source.durationSec;
+     if(hardware&&!usedHwDecode&&/pix_fmt:\s*d3d11\b/.test(full)){
+      usedHwDecode=true;
+      label='正在用显卡加速扫描画面';
+      update(ratio);
+     }
+     if(ratio-lastPercent>=.02){lastPercent=ratio;update(ratio);}
+    }
+   });
+   assertTask();
+   const rows=readRows();
+   if(!rows.length)throw new Error('没有提取到可识别的录像画面');
+   return {source,layout,rows,usedHwDecode};
+  };
+  if(platform==='win32'){
+   try{return await attempt(true);}
+   catch(error){
+    if(error.code==='CANCELED')throw error;
+    assertTask();
+    for(const row of readRows())fs.rmSync(row.path,{force:true});
+    logger?.info?.('highlight-cut','banner-hardware-fallback',{file:source.fileName,exitCode:error.exitCode??null});
    }
-  });
-  return fs.readdirSync(workDirectory)
-   .filter(file=>/^banner-\d+\.png$/i.test(file))
-   .sort((a,b)=>a.localeCompare(b))
-   .map((file,index)=>({index,path:path.join(workDirectory,file)}));
+  }
+  try{return await attempt(false);}
+  catch(error){
+   if(error.code==='CANCELED')throw error;
+   logger?.warn?.('highlight-cut','banner-extraction-failed',{file:source.fileName,exitCode:error.exitCode??null});
+   throw new Error(`暂时无法扫描「${source.fileName}」，请确认录像可以播放后重试。`,{cause:error});
+  }
  }
  async function scanBanners(task,sources,preExtractedMosaics){
   const mosaics=Array.isArray(preExtractedMosaics)?preExtractedMosaics:[];
   if(!Array.isArray(preExtractedMosaics)){
    for(let index=0;index<sources.length;index++){
     assertTask();
-    const row=await extractMosaic(task,sources[index],task.sourceDirectories[index],index,sources.length);
-    mosaics.push({source:sources[index],rows:row});
+    mosaics.push(await extractMosaic(task,sources[index],task.sourceDirectories[index],index,sources.length));
    }
   }
+  const {concurrency,threadsPerWorker}=ocrWorkerBudget();
   const recognizer=createRecognizer({
    sourceDirectory:ocrDirectory,
    tempRoot:task.workDirectory,
    timeoutMs:45000,
-   argumentFactory:highlightOcrArguments,
+   argumentFactory:imageName=>highlightOcrArguments(imageName,threadsPerWorker),
+   padding:HIGHLIGHT_OCR_PADDING,
    spawnProcess:(executable,args,{cwd,timeoutMs})=>runTaskProcess(task,{executable,args,cwd,timeoutMs,collectStdout:true,binary:false,maxStdout:160000})
   });
   const allRows=[];
   const failures=[];
   for(const group of mosaics){
-   for(const row of group.rows){row.source=group.source;allRows.push(row);}
+   for(const row of group.rows)allRows.push({row,layout:group.layout});
   }
   let done=0;
   try{
-   await mapLimit(allRows,4,async row=>{
+   await mapLimit(allRows,concurrency,async ({row,layout})=>{
     assertTask();
     try{
-     const result=await recognizer.recognize(fs.readFileSync(row.path),{width:BANNER_MOSAIC_WIDTH,height:BANNER_MOSAIC_FRAME_HEIGHT*BANNER_MOSAIC_FRAMES});
+     const result=await recognizer.recognize(fs.readFileSync(row.path),{width:layout.tileWidth*layout.cols,height:layout.tileHeight*layout.rows});
      row.result=result;
     }catch(error){
      if(error.code==='CANCELED')throw error;
@@ -610,11 +669,12 @@ function createHighlightCutService({
     for(let index=0;index<sources.length;index++){
      assertTask();
      progress('extract',5+index/sources.length*30,`正在并行分析 ${sources[index].fileName}`,{fileIndex:index,totalFiles:sources.length,files:sources});
-      const [rms,rows]=await Promise.all([
+      const [rms,mosaic]=await Promise.all([
       extractAudio(task,sources[index],index,sources.length),
       extractMosaic(task,sources[index],task.sourceDirectories[index],index,sources.length)
      ]);
-      mosaics.push({source:sources[index],rows});
+     mosaics.push(mosaic);
+     sources[index].usedHwDecode=mosaic.usedHwDecode;
      sources[index].waveform=downsampleWaveform(rms,{durationSec:sources[index].durationSec});
      sources[index].waveformHz=round(sources[index].waveform.length/Math.max(1,sources[index].durationSec),3);
      rmsBySource.set(sources[index].path,rms);
@@ -624,8 +684,8 @@ function createHighlightCutService({
     progress('events',68,'正在筛除助攻、AI 小兵和结算画面',{fileIndex:sources.length,totalFiles:sources.length,files:sources});
     const events=[];
     for(const mosaic of banner.mosaics){
-     const samples=samplesFromRecognitions(mosaic.rows,mosaic.source);
-     const found=M.eventsFromSamples(samples,{durationSec:mosaic.source.durationSec});
+     const samples=samplesFromRecognitions(mosaic.rows,mosaic.source,mosaic.layout);
+     const found=M.eventsFromSamples(samples,{durationSec:mosaic.source.durationSec,sampleFps:mosaic.layout.sampleFps});
      found.forEach((event,index)=>events.push({...event,id:`${mosaic.source.id}-event-${index+1}`,sourceIndex:sources.indexOf(mosaic.source)}));
     }
     const constructed=[];
@@ -642,6 +702,7 @@ function createHighlightCutService({
       ]);
       const segment=M.makeSegment(event,{
        id:`${source.id}-clip-${constructed.length+1}`,fireSec,durationSec:source.durationSec,
+       sampleFps:bannerLayout(source.durationSec).sampleFps,
        sourcePath:source.path,sourceFileName:source.fileName,width:source.width,height:source.height,fps:source.fps,
        bannerPath:bannerFile.path,bannerUrl:bannerFile.url,
        thumbnailPath:thumbnailFile.path,thumbnailUrl:thumbnailFile.url
@@ -714,6 +775,7 @@ function createHighlightCutService({
    const restoredKind=event.kind==='squad_wipe'?'squad_wipe':event.kind==='knock'?'knock':'kill';
    const segment=M.makeSegment({...event,kind:restoredKind},{
     id:`restored-${Date.now()}`,fireSec:event.fireSec,durationSec:source.durationSec,
+    sampleFps:bannerLayout(source.durationSec).sampleFps,
     sourcePath:source.path,sourceFileName:source.fileName,width:source.width,height:source.height,fps:source.fps,
     bannerPath:bannerFile.path,bannerUrl:bannerFile.url,
     thumbnailPath:thumbnailFile.path,thumbnailUrl:thumbnailFile.url
@@ -795,7 +857,7 @@ function createHighlightCutService({
      let lastPercent=72;
      const attempt=await encodeWithFallback({
       output,
-      onAttempt:(encoder,error)=>progress('export',72,error?`硬件编码不可用，切换到 ${ENCODER_FALLBACK}`:`正在使用 ${encoder} 导出合并成片`,{fileIndex:0,totalFiles:1,files:state.files}),
+      onAttempt:encoder=>progress('export',72,encoder===ENCODER_PRIMARY?'正在尝试用显卡导出成片':'正在用兼容方式导出成片',{fileIndex:0,totalFiles:1,files:state.files}),
       run:async encoder=>runTaskProcess(task,{
        executable:ffmpegPath,
        args:buildMergeArguments({segments:selected,output,rate,width:first.width,height:first.height,fps:first.fps,encoder}),
@@ -816,7 +878,7 @@ function createHighlightCutService({
      outputs=[output];
      if(includeSrt)outputs.push(appendSrt(outputDirectory,selected,{rate}));
      state.lastExport={
-      mode,speed:rate,outputDirectory,outputs,encoder:attempt.encoder,hardwareFallback:!!attempt.hardwareError,
+      mode,speed:rate,outputDirectory,outputs,encoder:attempt.encoder,hardwareEncoding:attempt.hardwareEncoding,hardwareFallback:!attempt.hardwareEncoding,
       width:media.width,height:media.height,fps:round(media.fps,3),durationSec:round(media.durationMs/1000),
       videoDurationSec:round(media.videoDurationMs/1000),audioDurationSec:round(media.audioDurationMs/1000),
       segmentCount:selected.length,createdAt:now().toISOString()
@@ -843,7 +905,7 @@ function createHighlightCutService({
       }
       const attempt=await encodeWithFallback({
        output,
-       onAttempt:(encoder,error)=>progress('export',72+index/selected.length*20,error?`第 ${index+1} 段切换兼容编码`:`正在导出第 ${index+1}/${selected.length} 段`,{fileIndex:index,totalFiles:selected.length,files:state.files}),
+       onAttempt:encoder=>progress('export',72+index/selected.length*20,`${encoder===ENCODER_PRIMARY?'正在尝试用显卡导出':'正在用兼容方式导出'}第 ${index+1}/${selected.length} 段`,{fileIndex:index,totalFiles:selected.length,files:state.files}),
        run:async encoder=>runTaskProcess(task,{
         executable:ffmpegPath,
         args:buildSliceArguments({segment,output,width:segment.width,height:segment.height,fps:segment.fps,encoder}),
@@ -868,7 +930,8 @@ function createHighlightCutService({
      state.lastExport={
       mode,speed:1,outputDirectory:directory,outputs,
       encoder:[...new Set(encoderResults.map(item=>item.encoder))].join(','),
-      hardwareFallback:encoderResults.some(item=>!!item.hardwareError||(useEnhance&&item.encoder!=='h264_mf')),
+      ...(!useEnhance?{hardwareEncoding:encoderResults.every(item=>item.hardwareEncoding)}:{}),
+      hardwareFallback:encoderResults.some(item=>useEnhance?item.encoder!=='h264_mf':!item.hardwareEncoding),
       slices:verified.map((item,index)=>({
        index:index+1,file:item.file,
        width:item.media?.width||0,height:item.media?.height||0,fps:round(item.media?.fps||0,3),
@@ -879,7 +942,8 @@ function createHighlightCutService({
       segmentCount:selected.length,createdAt:now().toISOString()
      };
     }
-    state={...state,phase:'ready',activeTaskId:'',progress:{stage:'exported',percent:100,message:`导出完成：${state.lastExport.mode==='merged'?'合并成片':`${selected.length} 个独立切片`}`,fileIndex:selected.length,totalFiles:selected.length}};
+    const completion=state.lastExport.hardwareEncoding===true?'显卡导出完成':'导出完成';
+    state={...state,phase:'ready',activeTaskId:'',progress:{stage:'exported',percent:100,message:`${completion}：${state.lastExport.mode==='merged'?'合并成片':`${selected.length} 个独立切片`}`,fileIndex:selected.length,totalFiles:selected.length}};
     emit();
     logger?.info?.('highlight-cut','export-complete',{mode,segments:selected.length,encoders:[...new Set(encoderResults.map(item=>item.encoder))],files:selected.map(item=>basename(item.sourcePath))});
     return snapshot();
@@ -936,7 +1000,10 @@ module.exports={
  downsampleWaveform,
  samplesFromRecognitions,
  encodeWithFallback,
+ bannerLayout,
+ ocrWorkerBudget,
  ENCODER_PRIMARY,
+ ENCODER_COMPAT,
  ENCODER_FALLBACK,
  BANNER_CROP,
  THUMBNAIL_WIDTH,

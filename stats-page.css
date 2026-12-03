@@ -108,6 +108,14 @@
 .stats-metric>span{display:block;color:#64748b;font-size:12px;font-weight:600}
 .stats-metric>strong{display:block;margin:9px 0 5px;color:#20314a;font-size:25px;line-height:1.05;font-weight:700;letter-spacing:-.55px;white-space:nowrap}
 .stats-metric>small{display:block;color:#8794a6;font-size:11px;line-height:1.45}
+.stats-metric.has-pending-cost>small,.quick-sources .quick-pending-whole{
+  color:#765318;
+  background:#fff7e5;
+  border-radius:6px;
+  padding:2px 7px;
+  width:fit-content;
+  font-variant-numeric:tabular-nums;
+}
 .stats-metric.is-primary{
   border-color:#d6e1fb;
   background:linear-gradient(145deg,#fff 0%,#f7faff 100%);
@@ -192,6 +200,7 @@
 }
 .stats-composition-bar i{display:block;height:100%;min-width:0}
 .stats-composition-bar .is-commission{background:#8ca9e8}
+.stats-composition-bar .is-split{background:#ad9acf}
 .stats-composition-bar .is-cost{background:#e6b574}
 .stats-composition-bar .is-net{background:#2cb68a}
 .stats-breakdown-grid{display:grid;grid-template-columns:1fr 1fr;gap:7px}

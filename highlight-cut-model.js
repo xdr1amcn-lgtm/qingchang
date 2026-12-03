@@ -101,7 +101,10 @@
    frameCount:rows.length
   };
  }
- function eventsFromSamples(samples,{durationSec=0}={}){
+ function eventsFromSamples(samples,{durationSec=0,sampleFps=2}={}){
+  // At one frame per second the next observed banner after a single
+  // unreadable frame is two seconds away, even if the banner never vanished.
+  const joinGap=sampleFps===1?2:ASSIST_WINDOW_SEC;
   const rows=(Array.isArray(samples)?samples:[])
    .map((sample,index)=>({
     ...sample,
@@ -119,7 +122,7 @@
    const last=groups.at(-1);
    const lastHasAssist=last?.rows.some(item=>item.classification?.excludedReason==='assist')===true;
    const startsSeparateSquadWipe=lastHasAssist&&row.classification.kind==='squad_wipe';
-   if(last&&!startsSeparateSquadWipe&&last.sourcePath===row.sourcePath&&row.timeSec-last.endSec<=ASSIST_WINDOW_SEC+1e-6){
+   if(last&&!startsSeparateSquadWipe&&last.sourcePath===row.sourcePath&&row.timeSec-last.endSec<=joinGap+1e-6){
     last.rows.push(row);
     last.endSec=row.timeSec;
    }else{
@@ -146,6 +149,7 @@
  bannerUrl='',
  thumbnailPath='',
  thumbnailUrl='',
+  sampleFps=2,
  hasAudio=true
  }={}){
   const duration=finite(durationSec,event?.sourceDurationSec);
@@ -154,7 +158,10 @@
   const fireDetected=fireSec!=null&&fireSec!==''&&Number.isFinite(Number(fireSec));
   const fire=fireDetected?Number(fireSec):fallbackFire;
   let inSec=clamp(fire-PRE_ROLL_SEC,0,Math.max(0,duration-MIN_SEGMENT_SEC));
-  let outSec=clamp(finite(event.endSec)+POST_ROLL_SEC,inSec+MIN_SEGMENT_SEC,duration);
+  // One-second sampling loses half a second of tail precision versus the
+  // dense scan. Keep that footage in the clip without moving the event time.
+  const tailAllowance=sampleFps===1?.5:0;
+  let outSec=clamp(finite(event.endSec)+POST_ROLL_SEC+tailAllowance,inSec+MIN_SEGMENT_SEC,duration);
   if(outSec-inSec<MIN_SEGMENT_SEC){
    if(inSec+MIN_SEGMENT_SEC<=duration)outSec=inSec+MIN_SEGMENT_SEC;
    else inSec=Math.max(0,duration-MIN_SEGMENT_SEC);

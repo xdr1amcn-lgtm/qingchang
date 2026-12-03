@@ -6,6 +6,25 @@ const QingchangQuickLedger = require('./quick-ledger');
 const QingchangAccountingLedger = require('./accounting-ledger');
 const QingchangRentalModel = require('./rental-model');
 
+test('workbench take-home matches the split amount on a confirmed workday entry', () => {
+  const page = loadPage();
+  const date = '2026-12-02';
+  const now = new Date(date + 'T12:30:00');
+  const state = {
+    workdays: [{id:'split-day',businessDate:date,openedAt:date+'T04:00:00Z',status:'active'}],
+    quickEntries: [{
+      id:'split-order',status:'confirmed',workdayId:'split-day',accountingDate:date,
+      confirmedAt:date+'T04:30:00Z',income:300,commissionRate:10,splitCount:2,
+      rentalMode:'manual',actualRentalFee:20,otherExpenses:0,segments:[]
+    }],
+    orders:[],rentalLeases:[],rentalSettlements:[],accountingExpenses:[],settings:{goal:0,quick:{},shortcuts:{}}
+  };
+  const html = page.home(state, {now,todayKey:date});
+  assert.match(html,/本人到手 <b>¥135\.00<\/b>/);
+  assert.match(html,/¥115\.00/);
+  assert.doesNotMatch(html,/本人到手 <b>¥270\.00<\/b>/);
+});
+
 function loadPage() {
   const context = vm.createContext({
     window: {
@@ -569,7 +588,9 @@ test('whole-lease quick entries collapse per-order fee fields unless historical 
     segments: []
   };
   const html = page.entryModal({ quickEntries: [blank], rentalLeases: [lease], settings: { quick: {} } }, blank);
-  assert.match(html, /本单只记收入，号钱在还号时统一结/);
+  assert.match(html, /如需每单直接扣费，可在租号管理改为「按单结」/);
+  assert.equal(page.footerState({rentalLeases:[lease]}, blank).hint,
+    '当前租号设为「还号统一结」，号费等还号时统一算清');
   assert.match(html, /data-quick-detail-collapse="whole-cost" aria-hidden="true"/);
 
   const historical = {
@@ -844,7 +865,16 @@ test('workbench shows a compact in-progress card only when a start balance is wa
   assert.match(html, /开始哈夫币/);
   assert.match(html, /<span class="quick-progress-mode">按纯币算 · 手填<\/span>/);
   assert.match(html, /8,000 万/);
-  assert.match(html, /打完收工/);
+  assert.match(html, />本单进行中</);
+  assert.match(html, /class="btn primary" data-act="quick-finish-linear" data-id="running-entry">结清本单<\/button>/);
+  assert.match(html, /class="btn" data-act="quick-new">\+ 快速记一笔<\/button>/);
+  assert.equal((html.match(/class="btn primary"/g) || []).length, 1);
+  assert.match(html, /中途换号/);
+  const another = {...running, id: 'parallel-draft', updatedAt: '2026-11-30T02:00:00.000Z'};
+  const parallel = page.home({...state,quickEntries:[running, another]}, {todayKey:'2026-11-30'});
+  assert.equal((parallel.match(/class="btn primary"/g) || []).length, 1);
+  assert.match(parallel, /class="btn primary" data-act="quick-finish-linear" data-id="parallel-draft"/);
+  assert.match(parallel, /class="btn" data-act="quick-finish-linear" data-id="running-entry"/);
   assert.match(html, /放弃/);
   assert.equal((html.match(/data-quick-progress-card="running-entry"/g) || []).length, 1);
   assert.doesNotMatch(html, /data-quick-current/);
@@ -948,9 +978,10 @@ test('workbench keeps one primary start path, a quiet supplement entry, and the 
     now: new Date('2026-11-30T13:00:00.000Z'),
     todayKey: '2026-11-30'
   });
-  assert.equal((html.match(/data-act="quick-start-linear"/g) || []).length, 1);
-  assert.match(html, /class="btn primary" data-act="quick-start-linear">开始接单<\/button>/);
-  assert.match(html, /data-act="quick-new"[^>]*>直接补记一笔<\/button>/);
+  assert.equal((html.match(/data-act="quick-new"/g) || []).length, 1);
+  assert.equal((html.match(/class="btn primary"/g) || []).length, 1);
+  assert.match(html, /class="btn primary" data-act="quick-new">\+ 快速记一笔<\/button>/);
+  assert.doesNotMatch(html, /开始接单|再接一单|直接补记一笔|打完收工/);
   assert.match(html, /data-quick-workday-prompt/);
   assert.match(html, /距上一单已过 8 小时/);
   assert.match(html, /data-act="quick-workday-continue"[^>]*>继续当前接单日<\/button>/);
@@ -981,39 +1012,21 @@ test('tracking orders never introduce a second saturated primary action', () => 
     now: new Date('2026-12-02T10:00:00.000Z'),
     todayKey: '2026-12-02'
   });
-  assert.match(html, /class="btn primary" data-act="quick-start-linear">开始接单<\/button>/);
+  assert.match(html, /class="btn primary" data-act="quick-new">\+ 快速记一笔<\/button>/);
   assert.match(html, /class="btn" data-act="edit-order" data-id="tracking-order">去结算<\/button>/);
   assert.doesNotMatch(html, /class="btn primary" data-act="edit-order"/);
 });
 
 test('cold start explains the rental setup path and lets own-account work continue', () => {
   const page = loadPage();
-  const html = page.startLinearModal({
-    rentalLeases: [],
-    quickEntries: [],
-    orders: [],
-    rentalSettlements: [],
-    accountingExpenses: [],
-    settings: { quick: {} }
-  });
+  const html = page.rentalGuideMarkup();
   assert.match(html, /data-quick-linear-empty-guide/);
   assert.match(html, /<h3>先添加一个租号<\/h3>/);
   assert.match(html, /登记起租余额和兑换比例后，接单自动算号费、扣余额，并统计这个号的累计收益。/);
   assert.match(html, /class="quick-linear-guide-mark"[\s\S]*?<svg viewBox="0 0 24 24"[\s\S]*?<rect x="3" y="5" width="18" height="14" rx="3"><\/rect>/);
   assert.match(html, /class="btn primary quick-linear-guide-primary" data-act="quick-add-rental-start">去添加租号<\/button>/);
-  assert.match(html, /class="btn quick-linear-guide-secondary" data-act="quick-use-own-start">用自有号直接接单（不计号费）<\/button>/);
+  assert.match(html, /class="btn quick-linear-guide-secondary" data-act="quick-use-own-start">用自有号直接记账（不计号费）<\/button>/);
   assert.doesNotMatch(html, /quick-linear-guide-card|quick-linear-guide-copy|quick-linear-own-link/);
-  const own = page.startLinearModal({
-    rentalLeases: [],
-    quickEntries: [],
-    orders: [],
-    rentalSettlements: [],
-    accountingExpenses: [],
-    settings: { quick: {} }
-  }, { ownAccount: true });
-  assert.doesNotMatch(own, /data-quick-linear-empty-guide/);
-  assert.match(own, /自有号 \/ 不计/);
-  assert.match(own, /data-coin-help/);
 });
 
 test('closing the active workday clears the dashboard even when today already has confirmed records', () => {
@@ -1169,12 +1182,6 @@ test('linear start, swap, and finish dialogs expose only the focused fields for 
     accountingExpenses: [],
     settings: { quick: {} }
   };
-  const start = page.startLinearModal(state);
-  assert.match(start, />开局余额</);
-  assert.match(start, /自有号 \/ 不计/);
-  assert.match(start, />本单收入 <em>选填<\/em></);
-  assert.doesNotMatch(start, /结束余额|还差结束|满屏报错/);
-
   const swap = page.swapLinearModal(state, running);
   assert.match(swap, />已打空（填 0）<\/button>/);
   assert.match(swap, />旧号收尾</);
@@ -1193,7 +1200,7 @@ test('linear start, swap, and finish dialogs expose only the focused fields for 
   assert.match(finish, /data-rate="20"[^>]*>20%<\/button>/);
   assert.match(finish, /id="quick-linear-net-preview"/);
 
-  const combined = `${start}\n${swap}\n${finish}`;
+  const combined = `${swap}\n${finish}`;
   assert.doesNotMatch(combined, /这一班|开班|下班|营业日|safeStorage|ciphertext|API|IPC|JSON|SQL|HTTP/);
 });
 
@@ -1207,7 +1214,7 @@ test('linear workday pages use Apple motion tokens, scaleX progress, and no mask
   assert.match(quickCss, /\.quick-end-workday\{[\s\S]*align-self:flex-start/);
   assert.match(statsCss, /prefers-reduced-motion:reduce/);
   assert.doesNotMatch(`${quickCss}\n${statsCss}`, /backdrop-filter/);
-  assert.match(app, /quick-start-linear/);
+  assert.match(app, /quick-new/);
   assert.match(app, /quick-swap-linear/);
   assert.match(app, /quick-finish-linear/);
   assert.match(app, /saveEntry\(state,entry\.id,input,\{confirm:true/);
@@ -1228,7 +1235,49 @@ test('cold-start rental guide is one narrow Apple-style surface and expands into
   assert.match(css, /\.modal \.quick-linear-guide-secondary\{[\s\S]*?height:38px;[\s\S]*?border-radius:10px;[\s\S]*?background:#f3f6fa/);
   assert.match(css, /@keyframes quick-linear-own-expand/);
   assert.doesNotMatch(app, /modal\('开打登记'/);
-  assert.match(app, /modal\('开始接单',QingchangQuickPage\.startLinearModal\(state,\{ownAccount:true\}\),'开始接单'\)/);
+  assert.match(app, /openQuickNew\(\{ownAccount:true,returnFocusNode:accountModal\.returnFocusNode\}\)/);
   assert.match(app, /quick-linear-guide-dialog/);
   assert.match(app, /quick-linear-own-expand/);
+});
+
+test('workbench and whole-lease editor describe a deferred reference fee without deducting it', () => {
+  const page = loadPage();
+  const now = new Date(2026, 11, 3, 12);
+  const accountingDate = '2026-12-03';
+  const entry = {
+    id:'deferred-reference', status:'confirmed', createdAt:now.toISOString(), confirmedAt:now.toISOString(),
+    accountingDate, workdayId:'active-day', income:150, commissionRate:0, otherExpenses:0,
+    rentalMode:'balance-items', billingOption:'coin', fillMethod:'screenshot', rentalLeaseId:'whole-lease', actualRentalFee:24.10,
+    segments:[{id:'whole-segment', rentalLeaseId:'whole-lease', ratioCoinPerYuan:200000}]
+  };
+  const state = {
+    workdays:[{id:entry.workdayId, businessDate:accountingDate, status:'active', openedAt:now.toISOString()}],
+    quickEntries:[entry], rentalLeases:[{id:'whole-lease', settlementMode:'whole'}],
+    rentalSettlements:[], orders:[], accountingExpenses:[], settings:{quick:{}, shortcuts:{}}
+  };
+
+  const home = page.home(state, {now});
+  assert.match(home, /号费 <b>¥0\.00<\/b><\/span>\s*<span[^>]*>另有还号统一结的租号费约 ¥24\.10/);
+  for (const rentalMode of ['balance-items', 'balance-manual', 'asset', 'manual']) {
+    const edited = {...entry, rentalMode};
+    const modal = page.entryModal(state, edited);
+    assert.match(modal, /本单参考号费/);
+    assert.match(modal, /如需每单直接扣费，可在租号管理改为「按单结」/);
+    assert.doesNotMatch(modal, /本次按实际租号费|实际租号费（按这个数算）|当前按实付金额|当前使用实际支付金额|实际付给商行/);
+    assert.match(modal, /<b>参考<\/b><small>直接填写本单参考号费/);
+    const footer = page.footerState(state, edited);
+    assert.equal(footer.net, 150);
+    assert.equal(footer.hint, '本单估算号费约 ¥24.10 · 待还号统一结，不重复扣进单笔净收入');
+  }
+  const changed = page.footerState(state, {...entry, actualRentalFee:28.25});
+  assert.equal(changed.net, 150);
+  assert.match(changed.hint, /¥28\.25/);
+
+  const settled = QingchangAccountingLedger.upsertRentalSettlement(state, {
+    leaseId:entry.rentalLeaseId, estimateMethod:'actual', actualAmount:27, accountingDate
+  }, {now:now.toISOString()}).state;
+  const settledHome = page.home(settled, {now});
+  assert.match(settledHome, /号费 <b>¥27\.00<\/b>/);
+  assert.doesNotMatch(settledHome, /另有还号统一结的租号费约/);
+  assert.match(page.footerState(settled, entry).hint, /已还号统一结/);
 });

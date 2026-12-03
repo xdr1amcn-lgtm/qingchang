@@ -10,6 +10,29 @@ test('banner rules prioritize squad wipe and retain fallback actions',()=>{
   assert.equal(M.classifyBanner('你灭队了 助攻').excludedReason,'');
 });
 
+test('one-second sampling tolerates one unreadable frame in an otherwise continuous event',()=>{
+  const samples=[
+    {timeSec:22,sourcePath:'long.mp4',text:'击倒玩家甲'},
+    {timeSec:24,sourcePath:'long.mp4',text:'击败玩家乙 灭队'},
+    {timeSec:27,sourcePath:'long.mp4',text:'击败玩家丙'}
+  ];
+  const compact=M.eventsFromSamples(samples,{sampleFps:1});
+  assert.deepEqual(compact.map(e=>[e.kind,e.startSec]),[['squad_wipe',22],['kill',27]]);
+  assert.equal(M.eventsFromSamples(samples,{sampleFps:2}).length,3);
+});
+
+test('one-second sampling keeps half a second of tail video without rewriting the event time',()=>{
+  const event={kind:'squad_wipe',startSec:19,endSec:19};
+  const options={durationSec:90,sourcePath:'long.mp4',fireSec:15.7};
+  const dense=M.makeSegment(event,options);
+  const sparse=M.makeSegment(event,{...options,sampleFps:1});
+  const next=M.makeSegment({kind:'knock',startSec:27,endSec:29},{...options,fireSec:26.3});
+  assert.equal(sparse.eventSec,dense.eventSec);
+  assert.equal(sparse.outSec,21);
+  assert.equal(M.mergeSegments([dense,next]).length,2);
+  assert.equal(M.mergeSegments([sparse,next]).length,1);
+});
+
 test('assist variants cross-frame vote excludes the whole continuous banner',()=>{
   const samples=[
     {timeSec:2,sourcePath:'a.mp4',sourceFileName:'a.mp4',sourceDurationSec:30,text:'你办助击败了甲'},

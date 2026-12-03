@@ -243,15 +243,42 @@
     ).length;
   }
 
-  function totalsFor(records) {
+  function settledWholeLeaseIds(state) {
+    const cycles = new Map((state?.rentalLeases || []).filter(lease => lease?.id)
+      .map(lease => [lease.id, lease.cycleId || `cycle-${lease.id}`]));
+    const settled = new Set();
+    for (const item of state?.rentalSettlements || []) {
+      if (item?.status !== 'confirmed' || !item.leaseId) continue;
+      const cycle = cycles.get(item.leaseId);
+      if (!cycle || !item.cycleId || item.cycleId === cycle) settled.add(item.leaseId);
+    }
+    return settled;
+  }
+
+  function totalsFor(records, settledLeaseIds) {
     const summary = A.summarizeRecords(records);
     const count = orderCount(records);
     const net = D.round2(Number(summary.net) || 0);
+    let pending = 0;
+    for (const record of records) {
+      for (const part of record.rentalParts || []) {
+        // A historical order may already have booked a whole-lease payment.
+        if (part.settledMode === 'whole' && part.leaseId && !settledLeaseIds.has(part.leaseId)
+          && !(part.bookedCost > 0) && Number.isFinite(part.amount) && part.amount > 0) {
+          pending += part.amount;
+        }
+      }
+    }
+    const pendingWholeRentalEstimate = D.round2(pending);
     return {
       net,
+      pendingWholeRentalEstimate,
+      estimatedNetAfterPending: D.round2(net - pendingWholeRentalEstimate),
       grossIncome: D.round2(Number(summary.grossIncome) || 0),
       commissionFee: D.round2(Number(summary.commissionAmount) || 0),
       afterCommissionIncome: D.round2(Number(summary.afterCommission) || 0),
+      takeHomeIncome: D.round2(Number(summary.takeHome) || 0),
+      splitAdjustment: D.round2(Number(summary.splitAdjustment) || 0),
       rentalCost: D.round2(Number(summary.rentalCost) || 0),
       otherExpense: D.round2(Number(summary.otherExpense) || 0),
       orderCount: count,
@@ -346,16 +373,17 @@
     );
   }
 
-  function dailySeriesFor(records, dates) {
+  function dailySeriesFor(records, dates, settledLeaseIds) {
     return dates.map(date => {
       const dayRecords = records.filter(record => record.accountingDate === date);
-      const totals = totalsFor(dayRecords);
+      const totals = totalsFor(dayRecords, settledLeaseIds);
       return {
         date,
         shortLabel: date.slice(5).replace('-', '/'),
         net: totals.net,
         income: D.round2(dayRecords.reduce((sum, record) => sum + (Number(record.takeHome) || 0), 0)),
         rentalCost: totals.rentalCost,
+        pendingWholeRentalEstimate: totals.pendingWholeRentalEstimate,
         otherExpense: totals.otherExpense,
         count: totals.orderCount
       };
@@ -413,7 +441,8 @@
     }
 
     const dates = dateRange(startDate, endDate);
-    const totals = totalsFor(records);
+    const settledLeaseIds = settledWholeLeaseIds(state);
+    const totals = totalsFor(records, settledLeaseIds);
     const totalCost = totals.rentalCost + totals.otherExpense;
     return {
       range: {
@@ -426,7 +455,7 @@
         isActiveWorkday: workday?.status === 'active'
       },
       totals,
-      dailySeries: dailySeriesFor(records, dates),
+      dailySeries: dailySeriesFor(records, dates, settledLeaseIds),
       breakdown: {
         grossIncome: totals.grossIncome,
         commissionFee: totals.commissionFee,
@@ -453,6 +482,7 @@
     closeActiveWorkday,
     startNewWorkday,
     accountingDateForWorkday,
+    settledWholeLeaseIds,
     buildStatsReport
   };
 });

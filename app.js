@@ -4611,17 +4611,17 @@ function accountModalHtml() {
   const preview=accountModal.kind==='rental-preview';
   const closeOnly=preview||accountModal.kind==='loadout-view'||accountModal.kind==='setup-guide'||accountModal.closeOnly===true;
   const quick=accountModal.kind==='quick-entry';
-  const quickLinearGuide=accountModal.kind==='quick-linear-start'&&accountModal.guideOnly===true;
-  const quickLinearOwnExpand=accountModal.kind==='quick-linear-start'&&accountModal.guideOnly!==true&&accountModal.quickOwnAccount===true;
+  const quickLinearGuide=accountModal.kind==='quick-rental-guide';
+  const quickLinearOwnExpand=quick&&accountModal.fromRentalGuide===true;
   const settlement=accountModal.kind==='rental-settlement';
-    const appUpdate=accountModal.kind==='app-update';
+  const appUpdate=accountModal.kind==='app-update';
   const linear=String(accountModal.kind||'').startsWith('quick-linear-');
   const updateInstalling=appUpdate&&String(updaterStatus.phase||accountModal.phase||'')==='installing';
   const existingQuick=quick&&accountModal.draft&&state.quickEntries.some(item=>item.id===accountModal.draft.id);
   const quickFooter=quick?QingchangQuickPage.footerState(state,accountModal.draft):null;
   const quickInitialNet=quickFooter?.net!=null?quickMoney(quickFooter.net):'还没算好';
   const quickInitialHint=quickFooter?.hint||'';
-  const quickPrimaryAction=quick?QingchangQuickLedger.primaryActionForEntry(accountModal.draft,state):'confirm';
+  const quickPrimaryAction=quick&&accountModal.draft.status!=='confirmed'?QingchangQuickLedger.primaryActionForEntry(accountModal.draft,state):'confirm';
   const quickPrimaryLabel=quickPrimaryAction==='save-draft'?'先存着，去打单':accountModal.actionLabel;
   const foot=quickLinearGuide
     ? ''
@@ -4809,47 +4809,49 @@ function quickApplyLeaseDefaults(source,lease,{includeStart=true,includeRatio=tr
   let carryoverStart=false;
   if(includeStart&&['asset','balance-manual','balance-items'].includes(next.rentalMode)){
     const balance=QingchangAccountingLedger.leaseBalanceSummary(state,lease);
-    const field=next.rentalMode==='asset'?'startTotal':'startCashBalance';
-    const value=next.rentalMode==='asset'?balance?.currentTotalAsset:balance?.currentHaufcoin;
-    if(value!=null){
-      segment[field]=value;
-      segment[field==='startTotal'?'startTotalManual':'startCashManual']=value;
-      segment[field==='startTotal'?'startTotalSource':'startCashSource']='manual';
-      carryoverStart=true;
-    }
+    const asset=next.rentalMode==='asset';
+    const value=(asset?balance?.currentTotalAsset:balance?.currentHaufcoin)??null;
+    segment[asset?'startTotal':'startCashBalance']=value;
+    segment[asset?'startTotalManual':'startCashManual']=value;
+    segment[asset?'startTotalText':'startCashText']='';
+    segment[asset?'startTotalSource':'startCashSource']=value==null?'':'manual';
+    carryoverStart=value!=null;
   }
   return {entry:next,carryoverStart};
 }
-function openQuickEntry(entry,isNew=false,{focusEnd=false,carryoverStart=false}={}){
+function openQuickEntry(entry,isNew=false,{focusEnd=false,carryoverStart=false,returnFocusNode=null}={}){
   const trigger=document.activeElement;
   if(quickRetake&&quickRetake.entryId!==entry.id)quickRetake=null;
   let draft=quickEnsureNumericSegment(entry);
   const originalSegmentIds=new Set((draft.segments||[]).map(segment=>segment.id));
   const autoCreatedSegmentIds=(draft.segments||[]).filter(segment=>!originalSegmentIds.has(segment.id)).map(segment=>segment.id);
-  accountModal={kind:'quick-entry',id:entry.id,version:0,draft,isNew,canDraft:entry.status!=='confirmed',saveAsDraft:false,quickDirty:false,quickOverride:['asset','cash-items','balance-items','balance-manual'].includes(entry.rentalMode)&&entry.actualRentalFee!=null,quickUi:{advanced:{}},autoCreatedSegmentIds,carryoverStart,manualStartTouched:!isNew&&QingchangQuickLedger.entryBalanceValue(draft,'start')!=null,returnFocus:trigger?{act:trigger.dataset?.act||'',id:trigger.dataset?.id||'',nav:trigger.dataset?.nav||'',nodeId:trigger.id||''}:null};
-  modal(entry.status==='confirmed'?'修改已确认记录':'快速记账',(quickRetake?QingchangQuickPage.retakeBanner(quickRetake):'')+QingchangQuickPage.entryModal(state,draft,quickEntryModalOptions()),entry.status==='confirmed'?'保存修改':'确认记账');
+  accountModal={kind:'quick-entry',id:entry.id,version:0,draft,isNew,canDraft:entry.status!=='confirmed',saveAsDraft:false,quickDirty:false,quickOverride:['asset','cash-items','balance-items','balance-manual'].includes(entry.rentalMode)&&entry.actualRentalFee!=null,quickUi:{advanced:{}},autoCreatedSegmentIds,carryoverStart,returnFocusNode,fromRentalGuide:Boolean(returnFocusNode),manualStartTouched:!isNew&&QingchangQuickLedger.entryBalanceValue(draft,'start')!=null,returnFocus:trigger?{act:trigger.dataset?.act||'',id:trigger.dataset?.id||'',nav:trigger.dataset?.nav||'',nodeId:trigger.id||''}:null};
+  modal(entry.status==='confirmed'?'修改已确认记录':'快速记账',(quickRetake?QingchangQuickPage.retakeBanner(quickRetake):'')+QingchangQuickPage.entryModal(state,draft,quickEntryModalOptions()),entry.status==='confirmed'?'保存修改':'确认入账');
   queueMicrotask(()=>{updateQuickPreview();const endSelector=draft.rentalMode==='asset'?'[data-quick-seg-end]':'[data-quick-seg-end-cash]';const field=focusEnd?$(endSelector):$('#quick-income');const dialog=document.querySelector('.modal');(field||dialog)?.focus({preventScroll:true});});
 }
-function openQuickNew(){
-  const open=QingchangQuickLedger.openSegment(state);
-  const draft=open?.entry||QingchangQuickLedger.summary(state,dayKey()).recent.find(entry=>entry.status!=='confirmed');
-  if(draft){openQuickEntry(draft,false);return;}
+function openQuickNew({ownAccount=false,returnFocusNode=null}={}){
+  const lease=ownAccount?null:QingchangRentalModel.defaultQuickLease(state);
+  if(!ownAccount&&!lease){
+    accountModal={kind:'quick-rental-guide'};
+    modal('先添加一个租号',QingchangQuickPage.rentalGuideMarkup());
+    return;
+  }
   let entry=QingchangQuickLedger.emptyEntry(safeNow(),id);
   const quick=state.settings.quick||{};
-  let billingOption=quick.defaultBillingOption;
-  if(!billingOption||billingOption==='unset')billingOption='coin';
-  let fillMethod=quick.defaultFillMethod||'manual';
-  if(!quick.defaultBillingMode&&!quick.defaultBillingOption)fillMethod='manual';
-  entry.billingOption=billingOption;
-  entry.fillMethod=fillMethod;
-  entry.rentalMode=QingchangQuickLedger.modeForBilling(billingOption,fillMethod)
-    ||(QingchangQuickLedger.VALID_MODES.includes(quick.defaultBillingMode)?quick.defaultBillingMode:'balance-manual');
+  const billingOption=quick.defaultBillingOption;
+  const fillMethod=quick.defaultFillMethod||'manual';
+  entry.rentalMode=ownAccount?'none':
+    billingOption&&billingOption!=='unset'&&billingOption!=='none'
+      ?QingchangQuickLedger.modeForBilling(billingOption,fillMethod)
+      :QingchangQuickLedger.inferredLeaseBillingMode(lease);
+  entry.billingOption=QingchangQuickLedger.billingOptionForMode(entry.rentalMode);
+  entry.fillMethod=QingchangQuickLedger.fillMethodForMode(entry.rentalMode);
+  entry.linearFlow=true;
   entry.commissionRate=qingchangDomain.normalizeCommissionRate(quick.defaultCommissionRate)??0;
   entry.splitCount=qingchangDomain.normalizeSplitCount(quick.defaultSplitCount);
   entry=quickEnsureNumericSegment(entry);
-  const lease=QingchangRentalModel.defaultQuickLease(state);
   const applied=quickApplyLeaseDefaults(entry,lease);
-  openQuickEntry(applied.entry,true,{carryoverStart:applied.carryoverStart});
+  openQuickEntry(applied.entry,true,{carryoverStart:applied.carryoverStart,returnFocusNode});
 }
 function openQuickForOrder(orderId){
   const order=state.orders.find(item=>item.id===orderId);
@@ -5262,7 +5264,7 @@ function updateQuickPreview(){
     submit.textContent=saveDraft?'先存着，去打单':accountModal.draft.status==='confirmed'?'保存修改':'确认入账';
     submit.dataset.quickPrimaryAction=saveDraft?'save-draft':'confirm';
     submit.disabled=footer.disabled;
-    submit.title=saveDraft?'先保存开始余额，打完再回来填结束余额':footer.disabled?footer.hint:'';
+    submit.title=saveDraft?(draft.rentalMode==='none'?'先存着，打完回来结清本单':'先保存开始余额，打完再回来填结束余额'):footer.disabled?footer.hint:'';
   }
   const cashTotal=$('#quick-cash-total'),cashCash=$('#quick-cash-cash'),cashItem=$('#quick-cash-item'),cashFee=$('#quick-cash-fee');
   const cashLabels=QingchangQuickPage.cashDeltaLabels(cashBreakdown);
@@ -5950,7 +5952,15 @@ async function saveQuickEntryModal(){
   const wasConfirmed=accountModal.draft.status==='confirmed';
   const saveAsDraft=accountModal.saveAsDraft===true||(!wasConfirmed&&QingchangQuickLedger.primaryActionForEntry(draft,state)==='save-draft');
   const confirm=!saveAsDraft;
-  const result=QingchangQuickLedger.saveEntry(state,accountModal.draft.id,draft,{confirm,now:safeNow()});
+  const now=safeNow();
+  let saveState=state;
+  if(accountModal.isNew&&draft.linearFlow&&!draft.workdayId){
+    const workday=QingchangWorkdayStats.ensureActiveWorkday(state,new Date(now));
+    saveState=workday.state;
+    draft.workdayId=workday.workday.id;
+    draft.accountingDate=workday.workday.businessDate;
+  }
+  const result=QingchangQuickLedger.saveEntry(saveState,savedId,draft,{confirm,now});
   let linkedState=QingchangAccountingLedger.saveLinkedQuickOrder(result.state,result.entry);
   if(draft.rentalLeaseId)linkedState=QingchangRentalModel.markQuickLeaseUsed(linkedState,draft.rentalLeaseId);
   await commitState(linkedState);
@@ -5964,20 +5974,9 @@ async function saveQuickEntryModal(){
   ]);
   if(!confirm){
     QingchangMotion.confirm?.(`[data-quick-progress-card="${CSS.escape(savedId)}"]`);
-    toast('已先存着，打完点“打完收工”即可，关软件也不会丢');
+    toast('已先存着，打完回来点“结清本单”即可，关软件也不会丢');
   }
   else toast(`${wasConfirmed?'修改已保存':'这笔账已确认'}${result.entry.accountingDate?` · 记账日期 ${result.entry.accountingDate}`:''}`);
-}
-
-function openQuickLinearStart(trigger){
-  const guideOnly=QingchangQuickPage.activeLinearLeases(state).length===0;
-  accountModal={
-    kind:'quick-linear-start',
-    guideOnly,
-    quickOwnAccount:false,
-    returnFocusNode:trigger instanceof Element?trigger:null
-  };
-  modal('开始接单',QingchangQuickPage.startLinearModal(state,{ownAccount:!guideOnly}),'开始接单');
 }
 
 function openQuickLinearSwap(entryId,trigger){
@@ -5999,65 +5998,14 @@ function openQuickLinearFinish(entryId,trigger){
     id:entry.id,
     returnFocusNode:trigger instanceof Element?trigger:null
   };
-  modal('打完收工',QingchangQuickPage.finishLinearModal(state,entry),'确认入账');
+  modal('结清本单',QingchangQuickPage.finishLinearModal(state,entry),'确认入账');
   refreshLinearFinishPreview();
-}
-
-function createOwnLinearStart(input){
-  const now=safeNow();
-  const workday=QingchangWorkdayStats.ensureActiveWorkday(state,new Date(now));
-  const next=structuredClone(workday.state);
-  const quick=next.settings?.quick||{};
-  const entry=QingchangQuickLedger.emptyEntry(now,id);
-  Object.assign(entry,{
-    status:'draft',
-    workdayId:workday.workday.id,
-    accountingDate:workday.workday.businessDate,
-    income:input.income==null?null:input.income,
-    commissionRate:qingchangDomain.normalizeCommissionRate(quick.defaultCommissionRate)??0,
-    splitCount:qingchangDomain.normalizeSplitCount(quick.defaultSplitCount),
-    rentalMode:'none',
-    billingOption:'none',
-    fillMethod:'manual',
-    rentalLeaseId:'',
-    otherExpenses:0,
-    segments:[],
-    linearFlow:true
-  });
-  next.quickEntries=Array.isArray(next.quickEntries)?next.quickEntries:[];
-  next.quickEntries.unshift(entry);
-  next.demo=false;
-  return {state:next,entry};
 }
 
 function linearBalanceValue(selector){
   const raw=String($(selector)?.value||'').trim();
   if(!raw)return null;
   return QingchangQuickPage.parseAsset(raw);
-}
-
-async function saveLinearStartModal(){
-  if(accountModal?.kind!=='quick-linear-start')throw Error('开打登记窗口已变化，请重新打开');
-  const leaseId=document.querySelector('input[name="quick-linear-lease"]:checked')?.value||'';
-  const income=quickNumber($('#quick-linear-start-income')?.value);
-  let result;
-  if(leaseId){
-    const startBalance=linearBalanceValue('#quick-linear-start-balance');
-    if(startBalance==null)throw Error('请填写开局余额；不知道时可以按快捷键截图回填');
-    result=QingchangQuickLedger.createLinearStartDraft(state,{
-      leaseId,
-      startBalance,
-      income,
-      now:safeNow(),
-      idFactory:id
-    });
-  }else{
-    result=createOwnLinearStart({income});
-  }
-  await commitState(result.state);
-  await closeAccountModal({skipDirty:true});
-  renderWithMotion('.quick-home');
-  toast(leaseId?'已开始这单，打完后回来点“打完收工”':'已用自有号开始这单，打完后回来点“打完收工”');
 }
 
 async function saveLinearSwapModal(){
@@ -6156,7 +6104,7 @@ function refreshLinearFinishPreview(){
 }
 
 async function saveLinearFinishModal(){
-  if(accountModal?.kind!=='quick-linear-finish')throw Error('收工窗口已变化，请重新打开');
+  if(accountModal?.kind!=='quick-linear-finish')throw Error('结清窗口已变化，请重新打开');
   const entry=state.quickEntries.find(item=>item.id===accountModal.id);
   if(!entry)throw Error('这条进行中记录已经变化，请刷新后重试');
   const income=quickNumber($('#quick-linear-finish-income')?.value);
@@ -6240,21 +6188,6 @@ function syncLinearLeaseChoice(target){
   document.querySelectorAll(`input[name="${CSS.escape(name)}"]`).forEach(node=>node.closest('.quick-linear-choice')?.classList.toggle('is-selected',node.checked));
   const mode=target.dataset.linearMode||'none';
   const balance=target.dataset.linearBalance||'';
-  if(name==='quick-linear-lease'){
-    const section=document.querySelector('[data-linear-start-balance-section]');
-    const input=$('#quick-linear-start-balance');
-    const help=document.querySelector('[data-quick-linear-balance-help]');
-    const shot=document.querySelector('[data-act="quick-linear-capture-start"]');
-    const enabled=Boolean(target.value);
-    if(section)section.hidden=!enabled;
-    if(enabled&&input)input.value=balance;
-    if(shot){
-      shot.dataset.kind=mode==='asset'?'asset':'cash';
-      const fieldId=name==='quick-linear-lease'?'quick-linear-start-balance':'quick-linear-next-start';
-      shot.dataset.field=fieldId;
-    }
-    if(help)help.textContent=enabled?`已带入该号最新剩余，可直接开打。计费方式：${QingchangQuickPage.modeLabel(mode)}`:'自有号不需要填写余额';
-  }
   if(name==='quick-linear-next-lease'){
     const input=$('#quick-linear-next-start');
     if(input)input.value=balance;
@@ -6299,12 +6232,9 @@ async function statsAction(act,target){
 }
 
 async function quickAction(act,target){
-  if(act==='quick-start-linear'){openQuickLinearStart(target);return true;}
   if(act==='quick-use-own-start'){
-    if(accountModal?.kind!=='quick-linear-start')return true;
-    accountModal.guideOnly=false;
-    accountModal.quickOwnAccount=true;
-    modal('开始接单',QingchangQuickPage.startLinearModal(state,{ownAccount:true}),'开始接单');
+    if(accountModal?.kind!=='quick-rental-guide')return true;
+    openQuickNew({ownAccount:true,returnFocusNode:accountModal.returnFocusNode});
     return true;
   }
   if(act==='quick-add-rental-start'||act==='quick-open-rental-manager'){
@@ -6327,7 +6257,7 @@ async function quickAction(act,target){
     const busy=(state.quickEntries||[]).some(entry=>entry?.status!=='confirmed'&&(
       entry.linearFlow===true||(entry.segments||[]).some(segment=>!segment.endedAt)
     ));
-    if(busy){toast('还有一单正在打，请先点“打完收工”或“放弃”再结束接单日',true);return true;}
+    if(busy){toast('还有一单正在打，请先点“结清本单”或“放弃”再结束接单日',true);return true;}
     if(act==='quick-workday-new'){
       const result=QingchangWorkdayStats.startNewWorkday(state,new Date());
       dismissedWorkdayPromptId='';
@@ -6356,7 +6286,7 @@ async function quickAction(act,target){
     }
     return true;
   }
-  if(act==='quick-linear-capture-start'||act==='quick-linear-capture-end'){await captureIntoLinearField(target);return true;}
+  if(act==='quick-linear-capture-end'){await captureIntoLinearField(target);return true;}
   if(act==='quick-view-shot'){openQuickShotViewer(target);return true;}
   if(act==='quick-view-close'){closeQuickImageViewer();return true;}
   if(act==='quick-view-noop')return true;
@@ -6565,7 +6495,6 @@ function showAccount(account) {
 async function saveModalBody() {
  const kind=accountModal?.kind;
  if(kind==='quick-entry')return saveQuickEntryModal();
- if(kind==='quick-linear-start')return saveLinearStartModal();
  if(kind==='quick-linear-swap')return saveLinearSwapModal();
  if(kind==='quick-linear-finish')return saveLinearFinishModal();
  if(kind==='loadout-code'){
@@ -7834,7 +7763,7 @@ appRoot.addEventListener('change',async(event)=>{
     }
     return;
   }
-  if(target.matches('[name="quick-linear-lease"],[name="quick-linear-next-lease"]')){
+  if(target.matches('[name="quick-linear-next-lease"]')){
     syncLinearLeaseChoice(target);
     if(accountModal?.kind==='quick-linear-finish')refreshLinearFinishPreview();
     return;
@@ -8496,7 +8425,7 @@ document.addEventListener('keydown',(event)=>{
  }
  if(!accountModal)return;
  if(event.key==='Escape'){event.preventDefault();closeAccountModal();return;}
- if(event.key==='Enter'&&['quick-linear-start','quick-linear-swap','quick-linear-finish'].includes(accountModal.kind)&&event.target?.tagName!=='TEXTAREA'){
+ if(event.key==='Enter'&&['quick-linear-swap','quick-linear-finish'].includes(accountModal.kind)&&event.target?.tagName!=='TEXTAREA'){
    event.preventDefault();
    saveModal();
    return;

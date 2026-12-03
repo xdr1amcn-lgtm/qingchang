@@ -109,9 +109,11 @@ test('real FFmpeg slice, merged and 1.1x exports keep delayed audio within 40ms 
 });
 
 test('highlight OCR arguments use the calibrated thresholds and no angle correction',()=>{
- const args=S.highlightOcrArguments('banner.png');
+ const args=S.highlightOcrArguments('banner.png',2);
  const value=key=>args[args.indexOf(key)+1];
- assert.equal(value('--maxSideLen'),'1600');
+ assert.equal(value('--maxSideLen'),'1280');
+ assert.equal(value('--numThread'),'2');
+ assert.equal(value('--padding'),'24');
  assert.equal(value('--boxScoreThresh'),'0.45');
  assert.equal(value('--boxThresh'),'0.3');
  assert.equal(value('--unClipRatio'),'1.6');
@@ -123,12 +125,26 @@ test('banner mosaics use the calibrated bottom crop at two frames per second',()
  const args=S.mosaicArguments('in.mp4','banner-%06d.png');
  const filter=args[args.indexOf('-vf')+1];
  assert.match(filter,/^fps=2,crop=iw\*0\.30:ih\*0\.12:iw\*0\.35:ih\*0\.68,scale=540:120/);
+ assert.match(filter,/flags=fast_bilinear/);
  assert.match(filter,/tile=1x10$/);
+ const hard=S.mosaicArguments('long.mp4','banner-%06d.png',{layout:S.bannerLayout(90),hardware:true});
+ assert.deepEqual(hard.slice(hard.indexOf('-hwaccel'),hard.indexOf('-i')),['-hwaccel','d3d11va','-hwaccel_output_format','d3d11']);
+ assert.match(hard[hard.indexOf('-vf')+1],/^fps=1:round=up,hwdownload,format=nv12\|p010le,crop=.*:flags=fast_bilinear,tile=2x10$/);
+});
+
+test('OCR workers and their threads stay inside three quarters of available logical cores',()=>{
+ assert.deepEqual(S.ocrWorkerBudget(16),{concurrency:6,threadsPerWorker:2});
+ for(const cores of [1,2,3,4,6,8,12,16,24,64]){
+  const {concurrency,threadsPerWorker}=S.ocrWorkerBudget(cores);
+  assert.ok(concurrency*threadsPerWorker<=Math.max(1,Math.floor(cores*.75)));
+  assert.ok(concurrency>=1&&concurrency<=6&&threadsPerWorker>=1&&threadsPerWorker<=3);
+ }
 });
 
 test('highlight thumbnails capture a complete 320 by 180 frame instead of the banner strip',()=>{
  const args=S.thumbnailArguments('in.mp4',12.34,'thumb.jpg');
  const filter=args[args.indexOf('-vf')+1];
+ assert.ok(args.indexOf('-ss')<args.indexOf('-i'));
  assert.match(filter,/scale=320:180:force_original_aspect_ratio=increase/);
  assert.match(filter,/crop=320:180/);
  assert.equal(args[args.indexOf('-c:v')+1],'mjpeg');
@@ -145,7 +161,8 @@ test('merge arguments preserve the first source resolution and avoid unsupported
  assert.match(text,/apad=whole_dur=4\.545,atrim=0:4\.545/);
  assert.match(text,/fade=t=out/);
  assert.match(text,/afade=t=out/);
- assert.match(text,/-c:v h264_mf -b:v 12M -maxrate 16M -pix_fmt yuv420p/);
+ assert.match(text,/-c:v h264_mf -hw_encoding 1 -b:v 12M -maxrate 16M -pix_fmt nv12/);
+ assert.match(text,/,format=nv12\[vout\]/);
  assert.match(text,/-c:a aac -b:a 192k -ar 48000 -ac 2/);
  assert.doesNotMatch(text,/libx264|-crf|-preset/);
 });
@@ -160,7 +177,7 @@ test('slice arguments use exact original bounds and fallback encoder settings',(
  assert.doesNotMatch(text,/libx264|-crf|-preset/);
 });
 
-test('h264_mf failure removes the partial file and retries once with libopenh264',async()=>{
+test('hardware encoder failure tries software h264_mf, then libopenh264 without stale output',async()=>{
  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'qingchang-highlight-encoder-'));
  const output=path.join(directory,'out.mp4');
  const attempts=[];
@@ -170,17 +187,36 @@ test('h264_mf failure removes the partial file and retries once with libopenh264
    onAttempt:encoder=>attempts.push(encoder),
    remove:()=>{if(fs.existsSync(output))fs.rmSync(output,{force:true});},
    run:async encoder=>{
-    if(encoder===S.ENCODER_PRIMARY){
+    assert.equal(fs.existsSync(output),false);
+    if(encoder!==S.ENCODER_FALLBACK){
      fs.writeFileSync(output,'partial');
      throw new Error('hardware unavailable');
     }
     fs.writeFileSync(output,Buffer.alloc(2048,1));
    }
   });
-  assert.deepEqual(attempts,[S.ENCODER_PRIMARY,S.ENCODER_FALLBACK]);
+  assert.deepEqual(attempts,[S.ENCODER_PRIMARY,S.ENCODER_COMPAT,S.ENCODER_FALLBACK]);
   assert.equal(result.encoder,S.ENCODER_FALLBACK);
+  assert.equal(result.hardwareEncoding,false);
   assert.match(result.hardwareError,/hardware unavailable/);
  }finally{fs.rmSync(directory,{recursive:true,force:true});}
+});
+
+test('successful h264_mf software fallback does not report hardware encoding',async t=>{
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'qingchang-highlight-compat-'));
+ t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+ const output=path.join(directory,'out.mp4');
+ const result=await S.encodeWithFallback({
+  output,remove:()=>fs.rmSync(output,{force:true}),
+  run:async encoder=>{
+   if(encoder===S.ENCODER_PRIMARY)throw Error('no compatible hardware');
+   const args=S.buildSliceArguments({segment:segment(),output,width:1920,height:1080,fps:30,encoder});
+   assert.match(args.join(' '),/format=yuv420p\[vout\].*-c:v h264_mf -hw_encoding 0 .* -pix_fmt yuv420p/);
+   fs.writeFileSync(output,Buffer.alloc(2048));
+  }
+ });
+ assert.equal(result.encoder,'h264_mf');
+ assert.equal(result.hardwareEncoding,false);
 });
 
 test('PCM analysis uses 20ms RMS windows and finds the earliest transient before the banner',()=>{
@@ -439,6 +475,51 @@ test('scan extracts each source banner mosaic exactly once before OCR',async()=>
  }
 });
 
+test('failed or empty D3D11 scans discard leftover mosaics before CPU retry',async t=>{
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'qingchang-highlight-decode-'));
+ t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+ const sources=['partial.mp4','empty.mp4','hardware.mp4'].map(file=>path.join(directory,file));
+ for(const file of sources)fs.writeFileSync(file,'fixture');
+ const attempts=[],seen=[],progress=[];
+ const service=S.createHighlightCutService({
+  userDataDir:directory,ffmpegPath:'ffmpeg',ocrDirectory:directory,platform:'win32',
+  probeMedia:()=>({hasVideo:true,hasAudio:false,durationMs:120000,width:1920,height:1080,fps:30}),
+  onUpdate:status=>progress.push(status.progress.message),
+  createRecognizer:({padding,argumentFactory})=>{
+   assert.equal(padding,24);
+   assert.equal(argumentFactory('test.png')[argumentFactory('test.png').indexOf('--padding')+1],'24');
+   return {async recognize(buffer,size){assert.deepEqual(size,{width:S.bannerLayout(120).tileWidth*2,height:S.bannerLayout(120).tileHeight*10});seen.push(buffer.toString());return {lines:[]};},cleanup(){}};
+  },
+  spawnProcess:(_exe,args)=>{
+   const child=new EventEmitter();
+   child.stdout=new PassThrough();
+   child.stderr=new PassThrough();
+   setImmediate(()=>{
+    const out=args.at(-1),hw=args.includes('d3d11va'),name=path.basename(args[args.indexOf('-i')+1]);
+    let code=0;
+    if(out.includes('%06d')){
+     attempts.push([name,hw]);
+     const file=out.replace('%06d','000001');
+     if(hw&&name==='partial.mp4'){fs.writeFileSync(file,'stale');code=1;}
+     else if(!hw){assert.equal(fs.existsSync(file),false);fs.writeFileSync(file,'cpu');}
+     else if(name==='hardware.mp4'){
+      child.stderr.write('Reinit context to 1920x1088, pix_fmt: d3d11\n');
+      fs.writeFileSync(file,'gpu');
+     }
+    }
+    child.stdout.end();child.stderr.end();child.emit('close',code);
+   });
+   return child;
+  }
+ });
+ const status=await service.scan(sources);
+ assert.deepEqual(attempts,[['partial.mp4',true],['partial.mp4',false],['empty.mp4',true],['empty.mp4',false],['hardware.mp4',true]]);
+ assert.deepEqual(status.files.map(f=>f.usedHwDecode),[false,false,true]);
+ assert.deepEqual(seen.sort(),['cpu','cpu','gpu']);
+ assert.ok(progress.includes('正在提取底部横幅 1/3'));
+ assert.ok(progress.includes('正在用显卡加速扫描画面 3/3'));
+});
+
 test('silent scan and recovery use banner times, and clip 201 survives editing and export',async t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'qingchang-clip-queue-'));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
@@ -451,7 +532,7 @@ test('silent scan and recovery use banner times, and clip 201 survives editing a
   dialog:{showOpenDialog:async()=>({filePaths:[root]})},
   createRecognizer:()=>({
    async recognize(bytes){
-    return {lines:[{text:bytes.toString()==='1'?'击败玩家甲':'协助击败玩家乙',x:0,y:960,height:20}]};
+    return {lines:[{text:bytes.toString()==='1'?'击败玩家甲':'协助击败玩家乙',x:0,y:S.bannerLayout(4200).tileHeight*2+5,height:20}]};
    },cleanup(){}
   }),
   spawnProcess:(_exe,args)=>{
@@ -480,7 +561,7 @@ test('silent scan and recovery use banner times, and clip 201 survives editing a
  assert.equal(scanned.segments[0].inSec,1.5);
  assert.equal(scanned.segments[0].fireDetected,false);
  const {segment:restored}=await service.restoreExcluded(scanned.excluded[0].id);
- assert.equal(restored.inSec,6.5);
+ assert.equal(restored.inSec,21.5);
  assert.equal(restored.fireDetected,false);
  const clips=Array.from({length:201},(_,index)=>({
   ...restored,id:`clip-${index+1}`,inSec:index,outSec:index+1,selected:index===200
@@ -508,6 +589,16 @@ test('OCR boxes map from ten-row mosaics back to half-second source times',()=>{
  assert.equal(samples[0].timeSec,10.5);
  assert.match(samples[0].text,/你击倒宁欣欣远距离30米/);
  assert.equal(samples[1].timeSec,12.5);
+});
+
+test('two-column OCR grid uses column and row in FFmpeg reading order and skips padded tail slots',()=>{
+ const layout=S.bannerLayout(90);
+ const source={path:'D:\\long.mp4',fileName:'long.mp4',durationSec:91.8};
+ const line=(text,col,row)=>({text,x:col*layout.tileWidth+4,y:row*layout.tileHeight+4,width:28,height:14});
+ const rows=[{index:1,result:{lines:[line('row 1 right',1,1),line('row 0 left',0,0),line('row 0 right',1,0),line('outside',2,0)]}},
+  {index:4,result:{lines:[line('last frame',1,5),line('blank tail',0,6)]}}];
+ const samples=S.samplesFromRecognitions(rows,source,layout).sort((a,b)=>a.timeSec-b.timeSec);
+ assert.deepEqual(samples.map(s=>s.timeSec),[20,21,23,91]);
 });
 
 test('IPC handlers are present and each verifies the trusted sender',()=>{

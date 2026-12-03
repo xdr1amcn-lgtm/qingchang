@@ -247,3 +247,18 @@ test('a recording whose sound failed keeps the recovery action and progress visi
   assert.match(recovering, /<progress max="100" value="63"><\/progress><span>63%<\/span>/);
   assert.match(recovering, /data-act="recording-recover" data-id="recover-1" disabled>恢复声音<\/button>/);
 });
+
+test('a minimized or unreliable game window never displays its placeholder dimensions', () => {
+  for (const flags of [{minimized: true}, {sizeReliable: false}]) {
+    const recordingWindow = {found: true, width: 160, height: 28, ...flags};
+    const html = P.render(state, {status: menuState('idle', {recordingWindow})});
+    assert.match(html, /游戏窗口已最小化 · 切回游戏后按原分辨率录制/);
+    assert.match(html, /<small>游戏窗口已最小化 · 游戏音开/);
+    assert.doesNotMatch(html, /160×28/);
+  }
+  const restored = P.render(state, {status: menuState('idle', {
+    recordingWindow: {found: true, minimized: false, sizeReliable: true, width: 2560, height: 1440}
+  })});
+  assert.match(restored, /2560×1440/);
+  assert.doesNotMatch(restored, /游戏窗口已最小化/);
+});

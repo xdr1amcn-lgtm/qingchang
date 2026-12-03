@@ -282,3 +282,55 @@ test('new source text consistently uses the approved workday wording', () => {
   const source = files.map(file => fs.readFileSync(path.join(root, file), 'utf8')).join('\n');
   assert.doesNotMatch(source, /这一班|开班|下班|营业日/);
 });
+
+test('deferred estimates use confirmed rental parts and disappear when the matching cycle settles', () => {
+  const accountingDate = '2026-12-03';
+  const earlierDate = '2026-12-02';
+  const now = new Date(2026, 11, 3, 14);
+  const active = {id:'active-day', businessDate:accountingDate, status:'active', openedAt:now.toISOString()};
+  const source = state({
+    workdays: [active],
+    rentalLeases: [lease('whole', {settlementMode:'whole'}), lease('per-order'), lease('other-whole', {settlementMode:'whole'})],
+    quickEntries: [
+      quick({id:'manual-estimate', workdayId:active.id, accountingDate, income:100, leaseId:'whole', rentalCost:24.10}),
+      {...quick({id:'draft-estimate', workdayId:active.id, accountingDate, income:100, leaseId:'whole', rentalCost:50}), status:'draft'},
+      {...quick({id:'mixed-segments', accountingDate:earlierDate, income:160}), rentalBooking:{bookedCost:12, parts:[
+        {leaseId:'whole', settledMode:'whole', amount:14, bookedCost:0},
+        {leaseId:'other-whole', settledMode:'whole', amount:7.25, bookedCost:0},
+        {leaseId:'per-order', settledMode:'per-order', amount:12, bookedCost:12}
+      ]}},
+      {...quick({id:'already-booked', accountingDate:earlierDate, income:60}), rentalBooking:{bookedCost:9, parts:[
+        {leaseId:'other-whole', settledMode:'whole', amount:9, bookedCost:9}
+      ]}}
+    ]
+  });
+  const workday = current => W.buildStatsReport(current, {mode:'workday', now});
+  const week = current => W.buildStatsReport(current, {mode:'7d', now});
+  const before = workday(source);
+  assert.equal(before.totals.rentalCost, 0);
+  assert.equal(before.totals.net, 100);
+  assert.equal(before.totals.pendingWholeRentalEstimate, 24.10);
+  assert.equal(before.totals.estimatedNetAfterPending, 75.90);
+  assert.equal(before.dailySeries[0].pendingWholeRentalEstimate, 24.10);
+  assert.equal(week(source).totals.pendingWholeRentalEstimate, 45.35);
+
+  const settlement = {leaseId:'whole', estimateMethod:'actual', actualAmount:30, accountingDate};
+  const draft = A.upsertRentalSettlement(source, {...settlement, confirmed:false}, {now:now.toISOString()}).state;
+  assert.equal(workday(draft).totals.pendingWholeRentalEstimate, 24.10);
+  const unrelated = state({...source, rentalSettlements:[
+    {id:'old-cycle', leaseId:'whole', cycleId:'different-cycle', status:'confirmed', amount:30, accountingDate:earlierDate}
+  ]});
+  assert.equal(workday(unrelated).totals.pendingWholeRentalEstimate, 24.10);
+
+  const settled = A.upsertRentalSettlement(draft, settlement, {now:now.toISOString()}).state;
+  const report = workday(settled);
+  assert.equal(report.totals.pendingWholeRentalEstimate, 0);
+  assert.equal(report.totals.rentalCost, 30);
+  assert.equal(report.totals.net, 70);
+  assert.equal(report.totals.estimatedNetAfterPending, 70);
+  assert.equal(week(settled).totals.pendingWholeRentalEstimate, 7.25);
+  assert.equal(week(settled).totals.rentalCost, 51);
+  const historical = W.buildStatsReport(settled, {mode:'custom', startDate:earlierDate, endDate:earlierDate, now});
+  assert.equal(historical.totals.pendingWholeRentalEstimate, 7.25);
+  assert.equal(historical.totals.rentalCost, 21);
+});

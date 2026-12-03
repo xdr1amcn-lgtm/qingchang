@@ -91,11 +91,15 @@
   const showMoreQuality=primaryQuality?moreQualityOpen===true:moreQualityOpen!==false;
   const autoAdjusted=settings.autoAdjustedFrom?`<div class="notice warn">上次录制电脑吃力，已自动调到 ${esc(M.preset(settings.quality).label.replace(' · ',' '))}。你仍可以手动改回更高画质。</div>`:'';
   const found=windowInfo.found===true;
-  const windowDetail=found
+  const windowMinimized=windowInfo.minimized===true||windowInfo.sizeReliable===false;
+  const windowDetail=windowMinimized
+   ? '游戏窗口已最小化 · 切回游戏后按原分辨率录制'
+   : found
    ? `${windowInfo.width&&windowInfo.height?`${windowInfo.width}×${windowInfo.height}`:'窗口尺寸将在连接时读取'}${windowInfo.fullscreen?' · 全屏':''}`
    : String(windowInfo.message||'进入游戏后重新检测窗口。');
   const captureScopeDetail=monitorScope
    ? '整个显示器 · 开录时按鼠标所在屏幕确定范围'
+   : windowMinimized?'游戏窗口已最小化'
    : `${found?'游戏窗口':'等待游戏窗口'}${windowInfo.width&&windowInfo.height?` · ${windowInfo.width}×${windowInfo.height}`:''}`;
   const message=String(runtime.message||'').trim();
   const warning=runtime.warning?`<div class="recording-warning" role="status"><b>${runtime.warning.code==='frozen'?'画面可能停住了':runtime.warning.code==='black'?'画面持续发黑':'录制提醒'}</b><span>${esc(runtime.warning.message)}</span></div>`:'';
@@ -130,7 +134,7 @@
   if(phase==='recording'){
    stateKicker='正在录制';
    stateTitle=`<span class="recording-live-lockup"><i class="recording-live-dot" aria-hidden="true"></i><strong data-recording-clock>${esc(M.formatDuration(runtime.elapsedMs||0))}</strong></span>`;
-   stateDetail=monitorScope?'整个显示器 · 切换窗口时会录到桌面内容':(found?`三角洲行动 · ${windowDetail}`:(message||'正在读取游戏窗口'));
+   stateDetail=monitorScope?'整个显示器 · 切换窗口时会录到桌面内容':(windowMinimized?windowDetail:found?`三角洲行动 · ${windowDetail}`:(message||'正在读取游戏窗口'));
    mainActions=`<button class="btn danger recording-main-button" data-act="recording-stop">结束并保存</button>`;
   }else if(phase==='saving'){
    const percent=Math.max(0,Math.min(100,Math.round(Number(runtime.saveProgress?.percent)||0)));
@@ -162,7 +166,7 @@
   }else if(captureReady){
    stateKicker=monitorScope?'兼容兜底':'准备录制';
    stateTitle=monitorScope?'准备录制整个显示器':'已找到三角洲行动';
-   stateDetail=monitorScope?'开录时录制鼠标所在显示器，结束并保存后得到一段 MP4 视频':`${windowDetail} · 开打时开始，结束后保存成一段 MP4 视频`;
+   stateDetail=monitorScope?'开录时录制鼠标所在显示器，结束并保存后得到一段 MP4 视频':windowMinimized?windowDetail:`${windowDetail} · 开打时开始，结束后保存成一段 MP4 视频`;
    mainActions=`<button class="btn primary recording-main-button" data-act="recording-start">开始录制</button>`;
   }else{
    stateKicker='等待游戏';

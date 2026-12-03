@@ -402,6 +402,7 @@
 
   function primaryActionForEntry(entry, state) {
     const mode = entry?.rentalMode;
+    if (mode === 'none' && entry.linearFlow === true && entry.income == null) return 'save-draft';
     if (!['asset', ...BALANCE_MODES].includes(mode)) return 'confirm';
     const start = entryBalanceValue(entry, 'start');
     const end = entryBalanceValue(entry, 'end');
@@ -423,6 +424,7 @@
       confirmedAt: next.confirmedAt || null,
       accountingDate: /^\d{4}-\d{2}-\d{2}$/.test(String(next.accountingDate || '')) ? next.accountingDate : '',
       workdayId: String(next.workdayId || '').slice(0, 120),
+      ...(next.linearFlow === true ? { linearFlow: true } : {}),
       income: finiteNumber(next.income),
       commissionRate: nonNegative(next.commissionRate) == null
         ? 0
@@ -1953,6 +1955,7 @@
       : fillMethodForMode(entry.rentalMode);
     entry.rentalLeaseId = String(input.rentalLeaseId ?? entry.rentalLeaseId ?? '').slice(0, 120);
     entry.workdayId = String(input.workdayId ?? entry.workdayId ?? '').slice(0, 120);
+    if (input.linearFlow === true) entry.linearFlow = true;
     if (/^\d{4}-\d{2}-\d{2}$/.test(String(input.accountingDate || ''))) {
       entry.accountingDate = input.accountingDate;
     }
@@ -2453,6 +2456,7 @@
     ensureManualSegment,
     entryBalanceValue,
     primaryActionForEntry,
+    inferredLeaseBillingMode,
     normalizeOcr,
     migrate,
     parseTotalAsset,

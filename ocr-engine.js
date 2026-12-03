@@ -163,7 +163,8 @@ function createRapidOcr({
   tempRoot = os.tmpdir(),
   timeoutMs = 20000,
   spawnProcess = runProcess,
-  argumentFactory = rapidArguments
+  argumentFactory = rapidArguments,
+  padding = RAPID_PADDING
 } = {}) {
   if (!sourceDirectory) throw new Error('缺少内置文字识别目录');
   const cacheName = `qingchang-rapidocr-${RAPID_VERSION}`;
@@ -217,7 +218,7 @@ function createRapidOcr({
         cwd: runtimeDirectory,
         timeoutMs
       });
-      return parseRapidOutput(stdout, { width, height });
+      return parseRapidOutput(stdout, { width, height, padding });
     } finally {
       for (const suffix of ['', '-result.txt', '-result.jpg']) {
         try { fs.rmSync(`${imagePath}${suffix}`, { force: true }); } catch (_) {}

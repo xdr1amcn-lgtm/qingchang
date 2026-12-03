@@ -800,3 +800,28 @@ test('switching leases inside one draft accepts a zero ending balance and keeps 
   assert.equal(confirmed.entry.accountingDate, started.workday.businessDate);
   assert.equal(confirmed.entry.workdayId, started.workday.id);
 });
+
+test('quick entry works as a draft or direct settlement without replacing a parallel record', () => {
+  const L = require('./quick-ledger');
+  const now = '2026-12-04T01:00:00.000Z';
+  const state = {quickEntries: [], rentalLeases: []};
+  const workday = {workdayId: 'active-day', accountingDate: '2026-12-03'};
+  const own = {...L.emptyEntry(now, () => 'own'), ...workday, linearFlow: true, rentalMode: 'none'};
+  assert.equal(L.primaryActionForEntry(own, state), 'save-draft');
+  const draft = L.saveEntry(state, own.id, own, {confirm: false, now});
+  assert.equal(draft.entry.status, 'draft');
+  assert.equal(L.normalizeEntry(draft.entry).linearFlow, true);
+  assert.equal(draft.entry.workdayId, workday.workdayId);
+
+  const cash = {...L.emptyEntry(now, () => 'cash'), ...workday, linearFlow: true,
+    rentalMode: 'balance-manual', billingOption: 'coin', fillMethod: 'manual',
+    segments: [{startCashBalance: 100000000, ratioCoinPerYuan: 200000}]};
+  assert.equal(L.primaryActionForEntry(cash, draft.state), 'save-draft');
+  const ready = {...cash, income: 100, segments: [{...cash.segments[0], endCashBalance: 96000000}]};
+  assert.equal(L.primaryActionForEntry(ready, draft.state), 'confirm');
+  const settled = L.saveEntry(draft.state, ready.id, ready, {confirm: true, now});
+  assert.equal(settled.entry.net, 80);
+  assert.equal(settled.entry.accountingDate, workday.accountingDate);
+  assert.deepEqual(settled.state.quickEntries.find(entry => entry.id === own.id), draft.entry);
+  assert.equal(L.primaryActionForEntry({...own, income: 0}, settled.state), 'confirm');
+});

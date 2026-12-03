@@ -96,6 +96,7 @@ test('stats reports use the active workday and produce the four headline metrics
   assert.equal(report.range.isActiveWorkday, true);
   assert.equal(report.totals.net, 245);
   assert.equal(report.totals.afterCommissionIncome, 270);
+  assert.equal(report.totals.takeHomeIncome, 270);
   assert.equal(report.totals.rentalCost, 20);
   assert.equal(report.totals.otherExpense, 5);
   assert.equal(report.totals.orderCount, 1);
@@ -113,6 +114,21 @@ test('stats reports use the active workday and produce the four headline metrics
   assert.match(html, /1 单/);
   assert.match(html, /data-stats-trend/);
   assert.doesNotMatch(html, /data-stats-empty/);
+});
+
+test('a split order shows personal take-home, partner share and net without double counting', () => {
+  const state = fixture();
+  state.quickEntries[0].splitCount = 2;
+  state.quickEntries[0].otherExpenses = 0;
+  const report = StatsPage.buildReport(state, { mode: 'workday' }, NOW);
+  assert.equal(report.totals.afterCommissionIncome, 270);
+  assert.equal(report.totals.takeHomeIncome, 135);
+  assert.equal(report.totals.splitAdjustment, 135);
+  assert.equal(report.totals.net, 115);
+  const html = StatsPage.render(state, { mode: 'workday' }, NOW);
+  assert.match(html, /本人到手收入<\/span>\s*<[^>]+>¥135\.00/);
+  assert.match(html, /分给搭档<\/span><b[^>]*>¥135\.00/);
+  assert.match(html, /最终净赚<\/span><b[^>]*>¥115\.00/);
 });
 
 test('7-day, 30-day, and custom ranges switch the report window and render SVG bars', () => {
@@ -247,4 +263,30 @@ test('custom dates are normalized and an invalid range is rejected in plain lang
     /日期范围最多 366 天/
   );
   assert.equal(WorkdayStats.dayKey(NOW), '2026-12-01');
+});
+
+test('stats describes deferred fees separately and replaces them with one posted settlement', () => {
+  const state = fixture();
+  const entry = state.quickEntries[0];
+  state.quickEntries = [entry];
+  entry.otherExpenses = 0;
+  state.rentalLeases[0].settlementMode = 'whole';
+  entry.rentalBooking = {
+    bookedCost: 0,
+    parts: [{leaseId:entry.rentalLeaseId, settledMode:'whole', amount:24.10, bookedCost:0}]
+  };
+
+  const pending = StatsPage.render(state, {mode:'workday'}, NOW);
+  assert.match(pending, /周期净赚<\/span><strong[^>]*>¥270\.00<\/strong><small>已扣除已结成本；扣完待结约 ¥245\.90/);
+  assert.match(pending, /号费与支出<\/span><strong[^>]*>¥0\.00<\/strong><small>另有还号统一结的租号费约 ¥24\.10/);
+  assert.match(pending, /还号待结约 ¥24\.10/);
+  assert.doesNotMatch(pending, /data-stats-empty/);
+
+  const settled = require('./accounting-ledger').upsertRentalSettlement(state, {
+    leaseId:entry.rentalLeaseId, estimateMethod:'actual', actualAmount:26, accountingDate:entry.accountingDate
+  }, {now:NOW.toISOString()}).state;
+  const html = StatsPage.render(settled, {mode:'workday'}, NOW);
+  assert.match(html, /号费与支出<\/span><strong[^>]*>¥26\.00<\/strong><small>租号费与其他支出/);
+  assert.match(html, /周期净赚<\/span><strong[^>]*>¥244\.00<\/strong>/);
+  assert.doesNotMatch(html, /另有还号统一结的租号费约|扣完待结约|还号待结约/);
 });

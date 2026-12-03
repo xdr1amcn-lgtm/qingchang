@@ -980,7 +980,7 @@ function startWorkspace() {
   });
   telemetryService=createTelemetryService({
     userDataDir:app.getPath('userData'),
-    version:app.isPackaged?app.getVersion():'0.18.0-dev',
+    version:app.isPackaged?app.getVersion():'0.18.1-dev',
     enabled:()=>appData?.settings?.privacy?.anonymousTelemetry!==false,
     channel:()=>appData?.settings?.updates?.channel==='beta'?'beta':'stable',
     role:()=>appData?.role||'unknown',
@@ -1626,7 +1626,7 @@ ipcMain.handle('qingchang:quick-trace',(event,record={})=>{
   quickTrace.append({event:'renderer-stage',stage,requestId,payload:record});
   return {ok:true};
 });
-ipcMain.handle('qingchang:app-info',()=>({version:app.isPackaged?app.getVersion():'0.18.0-dev',runtimeId:workflowRuntimeId,dataPath:app.getPath('userData'),legacyDataPath:legacyDataDir(appDataRoot),trialDataPath:trialDataDirectory(),dataIsolated:app.isPackaged&&isQuickTrialVersion(app.getVersion()),trial:isQuickTrialVersion(app.isPackaged?app.getVersion():'0.18.0-dev'),trialLedgerImport:trialLedgerImportInfo(),closeBehavior:effectiveCloseBehavior(),trayAvailable:!!tray,quickTracePath:quickTrace.tracePath(),platform:process.platform,windows:require('node:os').release()}));
+ipcMain.handle('qingchang:app-info',()=>({version:app.isPackaged?app.getVersion():'0.18.1-dev',runtimeId:workflowRuntimeId,dataPath:app.getPath('userData'),legacyDataPath:legacyDataDir(appDataRoot),trialDataPath:trialDataDirectory(),dataIsolated:app.isPackaged&&isQuickTrialVersion(app.getVersion()),trial:isQuickTrialVersion(app.isPackaged?app.getVersion():'0.18.1-dev'),trialLedgerImport:trialLedgerImportInfo(),closeBehavior:effectiveCloseBehavior(),trayAvailable:!!tray,quickTracePath:quickTrace.tracePath(),platform:process.platform,windows:require('node:os').release()}));
 ipcMain.handle('qingchang:updater-status',event=>{
   if(!senderOk(event))throw new Error('无效的更新状态请求');
   return appUpdater?.getStatus?.()||{phase:'unconfigured',currentVersion:app.getVersion(),feedsConfigured:false,message:'更新服务尚未初始化'};

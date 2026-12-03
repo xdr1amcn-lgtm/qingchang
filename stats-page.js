@@ -124,11 +124,14 @@
       const barHeight = value === 0 ? 0 : Math.max(2, rawHeight);
       const x = left + slot * index + (slot - barWidth) / 2;
       const y = value >= 0 ? zeroY - barHeight : zeroY;
-      const label = `${fmtDate(row.date)} · 净赚 ${money(value)} · ${Number(row.count) || 0} 单 · 号费 ${money(row.rentalCost)}`;
+      const pending = row.pendingWholeRentalEstimate > 0;
+      const pendingLabel = pending ? `还号待结约 ${money(row.pendingWholeRentalEstimate)}` : '';
+      const label = `${fmtDate(row.date)} · 净赚 ${money(value)} · ${Number(row.count) || 0} 单 · 号费 ${money(row.rentalCost)}${pending ? ` · ${pendingLabel}` : ''}`;
       const showLabel = index % labelEvery === 0 || index === rows.length - 1;
       const tipWidth = Math.max(154, Math.min(210, String(label).length * 7.2));
       const tipX = clamp(x + barWidth / 2 - tipWidth / 2, 4, width - tipWidth - 4);
-      const tipY = value >= 0 ? Math.max(3, y - 48) : Math.min(height - 46, y + barHeight + 8);
+      const tipHeight = pending ? 52 : 38;
+      const tipY = value >= 0 ? Math.max(3, y - tipHeight - 10) : Math.min(height - tipHeight - 8, y + barHeight + 8);
       const showValue = showValueLabels && value > 0;
       return `<g class="stats-chart-point${value < 0 ? ' is-negative' : ''}${value === 0 ? ' is-zero' : ''}" tabindex="0" role="img" aria-label="${esc(label)}" data-stats-day="${esc(row.date)}" data-stats-zero="${value === 0}">
         <rect class="stats-chart-hit" x="${(left + slot * index).toFixed(2)}" y="${top}" width="${slot.toFixed(2)}" height="${innerH.toFixed(2)}" fill="transparent"></rect>
@@ -136,9 +139,10 @@
         ${showValue ? `<text class="stats-chart-value" x="${(x + barWidth / 2).toFixed(2)}" y="${Math.max(11, y - 6).toFixed(2)}" text-anchor="middle">${esc(compactMoney(value))}</text>` : ''}
         ${showLabel ? `<text class="stats-chart-date" x="${(x + barWidth / 2).toFixed(2)}" y="${height - 14}" text-anchor="middle">${esc(row.shortLabel || fmtDate(row.date))}</text>` : ''}
         <g class="stats-chart-tip" transform="translate(${tipX.toFixed(2)} ${tipY.toFixed(2)})" aria-hidden="true">
-          <rect width="${tipWidth.toFixed(2)}" height="38" rx="10"></rect>
+          <rect width="${tipWidth.toFixed(2)}" height="${tipHeight}" rx="10"></rect>
           <text x="10" y="15">${esc(fmtDate(row.date))} · ${esc(money(value))}</text>
           <text class="is-muted" x="10" y="29">${Number(row.count) || 0} 单 · 号费 ${esc(money(row.rentalCost))}</text>
+          ${pending ? `<text class="is-muted" x="10" y="43">${esc(pendingLabel)}</text>` : ''}
         </g>
       </g>`;
     }).join('');
@@ -159,22 +163,26 @@
     const totals = report.totals || {};
     const gross = Math.max(0, Number(totals.grossIncome) || 0);
     const commission = Math.max(0, Number(totals.commissionFee) || 0);
+    const split = Math.max(0, Number(totals.splitAdjustment) || 0);
     const rental = Math.max(0, Number(totals.rentalCost) || 0);
     const other = Math.max(0, Number(totals.otherExpense) || 0);
     const net = Number(totals.net) || 0;
     const commissionWidth = pct(commission, gross);
+    const splitWidth = pct(split, gross);
     const costWidth = pct(rental + other, gross);
-    const netWidth = Math.max(0, 100 - commissionWidth - costWidth);
+    const netWidth = Math.max(0, 100 - commissionWidth - splitWidth - costWidth);
     return `<section class="stats-panel stats-breakdown">
       <div class="stats-panel-head"><div><h2>收支构成</h2><p>一眼看清钱花在哪里、最后留下多少。</p></div><span>${esc(money(gross))} 总单价</span></div>
       <div class="stats-composition-bar" data-stats-composition>
         ${commissionWidth > 0 ? `<i class="is-commission" style="width:${commissionWidth.toFixed(2)}%"></i>` : ''}
+        ${splitWidth > 0 ? `<i class="is-split" style="width:${splitWidth.toFixed(2)}%"></i>` : ''}
         ${costWidth > 0 ? `<i class="is-cost" style="width:${costWidth.toFixed(2)}%"></i>` : ''}
         ${netWidth > 0 ? `<i class="is-net" style="width:${netWidth.toFixed(2)}%"></i>` : ''}
       </div>
       <div class="stats-breakdown-grid">
         <div><span>总单价</span><b class="tabular-nums">${money(gross)}</b></div>
         <div><span>俱乐部抽成</span><b class="tabular-nums">${money(commission)}</b></div>
+        ${split > 0 ? `<div><span>分给搭档</span><b class="tabular-nums">${money(split)}</b></div>` : ''}
         <div><span>租号与支出</span><b class="tabular-nums">${money(rental + other)}</b></div>
         <div class="is-net"><span>最终净赚</span><b class="tabular-nums">${money(net)}</b></div>
       </div>
@@ -205,7 +213,7 @@
     } catch (error) {
       report = {
         range: { mode: normalized.mode, label: '收益统计', startDate: normalized.startDate, endDate: normalized.endDate, days: 0 },
-        totals: { net: 0, afterCommissionIncome: 0, rentalCost: 0, otherExpense: 0, orderCount: 0, avgOrderNet: 0, grossIncome: 0, commissionFee: 0 },
+        totals: { net: 0, takeHomeIncome: 0, rentalCost: 0, otherExpense: 0, orderCount: 0, avgOrderNet: 0, grossIncome: 0, commissionFee: 0 },
         breakdown: { costRatio: 0 },
         dailySeries: [],
         leaseRanking: [],
@@ -213,6 +221,13 @@
       };
     }
     const totals = report.totals || {};
+    const hasPending = totals.pendingWholeRentalEstimate > 0;
+    const netNote = hasPending
+      ? `已扣除已结成本；扣完待结约 ${money(totals.estimatedNetAfterPending)}`
+      : '已扣除抽成、号费与其他支出';
+    const costNote = hasPending
+      ? `另有还号统一结的租号费约 ${money(totals.pendingWholeRentalEstimate)}`
+      : '租号费与其他支出';
     const modeTabs = [
       ['workday', '本接单日'],
       ['7d', '近 7 天'],
@@ -238,9 +253,9 @@
       </div>
       ${report.error ? `<div class="stats-inline-error">${esc(report.error)}</div>` : ''}
       <section class="stats-metrics" data-stats-metrics>
-        ${metricCard('周期净赚', money(totals.net), '已扣除抽成、号费与其他支出', 'is-primary')}
-        ${metricCard('本人到手收入', money(totals.afterCommissionIncome), '抽成后、扣除成本前')}
-        ${metricCard('号费与支出', money((Number(totals.rentalCost) || 0) + (Number(totals.otherExpense) || 0)), '租号费与其他支出')}
+        ${metricCard('周期净赚', money(totals.net), netNote, 'is-primary')}
+        ${metricCard('本人到手收入', money(totals.takeHomeIncome), '抽成与平分后、扣除成本前')}
+        ${metricCard('号费与支出', money((Number(totals.rentalCost) || 0) + (Number(totals.otherExpense) || 0)), costNote, hasPending ? 'has-pending-cost' : '')}
         ${metricCard('接单笔数', `${Number(totals.orderCount) || 0} 单`, `均单净赚 ${money(totals.avgOrderNet)}`)}
       </section>
       <section class="stats-panel stats-trend-panel">
